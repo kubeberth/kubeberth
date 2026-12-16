@@ -1,0 +1,556 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'framer-motion';
+import {
+  ArrowRight,
+  Check,
+  CheckSquare,
+  Command,
+  Copy,
+  Database,
+  Download,
+  Globe,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Moon,
+  Puzzle,
+  Search,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Users,
+  X,
+} from 'lucide-react';
+import { IssueTokenResponse, ResourceRequest, Space } from '../../api';
+import { copyToClipboard, downloadBase64File, downloadTextFile, formatTime } from '../../utils';
+import { useI18n } from '../../i18n';
+import { useTheme } from '../../theme';
+
+/* -------------------------------------------------------------------------- */
+/* 1. Mouse Spotlight Hover Card (Vercel / Linear radial light follow)        */
+/* -------------------------------------------------------------------------- */
+export const SpotlightCard: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+  onClick?: () => void;
+}> = ({ children, className = '', onClick }) => {
+  const mouseX = useMotionValue(-200);
+  const mouseY = useMotionValue(-200);
+
+  function handleMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    mouseX.set(e.clientX - rect.left);
+    mouseY.set(e.clientY - rect.top);
+  }
+
+  function handleMouseLeave() {
+    mouseX.set(-200);
+    mouseY.set(-200);
+  }
+
+  const spotlight = useMotionTemplate`radial-gradient(280px circle at ${mouseX}px ${mouseY}px, rgba(79, 70, 229, 0.11), transparent 75%)`;
+
+  return (
+    <div
+      onClick={onClick}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      className={`group relative overflow-hidden kb-card transition-all duration-200 hover:border-indigo-300/80 dark:hover:border-indigo-400/30 ${
+        onClick ? 'cursor-pointer' : ''
+      } ${className}`}
+    >
+      <motion.div
+        className="pointer-events-none absolute -inset-px rounded-2xl opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+        style={{ background: spotlight }}
+      />
+      <div className="relative z-10 h-full">{children}</div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 2. Border Beam Card (1px luminous light cruising the border)               */
+/* -------------------------------------------------------------------------- */
+export const BorderBeamCard: React.FC<{
+  children: React.ReactNode;
+  variant?: 'indigo' | 'amber';
+  className?: string;
+}> = ({ children, variant = 'indigo', className = '' }) => {
+  return (
+    <div className={`kb-border-beam ${variant === 'amber' ? 'kb-border-beam-amber' : ''} ${className}`}>
+      <div className="h-full w-full rounded-[15px] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-xl">{children}</div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 3. Number Ticker (Spring numeric roll-up)                                  */
+/* -------------------------------------------------------------------------- */
+export const NumberTicker: React.FC<{ value: number; className?: string }> = ({ value, className = '' }) => {
+  const mv = useMotionValue(0);
+  const spring = useSpring(mv, { stiffness: 120, damping: 20 });
+  const [display, setDisplay] = useState(value);
+
+  useEffect(() => {
+    mv.set(value);
+  }, [value, mv]);
+
+  useEffect(() => {
+    return spring.on('change', (latest) => {
+      setDisplay(Math.round(latest));
+    });
+  }, [spring]);
+
+  return <span className={`tabular-nums ${className}`}>{display}</span>;
+};
+
+/* -------------------------------------------------------------------------- */
+/* 4. Minimal Gradient SVG Sparkline                                          */
+/* -------------------------------------------------------------------------- */
+export const MiniSparkline: React.FC<{ points: number[]; color?: string }> = ({
+  points,
+  color = '#4F46E5',
+}) => {
+  if (!points || points.length < 2) return null;
+  const w = 110;
+  const h = 30;
+  const max = Math.max(...points, 1);
+  const min = Math.min(...points, 0);
+  const span = Math.max(max - min, 1);
+  const coords = points.map((v, i) => {
+    const x = (i / Math.max(points.length - 1, 1)) * w;
+    const y = h - 3 - ((v - min) / span) * (h - 6);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const line = `M ${coords.join(' L ')}`;
+  const area = `${line} L ${w},${h} L 0,${h} Z`;
+  const gradId = `sp-${color.replace('#', '')}`;
+
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={color} stopOpacity="0.0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={`url(#${gradId})`} />
+      <path d={line} fill="none" stroke={color} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 5. Linear / Raycast Global Command Palette (⌘K / Ctrl+K)                   */
+/* -------------------------------------------------------------------------- */
+export const CommandPalette: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  spaces: Space[];
+  pendingRequests: ResourceRequest[];
+  onNavigate: (tab: string) => void;
+  onSelectSpace: (spaceId: string) => void;
+}> = ({ open, onClose, spaces, pendingRequests, onNavigate, onSelectSpace }) => {
+  const { lang, setLang, t } = useI18n();
+  const { theme, toggleTheme } = useTheme();
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setActiveIdx(0);
+      setTimeout(() => inputRef.current?.focus(), 20);
+    }
+  }, [open]);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list: Array<{ id: string; group: string; title: string; subtitle?: string; icon: React.ReactNode; action: () => void }> = [];
+
+    const navs = [
+      { id: 'nav-overview', title: t.nav.overview, tab: 'overview', icon: <LayoutDashboard className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-spaces', title: t.nav.spaces, tab: 'spaces', icon: <Layers className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-approvals', title: `${t.nav.approvals} (${pendingRequests.length})`, tab: 'approvals', icon: <CheckSquare className="w-4 h-4 text-amber-500" /> },
+      { id: 'nav-pools', title: t.nav.pools, tab: 'pools', icon: <Database className="w-4 h-4 text-cyan-500" /> },
+      { id: 'nav-clusters', title: t.nav.clusters, tab: 'clusters', icon: <Server className="w-4 h-4 text-emerald-500" /> },
+      { id: 'nav-teams', title: t.nav.teams, tab: 'teams', icon: <Users className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-plugins', title: t.nav.plugins, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
+    ];
+    for (const n of navs) {
+      list.push({
+        id: n.id,
+        group: t.nav.coreSection,
+        title: n.title,
+        icon: n.icon,
+        action: () => {
+          onNavigate(n.tab);
+          onClose();
+        },
+      });
+    }
+
+    for (const sp of spaces) {
+      list.push({
+        id: `sp-${sp.id}`,
+        group: t.nav.spaces,
+        title: sp.name,
+        subtitle: `ns/${sp.namespace} · ${sp.clusterName || sp.clusterId}`,
+        icon: <Layers className="w-4 h-4 text-indigo-500" />,
+        action: () => {
+          onSelectSpace(sp.id);
+          onClose();
+        },
+      });
+    }
+
+    for (const r of pendingRequests.slice(0, 6)) {
+      list.push({
+        id: `rq-${r.id}`,
+        group: t.approvals.tabPending,
+        title: `${r.id} · ${r.type} (${r.spaceName || r.namespace})`,
+        subtitle: `@${r.username}: ${r.reason}`,
+        icon: <CheckSquare className="w-4 h-4 text-amber-500" />,
+        action: () => {
+          onNavigate('approvals');
+          onClose();
+        },
+      });
+    }
+
+    list.push({
+      id: 'act-theme',
+      group: 'Preferences',
+      title: theme === 'light' ? `${t.nav.themeDark} (Obsidian Dark)` : `${t.nav.themeLight} (Ceramic Light)`,
+      icon: theme === 'light' ? <Moon className="w-4 h-4 text-indigo-500" /> : <Sun className="w-4 h-4 text-amber-400" />,
+      action: () => {
+        toggleTheme();
+        onClose();
+      },
+    });
+    list.push({
+      id: 'act-lang',
+      group: 'Preferences',
+      title: lang === 'zh' ? 'Switch to English' : '切换为中文界面',
+      icon: <Globe className="w-4 h-4 text-cyan-500" />,
+      action: () => {
+        setLang(lang === 'zh' ? 'en' : 'zh');
+        onClose();
+      },
+    });
+
+    if (!q) return list;
+    return list.filter(
+      (x) => x.title.toLowerCase().includes(q) || (x.subtitle && x.subtitle.toLowerCase().includes(q)) || x.group.toLowerCase().includes(q)
+    );
+  }, [query, spaces, pendingRequests, theme, lang, t]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.min(i + 1, Math.max(items.length - 1, 0)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter' && items[activeIdx]) {
+      e.preventDefault();
+      items[activeIdx].action();
+    } else if (e.key === 'Escape') {
+      onClose();
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 bg-slate-950/35 dark:bg-black/65 backdrop-blur-sm flex items-start justify-center pt-[13vh] p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: -12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -8 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl border border-slate-200/90 dark:border-white/15 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200/80 dark:border-white/10">
+              <Search className="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0" />
+              <input
+                ref={inputRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={t.nav.cmdPlaceholder}
+                className="flex-1 bg-transparent text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+              />
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border border-slate-200 dark:border-white/10">
+                ESC
+              </kbd>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+              {items.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">{t.common.empty}</div>
+              ) : (
+                items.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={item.action}
+                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                      idx === activeIdx
+                        ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-900 dark:text-indigo-200'
+                        : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium truncate">{item.title}</div>
+                        {item.subtitle && (
+                          <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 truncate">{item.subtitle}</div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] text-slate-400 dark:text-zinc-500">{item.group}</span>
+                      {idx === activeIdx && <ArrowRight className="w-3.5 h-3.5 text-indigo-500" />}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="px-4 py-2 border-t border-slate-100 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
+              <span className="flex items-center gap-1.5">
+                <Command className="w-3 h-3" /> KubeBerth Command Palette
+              </span>
+              <span>↑↓ Navigate · ↵ Select</span>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* 6. 3D Holographic Metallic Access Pass Card (Apple Wallet / Vercel style)  */
+/* -------------------------------------------------------------------------- */
+export const HolographicAccessCard: React.FC<{
+  pack: IssueTokenResponse;
+  onClose: () => void;
+}> = ({ pack, onClose }) => {
+  const { t } = useI18n();
+  const [copiedKey, setCopiedKey] = useState('');
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
+
+  const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = (e.clientX - r.left) / r.width;
+    const py = (e.clientY - r.top) / r.height;
+    setTilt({
+      rx: (0.5 - py) * 14,
+      ry: (px - 0.5) * 16,
+      gx: px * 100,
+      gy: py * 100,
+    });
+  };
+
+  const resetTilt = () => setTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+
+  const doCopy = async (key: string, text: string) => {
+    if (await copyToClipboard(text)) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 2000);
+    }
+  };
+
+  const aiPrompt = `请先阅读同目录下的 SKILL.md 并使用 kubeconfig.yaml 部署到 KubeBerth 项目空间 ${pack.token.spaceName || pack.token.namespace}（命名空间: ${pack.token.namespace}）。\n需要存储或 Gateway API 域名/TCP 路由请调用 ${pack.openApiUrl}/requests；需要密钥请调 ${pack.openApiUrl}/secrets 用 secretKeyRef 盲引用；排障请调 ${pack.openApiUrl}/space/diagnose。`;
+
+  const mcpJson = JSON.stringify(
+    {
+      mcpServers: {
+        [`kubeberth-${pack.token.namespace}`]: {
+          url: pack.mcpUrl,
+          headers: { Authorization: `Bearer ${pack.rawToken}` },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const perms = pack.token.permissions;
+  const leds = [
+    { label: 'WRITE', on: perms.allowWrite },
+    { label: 'DELETE', on: perms.allowDelete },
+    { label: 'PORT-FWD', on: perms.allowPortForward },
+    { label: 'EXEC', on: perms.allowExec },
+    { label: 'RAW-SECRET', on: perms.allowSecrets },
+  ];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 bg-slate-950/50 dark:bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.94, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+        className="w-full max-w-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl border border-slate-200 dark:border-white/15 rounded-3xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 font-semibold text-base">
+            <Sparkles className="w-5 h-5" />
+            {t.teams.packReadyTitle}
+          </div>
+          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 3D Holographic Metallic Pass */}
+        <div style={{ perspective: '1000px' }} className="flex justify-center">
+          <motion.div
+            onMouseMove={handleMove}
+            onMouseLeave={resetTilt}
+            animate={{ rotateX: tilt.rx, rotateY: tilt.ry }}
+            transition={{ type: 'spring', stiffness: 260, damping: 20 }}
+            className="relative w-full max-w-lg rounded-2xl p-5 text-white overflow-hidden select-none shadow-2xl border border-white/20"
+            style={{
+              background:
+                'linear-gradient(135deg, #0f172a 0%, #1e1b4b 45%, #0e7490 100%)',
+              transformStyle: 'preserve-3d',
+            }}
+          >
+            {/* Dynamic holographic metallic sheen */}
+            <div
+              className="pointer-events-none absolute inset-0 opacity-65 transition-opacity"
+              style={{
+                background: `radial-gradient(circle at ${tilt.gx}% ${tilt.gy}%, rgba(255,255,255,0.28), rgba(56,189,248,0.12) 35%, transparent 65%)`,
+              }}
+            />
+            <div
+              className="pointer-events-none absolute inset-0 opacity-20"
+              style={{
+                backgroundImage:
+                  'radial-gradient(rgba(255,255,255,0.35) 1px, transparent 1px)',
+                backgroundSize: '16px 16px',
+              }}
+            />
+
+            <div className="relative z-10 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-white/15 backdrop-blur flex items-center justify-center border border-white/20">
+                    <ShieldCheck className="w-4 h-4 text-cyan-300" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold tracking-wider uppercase text-cyan-200">KubeBerth Access Pass</div>
+                    <div className="text-[11px] kb-mono text-white/65">{pack.token.clusterName || pack.token.clusterId}</div>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 text-[10px] kb-mono rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-300/30">
+                  {pack.token.expiresAt ? `EXP ${formatTime(pack.token.expiresAt)}` : 'ACTIVE'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-white/50">Holder</div>
+                  <div className="text-base font-semibold truncate">{pack.token.displayName || pack.token.username}</div>
+                  <div className="text-xs kb-mono text-cyan-200/80">@{pack.token.username}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-white/50">Authorized Space</div>
+                  <div className="text-base font-semibold truncate">{pack.token.spaceName || pack.token.namespace}</div>
+                  <div className="text-xs kb-mono text-cyan-200/80">ns/{pack.token.namespace}</div>
+                </div>
+              </div>
+
+              {/* Permission LED Strip */}
+              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-white/15">
+                {leds.map((l) => (
+                  <span
+                    key={l.label}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] kb-mono border ${
+                      l.on
+                        ? 'bg-emerald-400/15 text-emerald-200 border-emerald-400/35'
+                        : 'bg-white/5 text-white/40 border-white/10'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${l.on ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-white/25'}`} />
+                    {l.label}
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] kb-mono text-white/55">
+                <span className="flex items-center gap-1">
+                  <KeyRound className="w-3 h-3" /> {pack.token.tokenPrefix}
+                </span>
+                <span>SKILL.md + MCP + OpenAPI</span>
+              </div>
+            </div>
+          </motion.div>
+        </div>
+
+        <p className="text-xs text-slate-500 dark:text-zinc-400 text-center">{t.teams.packReadyDesc}</p>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap justify-center gap-2">
+          <button
+            onClick={() =>
+              downloadBase64File(`kubeberth-${pack.token.username}-${pack.token.namespace}.zip`, pack.aiAccessPackB64)
+            }
+            className="kb-btn-primary"
+          >
+            <Download className="w-4 h-4" />
+            {t.teams.downloadZip}
+          </button>
+          <button onClick={() => doCopy('prompt', aiPrompt)} className="kb-btn-secondary">
+            {copiedKey === 'prompt' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+            {copiedKey === 'prompt' ? t.common.copied : t.teams.copyPrompt}
+          </button>
+          <button onClick={() => doCopy('mcp', mcpJson)} className="kb-btn-secondary">
+            {copiedKey === 'mcp' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+            {copiedKey === 'mcp' ? t.common.copied : t.teams.copyMcp}
+          </button>
+          <button
+            onClick={() => downloadTextFile(`kubeconfig-${pack.token.namespace}.yaml`, pack.kubeconfigYaml, 'application/x-yaml')}
+            className="kb-btn-secondary"
+          >
+            <Download className="w-4 h-4" />
+            {t.teams.downloadKubeconfig}
+          </button>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">SKILL.md Preview</span>
+            <button onClick={() => doCopy('skill', pack.skillMd)} className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+              {copiedKey === 'skill' ? t.common.copied : t.teams.copySkillZh}
+            </button>
+          </div>
+          <pre className="p-3 bg-slate-950 text-zinc-200 rounded-xl text-[11px] kb-mono max-h-48 overflow-auto whitespace-pre-wrap border border-white/10">
+            {pack.skillMd}
+          </pre>
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+};

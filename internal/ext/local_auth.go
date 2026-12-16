@@ -1,0 +1,155 @@
+package ext
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kubeberth/kubeberth/internal/store"
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrInvalidCreds = errors.New("invalid username or password")
+)
+
+// LocalAuthProvider is the built-in AuthProvider backed by store.Repository.
+type LocalAuthProvider struct {
+	store store.Repository
+}
+
+func NewLocalAuthProvider(st store.Repository) *LocalAuthProvider {
+	return &LocalAuthProvider{store: st}
+}
+
+func (p *LocalAuthProvider) Name() string { return "local" }
+
+// EnsureDefaults bootstraps the default Team and initial admin console account on first boot.
+func (p *LocalAuthProvider) EnsureDefaults(ctx context.Context, defaultUser, defaultPass string) (string, string, bool, error) {
+	const defaultTeamID = "default"
+	if _, err := p.store.GetTeam(ctx, defaultTeamID); err != nil {
+		_ = p.store.CreateTeam(ctx, &store.Team{
+			ID:              defaultTeamID,
+			Name:            "Default Team",
+			Description:     "Built-in default team for member grouping, resource quotas and approvals",
+			ApproverName:    "Platform Admin",
+			ApproverContact: "Contact platform administrator in KubeBerth Console",
+			Quota: store.ResourceQuotaSpec{
+				CPULimit:     "16",
+				MemoryLimit:  "32Gi",
+				StorageLimit: "200Gi",
+				MaxPods:      100,
+			},
+		})
+	}
+
+	count, err := p.store.CountLoginMembers(ctx)
+	if err != nil {
+		return "", "", false, err
+	}
+	if count > 0 {
+		return "", "", false, nil
+	}
+	if defaultUser == "" {
+		defaultUser = "admin"
+	}
+	if defaultPass == "" {
+		defaultPass = "kb-" + RandomHex(6)
+	}
+	hash, err := HashPassword(defaultPass)
+	if err != nil {
+		return "", "", false, err
+	}
+	m := &store.Member{
+		ID:           uuid.NewString(),
+		Username:     defaultUser,
+		DisplayName:  "平台管理员",
+		TeamID:       defaultTeamID,
+		Role:         "admin",
+		CanLogin:     true,
+		PasswordHash: hash,
+	}
+	if err := p.store.CreateMember(ctx, m); err != nil {
+		return "", "", false, err
+	}
+	return defaultUser, defaultPass, true, nil
+}
+
+func (p *LocalAuthProvider) AuthenticateCredentials(ctx context.Context, username, password string) (*Identity, string, error) {
+	m, err := p.store.GetMemberByUsername(ctx, strings.TrimSpace(username))
+	if err != nil {
+		return nil, "", ErrInvalidCreds
+	}
+	if m.Disabled || !m.CanLogin {
+		return nil, "", ErrUnauthorized
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(m.PasswordHash), []byte(password)); err != nil {
+		return nil, "", ErrInvalidCreds
+	}
+	rawToken := "kbsess_" + RandomHex(24)
+	if err := p.store.CreateSession(ctx, HashToken(rawToken), m.ID, time.Now().UTC().Add(7*24*time.Hour)); err != nil {
+		return nil, "", fmt.Errorf("create session: %w", err)
+	}
+	return &Identity{
+		UserID:      m.ID,
+		Username:    m.Username,
+		DisplayName: m.DisplayName,
+		TeamID:      m.TeamID,
+		Role:        m.Role,
+	}, rawToken, nil
+}
+
+func (p *LocalAuthProvider) AuthenticateRequest(ctx context.Context, r *http.Request) (*Identity, error) {
+	raw := ExtractBearerToken(r)
+	if raw == "" {
+		if c, err := r.Cookie("kb_session"); err == nil {
+			raw = c.Value
+		}
+	}
+	if raw == "" {
+		return nil, ErrUnauthorized
+	}
+	m, err := p.store.GetMemberBySessionHash(ctx, HashToken(raw))
+	if err != nil || m.Disabled || !m.CanLogin {
+		return nil, ErrUnauthorized
+	}
+	return &Identity{
+		UserID:      m.ID,
+		Username:    m.Username,
+		DisplayName: m.DisplayName,
+		TeamID:      m.TeamID,
+		Role:        m.Role,
+	}, nil
+}
+
+func HashPassword(plain string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	return string(b), err
+}
+
+func HashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func RandomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func ExtractBearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(strings.ToLower(h), "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}

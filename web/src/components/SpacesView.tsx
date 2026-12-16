@@ -1,0 +1,1495 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  FileText,
+  Flame,
+  Hammer,
+  HardDrive,
+  History,
+  KeyRound,
+  Layers,
+  Lock,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  ShieldCheck,
+  Snowflake,
+  Stethoscope,
+  Terminal,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  AuditEvent,
+  BuildRecord,
+  Cluster,
+  Plugin,
+  RegistryConfig,
+  ResourceItem,
+  ResourceRequest,
+  Space,
+  SpaceDiagnosis,
+  SpaceGuardrails,
+  SpaceSnapshot,
+  SpaceTopology,
+  StaticPVInfo,
+  Team,
+  VaultSecretMeta,
+} from '../api';
+import { useI18n } from '../i18n';
+import { formatTime } from '../utils';
+import { SpotlightCard } from './ui/Primitives';
+import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
+
+interface Props {
+  selectedClusterId: string;
+  clusters: Cluster[];
+  teams: Team[];
+  plugins: Plugin[];
+  registries: RegistryConfig[];
+  initialSpaceId?: string;
+  onClearInitialSpace?: () => void;
+  onGoIssuePack: (spaceId: string) => void;
+  onRefreshGlobal: () => void;
+}
+
+export const SpacesView: React.FC<Props> = ({
+  selectedClusterId,
+  clusters,
+  teams,
+  plugins,
+  registries,
+  initialSpaceId,
+  onClearInitialSpace,
+  onGoIssuePack,
+  onRefreshGlobal,
+}) => {
+  const { t } = useI18n();
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [teamFilter, setTeamFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [activeSpace, setActiveSpace] = useState<Space | null>(null);
+  const [spaceTab, setSpaceTab] = useState<string>('overview');
+
+  // Workbench data
+  const [topology, setTopology] = useState<SpaceTopology | null>(null);
+  const [resources, setResources] = useState<ResourceItem[]>([]);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecretMeta[]>([]);
+  const [snapshots, setSnapshots] = useState<SpaceSnapshot[]>([]);
+  const [builds, setBuilds] = useState<BuildRecord[]>([]);
+  const [spaceRequests, setSpaceRequests] = useState<ResourceRequest[]>([]);
+  const [spaceAudit, setSpaceAudit] = useState<AuditEvent[]>([]);
+  const [kindFilter, setKindFilter] = useState('');
+  const [wbLoading, setWbLoading] = useState(false);
+
+  // Diagnostics Drawer / Modal
+  const [diagReport, setDiagReport] = useState<SpaceDiagnosis | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+
+  // Pod / Build Logs modal
+  const [logTarget, setLogTarget] = useState<{ title: string; logs: string; loading: boolean } | null>(null);
+
+  // Create Space modal
+  const [showCreate, setShowCreate] = useState(false);
+  const [nsManual, setNsManual] = useState(false);
+  const [form, setForm] = useState({
+    clusterId: '',
+    teamId: 'default',
+    name: '',
+    namespace: '',
+    description: '',
+    registryId: '',
+    ttlDays: 0,
+    cpuLimit: '4',
+    memoryLimit: '8Gi',
+    storageLimit: '50Gi',
+    maxPods: 30,
+    blockDirectPvc: true,
+    blockDirectExposure: true,
+    blockHostPath: true,
+    blockStatefulDelete: true,
+  });
+
+  // Space Settings editor
+  const [editGuardrails, setEditGuardrails] = useState<SpaceGuardrails>({
+    blockDirectPvc: true,
+    blockDirectExposure: true,
+    blockHostPath: true,
+    blockStatefulDelete: true,
+  });
+  const [editQuota, setEditQuota] = useState({ cpuLimit: '', memoryLimit: '', storageLimit: '', maxPods: 0 });
+  const [editRegistryId, setEditRegistryId] = useState('');
+  const [settingsSaved, setSettingsSaved] = useState(false);
+
+  // Secret Vault modal
+  const [showVaultModal, setShowVaultModal] = useState(false);
+  const [vaultForm, setVaultForm] = useState({ name: '', description: '', key: '', value: '' });
+
+  // Snapshot modal
+  const [showSnapModal, setShowSnapModal] = useState(false);
+  const [snapForm, setSnapForm] = useState({ label: '', note: '' });
+  const [snapMsg, setSnapMsg] = useState('');
+
+  // Source Build modal
+  const [showBuildModal, setShowBuildModal] = useState(false);
+  const [buildForm, setBuildForm] = useState({
+    appName: '',
+    gitUrl: '',
+    gitRef: 'main',
+    contextDir: '',
+    dockerfilePath: 'Dockerfile',
+    targetImage: '',
+  });
+
+  // Proactive Volume Allocation modal
+  const [showVolModal, setShowVolModal] = useState(false);
+  const [volMode, setVolMode] = useState<'dynamic' | 'static'>('dynamic');
+  const [volClaim, setVolClaim] = useState('');
+  const [volSize, setVolSize] = useState('10Gi');
+  const [volSC, setVolSC] = useState('');
+  const [volStaticPV, setVolStaticPV] = useState('');
+  const [storageClasses, setStorageClasses] = useState<string[]>([]);
+  const [staticPVs, setStaticPVs] = useState<StaticPVInfo[]>([]);
+
+  const [saving, setSaving] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+
+  const spacePlugins = useMemo(
+    () => plugins.filter((p) => p.enabled && (p.displayTier === 'space' || p.uiSlots?.includes('space-tab'))),
+    [plugins]
+  );
+
+  const loadSpaces = async () => {
+    setLoading(true);
+    try {
+      const res = await api.listSpaces(selectedClusterId || undefined, teamFilter || undefined);
+      const list = res.items || [];
+      setSpaces(list);
+      if (activeSpace) {
+        const updated = list.find((s) => s.id === activeSpace.id);
+        if (updated) setActiveSpace(updated);
+      }
+      if (initialSpaceId) {
+        const found = list.find((s) => s.id === initialSpaceId);
+        if (found) {
+          setActiveSpace(found);
+          setSpaceTab('overview');
+          onClearInitialSpace?.();
+        }
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSpaces();
+  }, [selectedClusterId, teamFilter, initialSpaceId]);
+
+  useEffect(() => {
+    if (!form.clusterId && clusters.length > 0) {
+      setForm((f) => ({ ...f, clusterId: selectedClusterId || clusters[0].id }));
+    }
+  }, [clusters, selectedClusterId]);
+
+  const loadWorkbench = async (sp: Space, signal?: AbortSignal) => {
+    setWbLoading(true);
+    try {
+      const [topo, resList, vaultList, snapList, bldList, reqList, audList] = await Promise.all([
+        api.spaceTopology(sp.id).catch(() => null),
+        api.listClusterResources(sp.clusterId, sp.namespace, signal).catch(() => ({ items: [] })),
+        api.listSpaceSecrets(sp.id).catch(() => ({ items: [] })),
+        api.listSpaceSnapshots(sp.id).catch(() => ({ items: [] })),
+        api.listSpaceBuilds(sp.id).catch(() => ({ items: [] })),
+        api.listRequests({ spaceId: sp.id }).catch(() => ({ items: [] })),
+        api.listAudit({ spaceId: sp.id, limit: 60 }).catch(() => ({ items: [] })),
+      ]);
+      if (signal?.aborted) return;
+      setTopology(topo);
+      setResources(resList.items || []);
+      setVaultSecrets(vaultList.items || []);
+      setSnapshots(snapList.items || []);
+      setBuilds(bldList.items || []);
+      setSpaceRequests(reqList.items || []);
+      setSpaceAudit(audList.items || []);
+    } finally {
+      if (!signal?.aborted) setWbLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeSpace) return;
+    setEditGuardrails({
+      blockDirectPvc: activeSpace.guardrails?.blockDirectPvc ?? true,
+      blockDirectExposure: activeSpace.guardrails?.blockDirectExposure ?? true,
+      blockHostPath: activeSpace.guardrails?.blockHostPath ?? true,
+      blockStatefulDelete: activeSpace.guardrails?.blockStatefulDelete ?? true,
+    });
+    setEditQuota({
+      cpuLimit: activeSpace.quota?.cpuLimit || '',
+      memoryLimit: activeSpace.quota?.memoryLimit || '',
+      storageLimit: activeSpace.quota?.storageLimit || '',
+      maxPods: activeSpace.quota?.maxPods || 0,
+    });
+    setEditRegistryId(activeSpace.registryId || '');
+    const ctrl = new AbortController();
+    loadWorkbench(activeSpace, ctrl.signal);
+    return () => ctrl.abort();
+  }, [activeSpace?.id]);
+
+  const handleDiagnose = async () => {
+    if (!activeSpace) return;
+    setDiagLoading(true);
+    try {
+      const rep = await api.spaceDiagnose(activeSpace.id);
+      setDiagReport(rep);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
+  const handleToggleFreeze = async () => {
+    if (!activeSpace) return;
+    setSaving(true);
+    try {
+      const updated = await api.freezeSpace(activeSpace.id, !activeSpace.frozen);
+      setActiveSpace({ ...activeSpace, ...updated });
+      loadSpaces();
+      onRefreshGlobal();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleSleep = async () => {
+    if (!activeSpace) return;
+    setSaving(true);
+    try {
+      const updated = activeSpace.sleeping
+        ? await api.wakeSpace(activeSpace.id)
+        : await api.sleepSpace(activeSpace.id);
+      setActiveSpace({ ...activeSpace, ...updated });
+      await loadWorkbench({ ...activeSpace, ...updated });
+      loadSpaces();
+      onRefreshGlobal();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSpace) return;
+    setSaving(true);
+    setErrMsg('');
+    try {
+      await api.upsertSpaceSecret(activeSpace.id, {
+        name: vaultForm.name,
+        description: vaultForm.description,
+        data: { [vaultForm.key]: vaultForm.value },
+      });
+      setShowVaultModal(false);
+      setVaultForm({ name: '', description: '', key: '', value: '' });
+      loadWorkbench(activeSpace);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateSnapshot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSpace) return;
+    setSaving(true);
+    try {
+      await api.createSpaceSnapshot(activeSpace.id, {
+        label: snapForm.label.trim() || undefined,
+        note: snapForm.note.trim() || undefined,
+      });
+      setShowSnapModal(false);
+      setSnapForm({ label: '', note: '' });
+      loadWorkbench(activeSpace);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRollback = async (snapId: string) => {
+    if (!activeSpace) return;
+    setSaving(true);
+    try {
+      await api.rollbackSpaceSnapshot(activeSpace.id, snapId);
+      setSnapMsg(t.spaces.snapRolledBack);
+      setTimeout(() => setSnapMsg(''), 3500);
+      loadWorkbench(activeSpace);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTriggerBuild = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSpace) return;
+    setSaving(true);
+    setErrMsg('');
+    try {
+      await api.createSpaceBuild(activeSpace.id, buildForm);
+      setShowBuildModal(false);
+      setBuildForm({ appName: '', gitUrl: '', gitRef: 'main', contextDir: '', dockerfilePath: 'Dockerfile', targetImage: '' });
+      loadWorkbench(activeSpace);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openVolModal = async (sp: Space) => {
+    setVolClaim('');
+    setVolSize('10Gi');
+    setVolMode('dynamic');
+    setVolStaticPV('');
+    setErrMsg('');
+    setShowVolModal(true);
+    try {
+      const pool = await api.clusterStoragePool(sp.clusterId);
+      setStorageClasses(pool.storageClasses || []);
+      setVolSC(pool.defaultStorageClass || pool.storageClasses?.[0] || '');
+      setStaticPVs(pool.availableStaticPVs || []);
+      if (pool.availableStaticPVs?.length) setVolStaticPV(pool.availableStaticPVs[0].name);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAllocateVol = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSpace) return;
+    setSaving(true);
+    setErrMsg('');
+    try {
+      await api.allocateSpaceVolume(activeSpace.id, {
+        claimName: volClaim,
+        size: volSize,
+        storageClass: volMode === 'dynamic' ? volSC : undefined,
+        staticPvName: volMode === 'static' ? volStaticPV : undefined,
+      });
+      setShowVolModal(false);
+      loadWorkbench(activeSpace);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateSpace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrMsg('');
+    try {
+      const created = await api.createSpace({
+        clusterId: form.clusterId || clusters[0]?.id,
+        teamId: form.teamId || 'default',
+        name: form.name,
+        namespace: form.namespace || `dev-${form.name}`,
+        description: form.description,
+        registryId: form.registryId || undefined,
+        ttlDays: Number(form.ttlDays) || 0,
+        quota: {
+          cpuLimit: form.cpuLimit,
+          memoryLimit: form.memoryLimit,
+          storageLimit: form.storageLimit,
+          maxPods: Number(form.maxPods) || 0,
+        },
+        guardrails: {
+          blockDirectPvc: form.blockDirectPvc,
+          blockDirectExposure: form.blockDirectExposure,
+          blockHostPath: form.blockHostPath,
+          blockStatefulDelete: form.blockStatefulDelete,
+        },
+        createNamespace: true,
+      });
+      setShowCreate(false);
+      setForm((f) => ({ ...f, name: '', namespace: '', description: '' }));
+      await loadSpaces();
+      onRefreshGlobal();
+      setActiveSpace(created);
+      setSpaceTab('overview');
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSpace) return;
+    setSaving(true);
+    setSettingsSaved(false);
+    try {
+      const updated = await api.updateSpace(activeSpace.id, {
+        guardrails: editGuardrails,
+        registryId: editRegistryId,
+        quota: {
+          cpuLimit: editQuota.cpuLimit,
+          memoryLimit: editQuota.memoryLimit,
+          storageLimit: editQuota.storageLimit,
+          maxPods: Number(editQuota.maxPods) || 0,
+        },
+      });
+      setActiveSpace({ ...activeSpace, ...updated });
+      setSettingsSaved(true);
+      setTimeout(() => setSettingsSaved(false), 3000);
+      loadSpaces();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openPodLogs = async (podOrWorkload: string) => {
+    if (!activeSpace) return;
+    const matchPod =
+      resources.find((r) => r.kind === 'Pod' && (r.name === podOrWorkload || r.name.startsWith(podOrWorkload + '-')))?.name ||
+      podOrWorkload;
+    setLogTarget({ title: `Pod: ${matchPod}`, logs: '', loading: true });
+    try {
+      const res = await api.getPodLogs(activeSpace.clusterId, activeSpace.namespace, matchPod, 200);
+      setLogTarget({ title: `Pod: ${matchPod}`, logs: res.logs || '(empty)', loading: false });
+    } catch (err: any) {
+      setLogTarget({ title: `Pod: ${matchPod}`, logs: `Error: ${err.message}`, loading: false });
+    }
+  };
+
+  // --- Space Workbench Detail View ---
+  if (activeSpace) {
+    const filteredRes = kindFilter ? resources.filter((r) => r.kind === kindFilter) : resources;
+    const kinds = Array.from(new Set(resources.map((r) => r.kind))).sort();
+
+    const wbTabs = [
+      { id: 'overview', label: t.spaces.tabOverview },
+      { id: 'vault', label: `${t.spaces.tabVault} (${vaultSecrets.length})` },
+      { id: 'snapshots', label: `${t.spaces.tabSnapshots} (${snapshots.length})` },
+      { id: 'builds', label: `${t.spaces.tabBuilds} (${builds.length})` },
+      { id: 'requests', label: `${t.spaces.tabRequests} (${spaceRequests.length})` },
+      { id: 'audit', label: t.spaces.tabAudit },
+      { id: 'settings', label: t.spaces.tabSettings },
+    ];
+
+    return (
+      <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
+        {/* Workbench Header Bar */}
+        <div className="kb-card p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button onClick={() => setActiveSpace(null)} className="kb-btn-secondary px-2.5 py-1.5 text-xs">
+              <ArrowLeft className="w-4 h-4" />
+              {t.spaces.backToList}
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg font-bold text-slate-900 dark:text-white truncate">{activeSpace.name}</h1>
+                <span className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300">
+                  ns/{activeSpace.namespace}
+                </span>
+                <span className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                  {activeSpace.clusterName || activeSpace.clusterId}
+                </span>
+                {activeSpace.frozen && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
+                    <Lock className="w-3 h-3" /> {t.spaces.frozenBadge}
+                  </span>
+                )}
+                {activeSpace.sleeping && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30">
+                    <Snowflake className="w-3 h-3" /> {t.spaces.sleepingBadge}
+                  </span>
+                )}
+              </div>
+              {activeSpace.registryUrl && (
+                <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">
+                  Registry: {activeSpace.registryUrl}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button onClick={handleDiagnose} disabled={diagLoading} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              <Stethoscope className={`w-3.5 h-3.5 text-cyan-600 ${diagLoading ? 'animate-pulse' : ''}`} />
+              {t.spaces.diagnoseBtn}
+            </button>
+            <button onClick={handleToggleFreeze} disabled={saving} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              {activeSpace.frozen ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-rose-600" />}
+              {activeSpace.frozen ? t.spaces.unfreezeBtn : t.spaces.freezeBtn}
+            </button>
+            <button onClick={handleToggleSleep} disabled={saving} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              {activeSpace.sleeping ? <Flame className="w-3.5 h-3.5 text-amber-500" /> : <Snowflake className="w-3.5 h-3.5 text-sky-500" />}
+              {activeSpace.sleeping ? t.spaces.wakeBtn : t.spaces.sleepBtn}
+            </button>
+            <button onClick={() => openVolModal(activeSpace)} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              <HardDrive className="w-3.5 h-3.5 text-indigo-500" />
+              {t.spaces.allocateVolBtn}
+            </button>
+            <button onClick={() => onGoIssuePack(activeSpace.id)} className="kb-btn-primary py-1.5 px-3 text-xs">
+              <KeyRound className="w-3.5 h-3.5" />
+              {t.spaces.issuePackBtn}
+            </button>
+            <button onClick={() => loadWorkbench(activeSpace)} className="kb-btn-secondary p-1.5">
+              <RefreshCw className={`w-3.5 h-3.5 ${wbLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* Magnetic Framer Motion Workbench Tabs */}
+        <div className="flex items-center gap-1 p-1 rounded-2xl bg-white/70 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 overflow-x-auto">
+          {wbTabs.map((tb) => {
+            const active = spaceTab === tb.id;
+            return (
+              <button
+                key={tb.id}
+                onClick={() => setSpaceTab(tb.id)}
+                className={`relative px-3.5 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                  active ? 'text-indigo-700 dark:text-white' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="space-wb-tab"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/70 dark:border-indigo-400/30"
+                  />
+                )}
+                <span className="relative z-10">{tb.label}</span>
+              </button>
+            );
+          })}
+          {spacePlugins.map((pl) => {
+            const tid = `plugin:${pl.id}`;
+            const active = spaceTab === tid;
+            return (
+              <button
+                key={pl.id}
+                onClick={() => setSpaceTab(tid)}
+                className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                  active ? 'text-indigo-700 dark:text-white' : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="space-wb-tab"
+                    className="absolute inset-0 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/70 dark:border-indigo-400/30"
+                  />
+                )}
+                <Puzzle className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">{pl.displayName}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab 1: React Flow Animated Particle Topology + Live Resources */}
+        {spaceTab === 'overview' && (
+          <div className="space-y-4">
+            <div className="kb-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
+                {topology && (
+                  <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
+                    <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
+                    <span>Routes {topology.summary.routeCount}</span>
+                    <span>PVCs {topology.summary.pvcCount}</span>
+                    <span>Secrets {vaultSecrets.length}</span>
+                  </div>
+                )}
+              </div>
+              <SpaceTopologyCanvas
+                space={activeSpace}
+                topology={topology}
+                vaultSecrets={vaultSecrets}
+                onInspectLogs={(name) => openPodLogs(name)}
+              />
+            </div>
+
+            <div className="kb-card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {t.spaces.resourcesTitle} ({filteredRes.length})
+                </h2>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    onClick={() => setKindFilter('')}
+                    className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
+                      kindFilter === ''
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {t.common.all}
+                  </button>
+                  {kinds.map((k) => (
+                    <button
+                      key={k}
+                      onClick={() => setKindFilter(k)}
+                      className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
+                        kindFilter === k
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {filteredRes.length === 0 ? (
+                <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-white/10">
+                        <th className="pb-2 pr-3 font-medium">Kind</th>
+                        <th className="pb-2 pr-3 font-medium">Name</th>
+                        <th className="pb-2 pr-3 font-medium">{t.common.status}</th>
+                        <th className="pb-2 pr-3 font-medium">{t.spaces.creator}</th>
+                        <th className="pb-2 text-right font-medium">{t.common.actions}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {filteredRes.map((it) => {
+                        const stLow = (it.status || '').toLowerCase();
+                        const stClass =
+                          stLow === 'running' || stLow === 'healthy' || stLow === 'bound' || stLow === 'programmed' || stLow === 'accepted' || stLow === 'succeeded' || stLow === 'clusterip' || stLow === 'active'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : stLow === 'pending' || stLow === 'progressing' || stLow === 'unprogrammed'
+                            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : stLow.includes('fail') || stLow.includes('err') || stLow === 'rejected' || stLow.includes('crash')
+                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300';
+                        return (
+                          <tr key={`${it.kind}/${it.name}`} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                            <td className="py-2.5 pr-3">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300 kb-mono">
+                                {it.kind}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 kb-mono text-slate-800 dark:text-zinc-200">{it.name}</td>
+                            <td className="py-2.5 pr-3">
+                              <span className={`px-2 py-0.5 rounded-full kb-mono ${stClass}`}>
+                                {it.status} {it.ready ? `(${it.ready})` : ''}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 kb-mono text-indigo-600 dark:text-indigo-400">
+                              {it.createdByUser ? `@${it.createdByUser}` : '-'}
+                            </td>
+                            <td className="py-2.5 text-right">
+                              {it.kind === 'Pod' && (
+                                <button
+                                  onClick={() => openPodLogs(it.name)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
+                                >
+                                  <Terminal className="w-3.5 h-3.5" />
+                                  {t.spaces.viewLogs}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tab 2: Secret Vault (Blind Reference) */}
+        {spaceTab === 'vault' && (
+          <div className="kb-card p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-violet-500" />
+                  {t.spaces.vaultTitle}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 max-w-2xl">{t.spaces.vaultDesc}</p>
+              </div>
+              <button onClick={() => { setErrMsg(''); setShowVaultModal(true); }} className="kb-btn-primary text-xs">
+                <Plus className="w-4 h-4" />
+                {t.spaces.vaultAddBtn}
+              </button>
+            </div>
+            {vaultSecrets.length === 0 ? (
+              <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
+                {t.common.empty}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {vaultSecrets.map((vs) => (
+                  <div key={vs.name} className="rounded-xl border border-slate-200/80 dark:border-white/10 p-3.5 bg-slate-50/60 dark:bg-zinc-950/60 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="kb-mono font-semibold text-sm text-slate-900 dark:text-white">{vs.name}</span>
+                      <button
+                        onClick={async () => {
+                          if (confirm(t.common.confirmDelete)) {
+                            await api.deleteSpaceSecret(activeSpace.id, vs.name);
+                            loadWorkbench(activeSpace);
+                          }
+                        }}
+                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {vs.description && <div className="text-xs text-slate-500 dark:text-zinc-400">{vs.description}</div>}
+                    <div className="flex flex-wrap gap-1.5">
+                      {vs.keys.map((k) => (
+                        <span key={k} className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-200/60 dark:border-violet-400/25">
+                          {k} = ••••••••
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 3: Snapshots & 1-Click Rollback */}
+        {spaceTab === 'snapshots' && (
+          <div className="kb-card p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-indigo-500" />
+                  {t.spaces.snapTitle}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">{t.spaces.snapDesc}</p>
+              </div>
+              <button onClick={() => { setSnapForm({ label: '', note: '' }); setShowSnapModal(true); }} disabled={saving} className="kb-btn-primary text-xs">
+                <Camera className="w-4 h-4" />
+                {t.spaces.snapCreateBtn}
+              </button>
+            </div>
+            {snapMsg && (
+              <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3">
+                {snapMsg}
+              </div>
+            )}
+            {snapshots.length === 0 ? (
+              <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
+                {t.common.empty}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/10">
+                {snapshots.map((sn) => (
+                  <div key={sn.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <History className="w-3.5 h-3.5 text-indigo-500" />
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white kb-mono">{sn.label}</span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 kb-mono text-slate-600 dark:text-zinc-300">
+                          {sn.resourceCount} manifests
+                        </span>
+                      </div>
+                      <div className="text-slate-400 dark:text-zinc-500 mt-1 kb-mono">
+                        {sn.id} · by @{sn.createdBy} · {formatTime(sn.createdAt)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => handleRollback(sn.id)} disabled={saving} className="kb-btn-secondary py-1.5 px-3 text-xs">
+                        <RotateCcw className="w-3.5 h-3.5 text-indigo-500" />
+                        {t.spaces.snapRollbackBtn}
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await api.deleteSpaceSnapshot(activeSpace.id, sn.id);
+                          loadWorkbench(activeSpace);
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 4: In-Cluster Kaniko Source Builds */}
+        {spaceTab === 'builds' && (
+          <div className="kb-card p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Hammer className="w-4 h-4 text-cyan-500" />
+                  {t.spaces.buildTitle}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">{t.spaces.buildDesc}</p>
+              </div>
+              <button onClick={() => { setErrMsg(''); setShowBuildModal(true); }} className="kb-btn-primary text-xs">
+                <Plus className="w-4 h-4" />
+                {t.spaces.buildCreateBtn}
+              </button>
+            </div>
+            {builds.length === 0 ? (
+              <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
+                {t.common.empty}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                {builds.map((b) => (
+                  <div key={b.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-white">{b.appName}</span>
+                        <span className="px-2 py-0.5 rounded-full kb-mono bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                          {b.status}
+                        </span>
+                        <span className="kb-mono text-slate-400">{b.targetArch}</span>
+                      </div>
+                      <div className="kb-mono text-slate-500 dark:text-zinc-400">{b.targetImage}</div>
+                      <div className="text-slate-400">{b.gitUrl} ({b.gitRef}) · @{b.triggeredBy}</div>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        setLogTarget({ title: `Build: ${b.id}`, logs: '', loading: true });
+                        try {
+                          const res = await api.getSpaceBuildLogs(activeSpace.id, b.id);
+                          setLogTarget({ title: `Build: ${b.id} (${res.status})`, logs: res.logs, loading: false });
+                        } catch (err: any) {
+                          setLogTarget({ title: `Build: ${b.id}`, logs: err.message, loading: false });
+                        }
+                      }}
+                      className="kb-btn-secondary py-1.5 px-2.5 text-xs"
+                    >
+                      <Terminal className="w-3.5 h-3.5" />
+                      {t.spaces.buildLogsBtn}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 5: Space Requests */}
+        {spaceTab === 'requests' && (
+          <div className="kb-card p-4">
+            {spaceRequests.length === 0 ? (
+              <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                {spaceRequests.map((r) => (
+                  <div key={r.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md kb-mono bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
+                          {r.type}
+                          {r.protocol ? `/${r.protocol}` : ''}
+                        </span>
+                        {r.riskTier && (
+                          <span className="px-2 py-0.5 rounded-full kb-mono bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300 uppercase">
+                            {r.riskTier}
+                          </span>
+                        )}
+                        <span className="font-medium text-slate-900 dark:text-zinc-100">
+                          {r.volumeName || r.serviceName || r.id}
+                        </span>
+                      </div>
+                      <div className="text-slate-500 dark:text-zinc-400 mt-1">
+                        @{r.username} · {r.reason} {r.accessUrl && <span className="kb-mono text-cyan-600 dark:text-cyan-400 ml-2">{r.accessUrl}</span>}
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full kb-mono bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200">
+                      {r.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 6: Space Audit */}
+        {spaceTab === 'audit' && (
+          <div className="kb-card p-4">
+            {spaceAudit.length === 0 ? (
+              <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                {spaceAudit.map((ev) => (
+                  <div key={ev.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span
+                        className={`px-2 py-0.5 rounded-md kb-mono font-semibold shrink-0 ${
+                          ev.denied
+                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {ev.denied ? 'BLOCKED' : ev.verb.toUpperCase()}
+                      </span>
+                      <span className="kb-mono text-slate-800 dark:text-zinc-200 shrink-0">@{ev.username}</span>
+                      <span className="kb-mono text-slate-500 dark:text-zinc-400 shrink-0">{ev.resource}</span>
+                      {ev.detail && <span className="text-slate-400 truncate flex-1">{ev.detail}</span>}
+                    </div>
+                    <span className="kb-mono text-slate-400 shrink-0">{formatTime(ev.createdAt)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 7: Guardrails, Quota & Registry */}
+        {spaceTab === 'settings' && (
+          <form onSubmit={handleSaveSettings} className="kb-card p-5 space-y-5 max-w-2xl">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+                <Shield className="w-4 h-4 text-indigo-500" />
+                {t.spaces.guardrailsTitle}
+              </h3>
+              <div className="space-y-2.5 text-sm text-slate-700 dark:text-zinc-300">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input type="checkbox" checked={editGuardrails.blockDirectPvc} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockDirectPvc: e.target.checked })} />
+                  {t.spaces.guardPvc}
+                </label>
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input type="checkbox" checked={editGuardrails.blockDirectExposure} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockDirectExposure: e.target.checked })} />
+                  {t.spaces.guardExposure}
+                </label>
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input type="checkbox" checked={editGuardrails.blockHostPath} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockHostPath: e.target.checked })} />
+                  {t.spaces.guardHostPath}
+                </label>
+                <label className="flex items-center gap-2.5 cursor-pointer font-medium text-indigo-700 dark:text-indigo-300">
+                  <input type="checkbox" checked={editGuardrails.blockStatefulDelete} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockStatefulDelete: e.target.checked })} />
+                  {t.spaces.guardStatefulDel}
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 dark:border-white/10">
+              <label className="kb-label">{t.spaces.fieldRegistry}</label>
+              <select value={editRegistryId} onChange={(e) => setEditRegistryId(e.target.value)} className="kb-input">
+                <option value="">(None)</option>
+                {registries.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.url})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{t.spaces.fieldQuotaCpu}</label>
+                <input value={editQuota.cpuLimit} onChange={(e) => setEditQuota({ ...editQuota, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
+                <input value={editQuota.memoryLimit} onChange={(e) => setEditQuota({ ...editQuota, memoryLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
+                <input value={editQuota.storageLimit} onChange={(e) => setEditQuota({ ...editQuota, storageLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldQuotaPods}</label>
+                <input type="number" value={editQuota.maxPods} onChange={(e) => setEditQuota({ ...editQuota, maxPods: Number(e.target.value) })} className="kb-input kb-mono" />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button type="submit" disabled={saving} className="kb-btn-primary">
+                {t.spaces.saveSettings}
+              </button>
+              {settingsSaved && <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{t.spaces.savedSuccess}</span>}
+            </div>
+          </form>
+        )}
+
+        {/* Tier-2 Space Plugin Tab */}
+        {spaceTab.startsWith('plugin:') && (() => {
+          const pl = spacePlugins.find((p) => `plugin:${p.id}` === spaceTab);
+          if (!pl) return null;
+          return (
+            <div className="kb-card p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{pl.displayName}</h3>
+                <span className="px-2 py-0.5 text-xs kb-mono rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">{pl.type}</span>
+              </div>
+              <iframe
+                title={pl.displayName}
+                src={`${pl.endpoint}?spaceId=${encodeURIComponent(activeSpace.id)}&namespace=${encodeURIComponent(activeSpace.namespace)}`}
+                className="w-full h-[480px] border border-slate-200 dark:border-white/10 rounded-xl"
+              />
+            </div>
+          );
+        })()}
+
+        {/* One-Click Diagnostics Modal */}
+        {diagReport && (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/15 rounded-2xl w-full max-w-3xl max-h-[85vh] overflow-y-auto p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Stethoscope className="w-5 h-5 text-cyan-500" />
+                  {t.spaces.diagTitle}
+                </h3>
+                <button onClick={() => setDiagReport(null)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div
+                className={`p-3 rounded-xl text-xs font-medium flex items-center gap-2 ${
+                  diagReport.healthy
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {diagReport.summary}
+              </div>
+              {diagReport.hints.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">Root-Cause Hints</div>
+                  {diagReport.hints.map((h, i) => (
+                    <div key={i} className="text-xs text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950 p-2.5 rounded-lg border border-slate-200/70 dark:border-white/10">
+                      • {h}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {diagReport.unhealthyPods.map((p) => (
+                <div key={p.podName} className="rounded-xl border border-rose-200 dark:border-rose-500/30 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="kb-mono font-semibold text-slate-900 dark:text-white">{p.podName}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 kb-mono">
+                      {p.issue} (restarts: {p.restartCount})
+                    </span>
+                  </div>
+                  {p.message && <div className="text-xs text-slate-500 dark:text-zinc-400">{p.message}</div>}
+                  {p.recentLogs && (
+                    <pre className="p-2.5 bg-slate-950 text-zinc-200 rounded-lg text-[11px] kb-mono max-h-40 overflow-auto whitespace-pre-wrap">
+                      {p.recentLogs}
+                    </pre>
+                  )}
+                </div>
+              ))}
+              {diagReport.services && diagReport.services.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">Services ({diagReport.services.length})</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {diagReport.services.map((sv) => (
+                      <div key={sv.serviceName} className="flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200/80 dark:border-white/10 text-xs">
+                        <span className="kb-mono font-medium text-slate-800 dark:text-zinc-200">{sv.serviceName} ({sv.type})</span>
+                        <span className={`px-2 py-0.5 rounded-full kb-mono text-[10px] ${sv.healthy ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+                          {sv.readyCount} endpoints
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {diagReport.warningEvents && diagReport.warningEvents.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">Warning Events ({diagReport.warningEvents.length})</div>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {diagReport.warningEvents.map((ev, idx) => (
+                      <div key={idx} className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-400/20 text-xs space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 kb-mono text-[11px]">
+                          <span className="font-semibold text-amber-900 dark:text-amber-200">{ev.object} · {ev.reason}</span>
+                          <span className="text-amber-600 dark:text-amber-400">×{ev.count}</span>
+                        </div>
+                        <div className="text-slate-600 dark:text-zinc-300 break-words">{ev.message}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Create Snapshot Modal */}
+        {showSnapModal && (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4">
+            <form onSubmit={handleCreateSnapshot} className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/15 rounded-2xl w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.snapCreateBtn}</h3>
+                <button type="button" onClick={() => setShowSnapModal(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              <div>
+                <label className="kb-label">快照标签 / Label（留空自动生成）</label>
+                <input value={snapForm.label} onChange={(e) => setSnapForm({ ...snapForm, label: e.target.value })} className="kb-input kb-mono" placeholder="v1-release-baseline" />
+              </div>
+              <div>
+                <label className="kb-label">备注 / Note</label>
+                <input value={snapForm.note} onChange={(e) => setSnapForm({ ...snapForm, note: e.target.value })} className="kb-input" placeholder="上线前稳定版本备份" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowSnapModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={saving} className="kb-btn-primary">{t.spaces.snapCreateBtn}</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Logs Modal */}
+        {logTarget && (
+          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-4xl max-h-[80vh] flex flex-col overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
+                <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2 kb-mono">
+                  <FileText className="w-4 h-4 text-indigo-500" />
+                  {logTarget.title}
+                </div>
+                <button onClick={() => setLogTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <pre className="p-4 text-xs kb-mono bg-slate-950 text-zinc-100 overflow-auto flex-1 whitespace-pre-wrap">
+                {logTarget.loading ? t.common.loading : logTarget.logs}
+              </pre>
+            </div>
+          </div>
+        )}
+
+        {/* Vault Secret Modal */}
+        {showVaultModal && (
+          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <form onSubmit={handleSaveVault} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.vaultAddBtn}</h3>
+                <button type="button" onClick={() => setShowVaultModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-lg p-2">{errMsg}</div>}
+              <div>
+                <label className="kb-label">{t.spaces.vaultSecretName}</label>
+                <input required value={vaultForm.name} onChange={(e) => setVaultForm({ ...vaultForm, name: e.target.value })} className="kb-input kb-mono" placeholder="llm-credentials" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.vaultKey}</label>
+                <input required value={vaultForm.key} onChange={(e) => setVaultForm({ ...vaultForm, key: e.target.value })} className="kb-input kb-mono" placeholder="OPENAI_API_KEY" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.vaultValue}</label>
+                <input required type="password" value={vaultForm.value} onChange={(e) => setVaultForm({ ...vaultForm, value: e.target.value })} className="kb-input kb-mono" placeholder="sk-..." />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldDesc}</label>
+                <input value={vaultForm.description} onChange={(e) => setVaultForm({ ...vaultForm, description: e.target.value })} className="kb-input" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowVaultModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.save}</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Source Build Modal */}
+        {showBuildModal && (
+          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <form onSubmit={handleTriggerBuild} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.buildCreateBtn}</h3>
+                <button type="button" onClick={() => setShowBuildModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-lg p-2">{errMsg}</div>}
+              <div>
+                <label className="kb-label">App Name</label>
+                <input required value={buildForm.appName} onChange={(e) => setBuildForm({ ...buildForm, appName: e.target.value })} className="kb-input kb-mono" placeholder="order-api" />
+              </div>
+              <div>
+                <label className="kb-label">Git URL</label>
+                <input required value={buildForm.gitUrl} onChange={(e) => setBuildForm({ ...buildForm, gitUrl: e.target.value })} className="kb-input kb-mono" placeholder="https://github.com/org/repo.git" />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="kb-label">Branch / Ref</label>
+                  <input value={buildForm.gitRef} onChange={(e) => setBuildForm({ ...buildForm, gitRef: e.target.value })} className="kb-input kb-mono" />
+                </div>
+                <div>
+                  <label className="kb-label">Dockerfile</label>
+                  <input value={buildForm.dockerfilePath} onChange={(e) => setBuildForm({ ...buildForm, dockerfilePath: e.target.value })} className="kb-input kb-mono" />
+                </div>
+              </div>
+              <div>
+                <label className="kb-label">Target Image (optional if Registry bound)</label>
+                <input value={buildForm.targetImage} onChange={(e) => setBuildForm({ ...buildForm, targetImage: e.target.value })} className="kb-input kb-mono" placeholder="registry.example.com/ai/order-api:v1" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowBuildModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={saving} className="kb-btn-primary">{t.spaces.buildCreateBtn}</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Proactive Volume Modal */}
+        {showVolModal && (
+          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <form onSubmit={handleAllocateVol} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.volModalTitle}</h3>
+                <button type="button" onClick={() => setShowVolModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">{t.spaces.volModalDesc}</p>
+              {errMsg && <div className="text-xs text-rose-600 bg-rose-50 rounded-lg p-2">{errMsg}</div>}
+              <div>
+                <label className="kb-label">{t.spaces.volClaimName}</label>
+                <input required value={volClaim} onChange={(e) => setVolClaim(e.target.value)} className="kb-input kb-mono" placeholder="pg-data" />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.volSize}</label>
+                <input required value={volSize} onChange={(e) => setVolSize(e.target.value)} className="kb-input kb-mono" />
+              </div>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-zinc-300">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="radio" checked={volMode === 'dynamic'} onChange={() => setVolMode('dynamic')} />
+                  {t.spaces.volModeDynamic}
+                </label>
+                {volMode === 'dynamic' && (
+                  <select value={volSC} onChange={(e) => setVolSC(e.target.value)} className="kb-input">
+                    {storageClasses.map((sc) => <option key={sc} value={sc}>{sc}</option>)}
+                  </select>
+                )}
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="radio" checked={volMode === 'static'} onChange={() => setVolMode('static')} />
+                  {t.spaces.volModeStatic} ({staticPVs.length})
+                </label>
+                {volMode === 'static' && (
+                  <select value={volStaticPV} onChange={(e) => setVolStaticPV(e.target.value)} className="kb-input">
+                    {staticPVs.length === 0 ? <option value="">{t.approvals.noStaticPvs}</option> : staticPVs.map((pv) => <option key={pv.name} value={pv.name}>{pv.name} ({pv.capacity})</option>)}
+                  </select>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowVolModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={saving || (volMode === 'static' && !volStaticPV)} className="kb-btn-primary">{t.spaces.volSubmit}</button>
+              </div>
+            </form>
+          </div>
+        )}
+      </motion.div>
+    );
+  }
+
+  // --- Spaces Grid List View ---
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">{t.spaces.title}</h1>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.spaces.subtitle}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <select value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
+            <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
+            {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+          </select>
+          <button onClick={() => setShowCreate(true)} className="kb-btn-primary">
+            <Plus className="w-4 h-4" />
+            {t.spaces.createBtn}
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="text-sm text-slate-400 py-12 text-center">{t.common.loading}</div>
+      ) : spaces.length === 0 ? (
+        <div className="kb-card p-10 text-center">
+          <Layers className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto mb-2" />
+          <p className="text-sm text-slate-500 dark:text-zinc-400">{t.spaces.noSpaces}</p>
+          <button onClick={() => setShowCreate(true)} className="kb-btn-primary mt-4">
+            <Plus className="w-4 h-4" />
+            {t.spaces.createBtn}
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {spaces.map((sp) => (
+            <SpotlightCard
+              key={sp.id}
+              onClick={() => {
+                setActiveSpace(sp);
+                setSpaceTab('overview');
+              }}
+              className="p-4 flex flex-col justify-between gap-3"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-base text-slate-900 dark:text-white truncate">{sp.name}</h3>
+                    <div className="text-xs kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">ns/{sp.namespace}</div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    {sp.frozen ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
+                        <Lock className="w-3 h-3" /> {t.spaces.frozenBadge}
+                      </span>
+                    ) : sp.sleeping ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30">
+                        <Snowflake className="w-3 h-3" /> {t.spaces.sleepingBadge}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
+                        <ShieldCheck className="w-3 h-3" /> {t.spaces.guardrailsOn}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {sp.description && <p className="text-xs text-slate-500 dark:text-zinc-400 mt-2 line-clamp-2">{sp.description}</p>}
+
+                <div className="flex flex-wrap gap-1.5 mt-3 text-[11px] kb-mono">
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                    {sp.clusterName || sp.clusterId}
+                  </span>
+                  {sp.teamName && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300">{sp.teamName}</span>}
+                  {sp.quota?.cpuLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">CPU ≤ {sp.quota.cpuLimit}</span>}
+                  {sp.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">Mem ≤ {sp.quota.memoryLimit}</span>}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-white/10 text-xs">
+                <span className="kb-mono text-slate-400 dark:text-zinc-500">{formatTime(sp.createdAt)}</span>
+                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                  <button onClick={() => onGoIssuePack(sp.id)} className="text-indigo-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer">
+                    {t.spaces.issuePackBtn}
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (confirm(t.common.confirmDelete)) {
+                        await api.deleteSpace(sp.id);
+                        loadSpaces();
+                        onRefreshGlobal();
+                      }
+                    }}
+                    className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </SpotlightCard>
+          ))}
+        </div>
+      )}
+
+      {/* Create Space Modal */}
+      {showCreate && (
+        <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateSpace} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.modalCreateTitle}</h3>
+              <button type="button" onClick={() => setShowCreate(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-xl p-2.5">{errMsg}</div>}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{t.common.cluster}</label>
+                <select value={form.clusterId} onChange={(e) => setForm({ ...form, clusterId: e.target.value })} className="kb-input">
+                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">{t.common.team}</label>
+                <select value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} className="kb-input">
+                  {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldName}</label>
+                <input
+                  required
+                  value={form.name}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    const slug = name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+                    setForm({ ...form, name, namespace: nsManual ? form.namespace : slug ? `dev-${slug}` : '' });
+                  }}
+                  className="kb-input"
+                  placeholder={t.spaces.fieldNamePh}
+                />
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldNamespace}</label>
+                <input
+                  required
+                  value={form.namespace}
+                  onChange={(e) => {
+                    setNsManual(true);
+                    setForm({ ...form, namespace: e.target.value });
+                  }}
+                  className="kb-input kb-mono"
+                  placeholder={t.spaces.fieldNamespacePh}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{t.spaces.fieldRegistry}</label>
+                <select value={form.registryId} onChange={(e) => setForm({ ...form, registryId: e.target.value })} className="kb-input">
+                  <option value="">(Optional)</option>
+                  {registries.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">{t.spaces.fieldTtlDays}</label>
+                <input type="number" value={form.ttlDays} onChange={(e) => setForm({ ...form, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              <div><label className="kb-label">{t.spaces.fieldQuotaCpu}</label><input value={form.cpuLimit} onChange={(e) => setForm({ ...form, cpuLimit: e.target.value })} className="kb-input kb-mono" /></div>
+              <div><label className="kb-label">{t.spaces.fieldQuotaMem}</label><input value={form.memoryLimit} onChange={(e) => setForm({ ...form, memoryLimit: e.target.value })} className="kb-input kb-mono" /></div>
+              <div><label className="kb-label">{t.spaces.fieldQuotaStorage}</label><input value={form.storageLimit} onChange={(e) => setForm({ ...form, storageLimit: e.target.value })} className="kb-input kb-mono" /></div>
+              <div><label className="kb-label">{t.spaces.fieldQuotaPods}</label><input type="number" value={form.maxPods} onChange={(e) => setForm({ ...form, maxPods: Number(e.target.value) })} className="kb-input kb-mono" /></div>
+            </div>
+            <div className="bg-slate-50 dark:bg-zinc-950/60 border border-slate-200/80 dark:border-white/10 rounded-xl p-3 space-y-2 text-xs text-slate-700 dark:text-zinc-300">
+              <div className="font-semibold text-slate-800 dark:text-white">{t.spaces.guardrailsTitle}</div>
+              <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockDirectPvc} onChange={(e) => setForm({ ...form, blockDirectPvc: e.target.checked })} /> {t.spaces.guardPvc}</label>
+              <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockDirectExposure} onChange={(e) => setForm({ ...form, blockDirectExposure: e.target.checked })} /> {t.spaces.guardExposure}</label>
+              <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockHostPath} onChange={(e) => setForm({ ...form, blockHostPath: e.target.checked })} /> {t.spaces.guardHostPath}</label>
+              <label className="flex items-center gap-2 cursor-pointer font-medium text-indigo-700 dark:text-indigo-300"><input type="checkbox" checked={form.blockStatefulDelete} onChange={(e) => setForm({ ...form, blockStatefulDelete: e.target.checked })} /> {t.spaces.guardStatefulDel}</label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowCreate(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </motion.div>
+  );
+};

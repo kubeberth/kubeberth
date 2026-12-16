@@ -1,0 +1,243 @@
+package proxy_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/k8s"
+	"github.com/kubeberth/kubeberth/internal/proxy"
+	"github.com/kubeberth/kubeberth/internal/store"
+	"github.com/go-chi/chi/v5"
+	"k8s.io/client-go/rest"
+)
+
+func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
+	ctx := context.Background()
+
+	var gotImpUser, gotAuth, gotPath, gotBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotImpUser = r.Header.Get("Impersonate-User")
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r.Body)
+		gotBody = buf.String()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"kind":"Deployment","metadata":{"name":"order-api"}}`))
+	}))
+	defer upstream.Close()
+
+	repo := store.NewMemoryStore()
+	k8sMgr := k8s.NewManager()
+	_ = k8sMgr.RegisterRestConfig("c1", &rest.Config{Host: upstream.URL})
+	_ = repo.CreateCluster(ctx, &store.Cluster{ID: "c1", Name: "dev-k8s", Env: "dev", Status: "connected"})
+	_ = repo.CreateSpace(ctx, &store.Space{
+		ID:               "sp1",
+		ClusterID:        "c1",
+		TeamID:           "default",
+		Name:             "order-app",
+		Namespace:        "dev-order",
+		Guardrails:       store.DefaultSpaceGuardrails(),
+		StrictGuardrails: true,
+	})
+
+	rawToken := "kbtok_test_secret"
+	_ = repo.CreateKubeconfigToken(ctx, &store.KubeconfigToken{
+		ID:        "tok1",
+		Name:      "zhangsan-ai",
+		MemberID:  "m1",
+		Username:  "zhangsan",
+		TeamID:    "default",
+		ClusterID: "c1",
+		SpaceID:   "sp1",
+		Namespace: "dev-order",
+		Permissions: store.Permissions{
+			Preset:           "deploy",
+			AllowWrite:       true,
+			AllowDelete:      false,
+			AllowExec:        false,
+			AllowPortForward: true,
+			AllowSecrets:     true,
+		},
+		TokenHash:   ext.HashToken(rawToken),
+		TokenPrefix: "kbtok_test...",
+	})
+
+	h := proxy.NewHandler(repo, k8sMgr, ext.NewRegistry(ext.NewLocalAuthProvider(repo)), "http://kb.example.com")
+	r := chi.NewRouter()
+	r.Handle("/k8s-proxy/{clusterID}/*", h)
+
+	// 1. Authorized Deployment create -> forwarded cleanly with Impersonate-User & zero body mutation.
+	payload := `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"order-api"}}`
+	req := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments", bytes.NewBufferString(payload))
+	req.Header.Set("Authorization", "Bearer "+rawToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotImpUser != "kubeberth:zhangsan" || gotAuth != "" || gotPath != "/apis/apps/v1/namespaces/dev-order/deployments" || gotBody != payload {
+		t.Fatalf("unexpected upstream call: imp=%q auth=%q path=%q body=%q", gotImpUser, gotAuth, gotPath, gotBody)
+	}
+
+	attrs, _ := repo.ListResourceAttributions(ctx, "c1", "dev-order", "m1")
+	if len(attrs) != 1 || attrs[0].CreatedByUser != "zhangsan" || attrs[0].Name != "order-api" {
+		t.Fatalf("unexpected attributions: %+v", attrs)
+	}
+
+	// 2. Fine-grained guard blocks exec when AllowExec == false, while portforward is allowed!
+	execReq := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/api/v1/namespaces/dev-order/pods/api-0/exec?command=sh", nil)
+	execReq.Header.Set("Authorization", "Bearer "+rawToken)
+	execRec := httptest.NewRecorder()
+	r.ServeHTTP(execRec, execReq)
+	if execRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when exec disabled, got %d", execRec.Code)
+	}
+
+	pfReq := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/api/v1/namespaces/dev-order/pods/api-0/portforward", nil)
+	pfReq.Header.Set("Authorization", "Bearer "+rawToken)
+	pfRec := httptest.NewRecorder()
+	r.ServeHTTP(pfRec, pfReq)
+	if pfRec.Code != http.StatusCreated {
+		t.Fatalf("expected portforward allowed when AllowPortForward=true, got %d: %s", pfRec.Code, pfRec.Body.String())
+	}
+
+	// 3. Space Guardrails block direct PVC, NodePort Service, Ingress/HTTPRoute, and hostPath with OpenAPI guidance.
+	guardCases := []struct {
+		name   string
+		path   string
+		body   string
+		expect string
+	}{
+		{
+			name:   "direct PVC",
+			path:   "/k8s-proxy/c1/api/v1/namespaces/dev-order/persistentvolumeclaims",
+			body:   `{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"pg-data"}}`,
+			expect: "http://kb.example.com/openapi/v1/requests",
+		},
+		{
+			name:   "direct NodePort Service",
+			path:   "/k8s-proxy/c1/api/v1/namespaces/dev-order/services",
+			body:   `{"apiVersion":"v1","kind":"Service","metadata":{"name":"web"},"spec":{"type":"NodePort"}}`,
+			expect: "kubectl port-forward",
+		},
+		{
+			name:   "direct Ingress",
+			path:   "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses",
+			body:   `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web-ing"}}`,
+			expect: "http://kb.example.com/openapi/v1/requests",
+		},
+		{
+			name:   "direct Gateway API HTTPRoute",
+			path:   "/k8s-proxy/c1/apis/gateway.networking.k8s.io/v1/namespaces/dev-order/httproutes",
+			body:   `{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"web-rt"}}`,
+			expect: "http://kb.example.com/openapi/v1/requests",
+		},
+		{
+			name:   "hostPath volume",
+			path:   "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments",
+			body:   `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"bad"},"spec":{"template":{"spec":{"volumes":[{"name":"v","hostPath":{"path":"/etc"}}]}}}}`,
+			expect: "hostPath volumes are prohibited",
+		},
+	}
+	for _, tc := range guardCases {
+		gReq := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		gReq.Header.Set("Authorization", "Bearer "+rawToken)
+		gReq.Header.Set("Content-Type", "application/json")
+		gRec := httptest.NewRecorder()
+		r.ServeHTTP(gRec, gReq)
+		if gRec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d: %s", tc.name, gRec.Code, gRec.Body.String())
+		}
+		if !strings.Contains(gRec.Body.String(), tc.expect) {
+			t.Fatalf("%s: expected error to contain %q, got %s", tc.name, tc.expect, gRec.Body.String())
+		}
+	}
+
+	// 4. ClusterIP Service is allowed cleanly!
+	cipReq := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/api/v1/namespaces/dev-order/services",
+		bytes.NewBufferString(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"web-internal"},"spec":{"type":"ClusterIP"}}`))
+	cipReq.Header.Set("Authorization", "Bearer "+rawToken)
+	cipReq.Header.Set("Content-Type", "application/json")
+	cipRec := httptest.NewRecorder()
+	r.ServeHTTP(cipRec, cipReq)
+	if cipRec.Code != http.StatusCreated {
+		t.Fatalf("expected ClusterIP service allowed (201), got %d: %s", cipRec.Code, cipRec.Body.String())
+	}
+
+	// 5. Fine-grained guard blocks delete when AllowDelete == false.
+	delReq := httptest.NewRequest(http.MethodDelete, "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments/order-api", nil)
+	delReq.Header.Set("Authorization", "Bearer "+rawToken)
+	delRec := httptest.NewRecorder()
+	r.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when delete disabled, got %d", delRec.Code)
+	}
+
+	// 5b. Even when AllowDelete == true, BlockStatefulDelete blocks DELETE on PVC & StatefulSet!
+	_ = repo.UpdateKubeconfigTokenPermissions(ctx, "tok1", store.Permissions{
+		Preset: "edit", AllowWrite: true, AllowDelete: true, AllowExec: true, AllowPortForward: true, AllowSecrets: false,
+	})
+	pvcDel := httptest.NewRequest(http.MethodDelete, "/k8s-proxy/c1/api/v1/namespaces/dev-order/persistentvolumeclaims/pg-data", nil)
+	pvcDel.Header.Set("Authorization", "Bearer "+rawToken)
+	pvcDelRec := httptest.NewRecorder()
+	r.ServeHTTP(pvcDelRec, pvcDel)
+	if pvcDelRec.Code != http.StatusForbidden || !strings.Contains(pvcDelRec.Body.String(), "stateful resource") {
+		t.Fatalf("expected 403 blocking stateful PVC delete, got %d: %s", pvcDelRec.Code, pvcDelRec.Body.String())
+	}
+
+	// 5c. Secret Vault guard blocks direct Secret reads when AllowSecrets == false and guides to /openapi/v1/secrets!
+	secGet := httptest.NewRequest(http.MethodGet, "/k8s-proxy/c1/api/v1/namespaces/dev-order/secrets/api-keys", nil)
+	secGet.Header.Set("Authorization", "Bearer "+rawToken)
+	secRec := httptest.NewRecorder()
+	r.ServeHTTP(secRec, secGet)
+	if secRec.Code != http.StatusForbidden || !strings.Contains(secRec.Body.String(), "secretKeyRef") {
+		t.Fatalf("expected 403 Secret Vault guard, got %d: %s", secRec.Code, secRec.Body.String())
+	}
+
+	// 5d. Production Lock (Frozen) blocks ALL writes immediately!
+	spObj, _ := repo.GetSpace(ctx, "sp1")
+	spObj.Frozen = true
+	_ = repo.UpdateSpace(ctx, spObj)
+	frzReq := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments", bytes.NewBufferString(payload))
+	frzReq.Header.Set("Authorization", "Bearer "+rawToken)
+	frzReq.Header.Set("Content-Type", "application/json")
+	frzRec := httptest.NewRecorder()
+	r.ServeHTTP(frzRec, frzReq)
+	if frzRec.Code != http.StatusForbidden || !strings.Contains(frzRec.Body.String(), "Production Lock") {
+		t.Fatalf("expected 403 Production Lock when frozen, got %d: %s", frzRec.Code, frzRec.Body.String())
+	}
+
+	// 6. Cross-namespace guard blocks access outside dev-order.
+	nsReq := httptest.NewRequest(http.MethodGet, "/k8s-proxy/c1/api/v1/namespaces/kube-system/pods", nil)
+	nsReq.Header.Set("Authorization", "Bearer "+rawToken)
+	nsRec := httptest.NewRecorder()
+	r.ServeHTTP(nsRec, nsReq)
+	if nsRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-namespace access, got %d", nsRec.Code)
+	}
+
+	// 7. Revoked token rejected immediately with K8s Status JSON.
+	_ = repo.RevokeKubeconfigToken(ctx, "tok1")
+	revReq := httptest.NewRequest(http.MethodGet, "/k8s-proxy/c1/api/v1/namespaces/dev-order/pods", nil)
+	revReq.Header.Set("Authorization", "Bearer "+rawToken)
+	revRec := httptest.NewRecorder()
+	r.ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revoke, got %d", revRec.Code)
+	}
+	var st map[string]any
+	_ = json.Unmarshal(revRec.Body.Bytes(), &st)
+	if st["kind"] != "Status" {
+		t.Fatalf("expected K8s Status JSON, got %v", st)
+	}
+}

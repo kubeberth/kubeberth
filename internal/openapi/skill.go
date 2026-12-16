@@ -1,0 +1,324 @@
+package openapi
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"strings"
+
+	"github.com/kubeberth/kubeberth/internal/k8s"
+	"github.com/kubeberth/kubeberth/internal/store"
+)
+
+type SkillContext struct {
+	PublicURL    string
+	RawToken     string
+	Cluster      *store.Cluster
+	Team         *store.Team
+	Space        *store.Space
+	Member       *store.Member
+	Permissions  store.Permissions
+	VaultSecrets []k8s.VaultSecretMeta
+	PluginTools  []store.PluginAITool
+}
+
+// RenderSkillMarkdown generates a clean, AI-agent-ready SKILL.md (lang: "zh" or "en")
+// covering local port-forward self-testing, tri-color auto-approval OpenAPI,
+// Secret Vault blind reference, one-click diagnostics, and in-cluster source builds.
+func RenderSkillMarkdown(sc SkillContext, lang string) string {
+	baseURL := strings.TrimRight(sc.PublicURL, "/")
+	apiBase := baseURL + "/openapi/v1"
+	approverName, approverContact := approverInfo(sc.Team)
+	teamName := sc.Space.TeamName
+	if sc.Team != nil && sc.Team.Name != "" {
+		teamName = sc.Team.Name
+	}
+	reg := sc.Space.RegistryURL
+	if reg == "" {
+		if lang == "en" {
+			reg = "(not bound — ask cluster admin to bind a Container Registry if pushing custom images)"
+		} else {
+			reg = "(暂未绑定私有镜像仓，如需构建推送镜像请联系管理员绑定)"
+		}
+	}
+	baseDomain := sc.Cluster.PoolConfig.BaseDomain
+	if baseDomain == "" {
+		baseDomain = "dev.local"
+	}
+	quotaSummary := formatQuota(sc.Space.Quota, lang)
+	defCPU := sc.Cluster.PoolConfig.DefaultContainerCPU
+	if defCPU == "" {
+		defCPU = "500m"
+	}
+	defMem := sc.Cluster.PoolConfig.DefaultContainerMemory
+	if defMem == "" {
+		defMem = "512Mi"
+	}
+	autoMaxGi := sc.Cluster.PoolConfig.ApprovalPolicy.AutoApproveStorageMaxGi
+	leaseHrs := sc.Cluster.PoolConfig.ApprovalPolicy.DefaultLeaseHours
+	if leaseHrs <= 0 {
+		leaseHrs = 24
+	}
+
+	var vaultBlock strings.Builder
+	if len(sc.VaultSecrets) > 0 {
+		for _, vs := range sc.VaultSecrets {
+			vaultBlock.WriteString(fmt.Sprintf("- `%s` → keys: `%s`\n", vs.Name, strings.Join(vs.Keys, "`, `")))
+		}
+	} else {
+		if lang == "en" {
+			vaultBlock.WriteString("- (No Vault Secrets yet — query `GET $KB_API/secrets` anytime)\n")
+		} else {
+			vaultBlock.WriteString("- （暂未录入密钥，随时可调用 `GET $KB_API/secrets` 查询最新可用密钥名）\n")
+		}
+	}
+
+	var b strings.Builder
+	if lang == "en" {
+		b.WriteString(fmt.Sprintf(`---
+name: kubeberth-%s
+description: KubeBerth v0.2 Kubernetes deployment, tri-color infrastructure self-service, Secret Vault & diagnostics skill for space %s (%s).
+---
+
+# KubeBerth AI Deployment Skill
+
+You are deploying into a KubeBerth-managed Kubernetes **Project Space**.
+Always use `+"`kubeconfig.yaml`"+` and follow the rules below.
+
+## 1. Space & Cluster Context
+- **User**: %s (%s) · **Team**: %s
+- **Approver**: %s (%s)
+- **Target Cluster**: %s (%s, %s, arch: `+"`%s`"+`)
+- **Authorized Namespace**: `+"`%s`"+` (strictly scoped)
+- **Space Quota**: %s (Default Container LimitRange: CPU `+"`%s`"+`, Memory `+"`%s`"+`)
+- **Container Registry**: `+"`%s`"+`
+- **Gateway API Base Domain**: `+"`*.%s`"+` (Active Gateway: `+"`%s`"+`)
+- **Tri-Color Auto-Approval**: Green (dev storage ≤ %dGi & dev HTTP route auto-approved in 0s) · Yellow (temporary lease %dh) · Red (human approval)
+
+## 2. Quick Setup & Local Self-Testing
+`+"```bash"+`
+export KUBECONFIG=./kubeconfig.yaml
+export KB_API="%s"
+export KB_TOKEN="%s"
+
+kubectl get pods -n %s
+# Test ClusterIP Services locally without external exposure approval:
+kubectl port-forward -n %s svc/<your-service> 18080:80
+`+"```"+`
+
+## 3. Secret Vault (Blind Reference — Zero Plaintext Leak)
+Never ask for or inspect plaintext Secret values. Mount available Vault Secrets via `+"`secretKeyRef`"+`:
+%s
+`+"```bash"+`
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/secrets"
+`+"```"+`
+
+## 4. Infrastructure Self-Service OpenAPI (Storage / Gateway API Route / Quota)
+Do NOT directly create `+"`PersistentVolumeClaim`"+`, `+"`HTTPRoute`"+`, `+"`TCPRoute`"+`, `+"`Ingress`"+`, `+"`NodePort`"+`, or `+"`hostPath`"+`, and do NOT delete PVCs/StatefulSets.
+`+"```bash"+`
+# A. Inspect Space, Quota, Vault Secrets & Allocated Resources
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
+
+# B. Request Storage Volume (Green auto-approved in dev if <= %dGi!)
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"storage","volumeName":"app-data","size":"5Gi","reason":"Database storage"}'
+
+# C. Request Gateway API HTTP Route (add "leaseHours":24 for Yellow temporary preview)
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"route","protocol":"http","serviceName":"my-app","servicePort":80,"subdomain":"my-app","reason":"HTTP preview"}'
+
+# D. Request Gateway API TCP Route (Red approval, requires TCPRoute CRD)
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"route","protocol":"tcp","serviceName":"my-db","servicePort":5432,"reason":"TCP debugging"}'
+
+# E. Poll Status
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/requests/<REQUEST_ID>"
+`+"```"+`
+If `+"`status == \"pending\"`"+`, tell the user the `+"`requestId`"+` and approver contact (**%s — %s**), then resume after approval.
+
+## 5. One-Click AI Diagnostics & In-Cluster Source Build (No Local Docker!)
+`+"```bash"+`
+# One-click Space Diagnostics (unhealthy Pods, last 50 log lines, Warning Events, hints)
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space/diagnose"
+
+# Trigger In-Cluster Source Build (Kaniko builds native %s image & pushes to Space Registry)
+curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
+`+"```"+`
+`,
+			sc.Space.Namespace, sc.Space.Name, sc.Space.Namespace,
+			sc.Member.DisplayName, sc.Member.Username, teamName,
+			approverName, approverContact,
+			sc.Cluster.Name, sc.Cluster.Env, sc.Cluster.K8sVersion, sc.Cluster.Arch,
+			sc.Space.Namespace,
+			quotaSummary, defCPU, defMem,
+			reg,
+			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
+			autoMaxGi, leaseHrs,
+			apiBase, sc.RawToken,
+			sc.Space.Namespace, sc.Space.Namespace,
+			vaultBlock.String(),
+			autoMaxGi,
+			approverName, approverContact,
+			sc.Cluster.Arch,
+		))
+	} else {
+		b.WriteString(fmt.Sprintf(`---
+name: kubeberth-%s
+description: KubeBerth v0.2 项目空间 %s (%s) 的部署规范、三色自助审批、密钥保险箱盲引用与一键诊断技能。
+---
+
+# KubeBerth AI 部署技能指南 (SKILL)
+
+你正在向由 **KubeBerth** 治理的 Kubernetes **项目空间** 中部署应用。
+请始终使用同目录下的 `+"`kubeconfig.yaml`"+`，并遵循下方安全与自助申请规范。
+
+## 1. 空间与集群上下文
+- **使用者**: %s (%s) · **团队**: %s
+- **审批联系人**: %s (%s)
+- **目标集群**: %s (%s, %s, 架构: `+"`%s`"+`)
+- **授权命名空间**: `+"`%s`"+` (严格限定在此命名空间内操作)
+- **空间配额**: %s（容器默认 LimitRange: CPU `+"`%s`"+`, 内存 `+"`%s`"+`）
+- **绑定镜像仓库**: `+"`%s`"+`
+- **Gateway API 基础域名**: `+"`*.%s`"+`（当前网关: `+"`%s`"+`）
+- **三色分级审批**: 🟢 绿灯（开发环境 ≤ %dGi 存储 / 合规 HTTP 路由 0 秒自动批）· 🟡 黄灯（临时租约 %dh 自动批）· 🔴 红灯（人工审批）
+
+## 2. 快速开始与本机自测
+`+"```bash"+`
+export KUBECONFIG=./kubeconfig.yaml
+export KB_API="%s"
+export KB_TOKEN="%s"
+
+kubectl get pods -n %s
+# 先以 ClusterIP 启动服务，通过 port-forward 映射本机自测（不占外部入口、无需审批）：
+kubectl port-forward -n %s svc/<你的服务名> 18080:80
+`+"```"+`
+
+## 3. 密钥保险箱（盲引用 · 绝不读取明文密钥）
+为防止密钥泄露给外部大模型，禁止直接 `+"`kubectl get secret -o yaml`"+`。请查询可用 Secret 名称与字段 Key，并通过 `+"`valueFrom.secretKeyRef`"+` 注入容器环境变量：
+%s
+`+"```bash"+`
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/secrets"
+`+"```"+`
+
+## 4. 基础设施自助申请 OpenAPI（存储 / Gateway API 路由 / 配额扩容）
+**禁止直接通过 `+"`kubectl`"+` 创建** `+"`PVC`"+`、`+"`HTTPRoute/TCPRoute/Ingress`"+`、`+"`NodePort`"+` 或 `+"`hostPath`"+`，**禁止删除 PVC / StatefulSet**。
+`+"```bash"+`
+# A. 查询空间配额、密钥列表、绑定镜像仓与已分配存储/路由
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
+
+# B. 申请持久化存储卷（dev 环境 ≤ %dGi 触发绿灯 0 秒自动批！）
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"storage","volumeName":"app-data","size":"5Gi","reason":"业务数据持久化存储"}'
+
+# C. 申请 Gateway API HTTP 域名路由（传 "leaseHours":24 可走黄灯临时预览租约）
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"route","protocol":"http","serviceName":"my-app","servicePort":80,"subdomain":"my-app","reason":"团队联调与预览"}'
+
+# D. 申请 Gateway API TCP 端口路由（红灯人工审批，需集群安装 TCPRoute CRD）
+curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"route","protocol":"tcp","serviceName":"my-db","servicePort":5432,"reason":"联调数据库 TCP 访问"}'
+
+# E. 查询审批状态
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/requests/<REQUEST_ID>"
+`+"```"+`
+若返回 `+"`status == \"pending\"`"+`（红灯人工审批），请立刻告知使用者申请单号并联系 **%s（%s）** 审批，获批后再轮询继续部署。
+
+## 5. 一键排障诊断 & 免本地 Docker 集群内源码构建
+`+"```bash"+`
+# 一键诊断空间内所有异常 Pod（聚合近 50 行崩溃日志、Warning 事件与通俗根因提示）
+curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space/diagnose"
+
+# 免本地 Docker 触发集群内源码构建（自动构建匹配 %s 架构的镜像并推送到空间镜像仓）
+curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
+  -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
+`+"```"+`
+`,
+			sc.Space.Namespace, sc.Space.Name, sc.Space.Namespace,
+			sc.Member.DisplayName, sc.Member.Username, teamName,
+			approverName, approverContact,
+			sc.Cluster.Name, sc.Cluster.Env, sc.Cluster.K8sVersion, sc.Cluster.Arch,
+			sc.Space.Namespace,
+			quotaSummary, defCPU, defMem,
+			reg,
+			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
+			autoMaxGi, leaseHrs,
+			apiBase, sc.RawToken,
+			sc.Space.Namespace, sc.Space.Namespace,
+			vaultBlock.String(),
+			autoMaxGi,
+			approverName, approverContact,
+			sc.Cluster.Arch,
+		))
+	}
+
+	if len(sc.PluginTools) > 0 {
+		if lang == "en" {
+			b.WriteString("\n## 6. Additional Plugin Capabilities\n")
+		} else {
+			b.WriteString("\n## 6. 扩展插件能力\n")
+		}
+		for _, tool := range sc.PluginTools {
+			method := tool.Method
+			if method == "" {
+				method = "POST"
+			}
+			b.WriteString(fmt.Sprintf("- **%s** (`%s %s`): %s\n", tool.Name, method, tool.Path, tool.Description))
+		}
+	}
+
+	return b.String()
+}
+
+func BuildAccessPackZip(spaceName, namespace, kubeconfigYAML, skillZH, skillEN string) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := []struct {
+		Name string
+		Body string
+	}{
+		{Name: "kubeconfig.yaml", Body: kubeconfigYAML},
+		{Name: "SKILL.md", Body: skillZH},
+		{Name: "SKILL.en.md", Body: skillEN},
+		{Name: "README.txt", Body: fmt.Sprintf(
+			"KubeBerth v0.2 AI Access Pack\nSpace: %s (Namespace: %s)\n\n1. Run: export KUBECONFIG=$(pwd)/kubeconfig.yaml\n2. Give SKILL.md (Chinese) or SKILL.en.md (English) to your AI coding assistant.\n3. Use KubeBerth OpenAPI inside SKILL.md for Storage, Gateway API routes, Secret Vault blind ref, Diagnostics & In-Cluster Source Builds.\n",
+			spaceName, namespace,
+		)},
+	}
+	for _, f := range files {
+		w, err := zw.Create(f.Name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write([]byte(f.Body)); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func formatQuota(q store.ResourceQuotaSpec, lang string) string {
+	var parts []string
+	if q.CPULimit != "" {
+		parts = append(parts, "CPU ≤ "+q.CPULimit)
+	}
+	if q.MemoryLimit != "" {
+		parts = append(parts, "Memory ≤ "+q.MemoryLimit)
+	}
+	if q.StorageLimit != "" {
+		parts = append(parts, "Storage ≤ "+q.StorageLimit)
+	}
+	if q.MaxPods > 0 {
+		parts = append(parts, fmt.Sprintf("Pods ≤ %d", q.MaxPods))
+	}
+	if len(parts) == 0 {
+		if lang == "en" {
+			return "unlimited"
+		}
+		return "未限制"
+	}
+	return strings.Join(parts, ", ")
+}

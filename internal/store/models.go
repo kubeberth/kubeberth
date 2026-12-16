@@ -1,0 +1,411 @@
+package store
+
+import "time"
+
+type Permissions struct {
+	Preset           string `json:"preset"`           // edit | deploy | readonly | custom
+	AllowWrite       bool   `json:"allowWrite"`       // create / update / patch safe workloads & config
+	AllowDelete      bool   `json:"allowDelete"`      // delete non-stateful resources
+	AllowExec        bool   `json:"allowExec"`        // pods/exec, pods/attach
+	AllowPortForward bool   `json:"allowPortForward"` // pods/portforward (local self-testing)
+	AllowSecrets     bool   `json:"allowSecrets"`     // read/write raw secrets (false by default: use Secret Vault blind ref!)
+}
+
+// PermissionsFromPreset returns safe defaults.
+// v0.2: AllowSecrets defaults to false so AI agents cannot dump plaintext Secrets to external LLMs;
+// instead they reference Secret names/keys via Secret Vault (`secretKeyRef`).
+func PermissionsFromPreset(preset string) Permissions {
+	switch preset {
+	case "readonly":
+		return Permissions{Preset: "readonly", AllowWrite: false, AllowDelete: false, AllowExec: false, AllowPortForward: false, AllowSecrets: false}
+	case "deploy":
+		return Permissions{Preset: "deploy", AllowWrite: true, AllowDelete: true, AllowExec: false, AllowPortForward: true, AllowSecrets: false}
+	default:
+		return Permissions{Preset: "edit", AllowWrite: true, AllowDelete: true, AllowExec: true, AllowPortForward: true, AllowSecrets: false}
+	}
+}
+
+type ResourceQuotaSpec struct {
+	CPULimit     string `json:"cpuLimit,omitempty"`     // e.g. "8" or "8000m"
+	MemoryLimit  string `json:"memoryLimit,omitempty"`  // e.g. "16Gi"
+	StorageLimit string `json:"storageLimit,omitempty"` // e.g. "100Gi"
+	MaxPods      int    `json:"maxPods,omitempty"`      // e.g. 50
+}
+
+// ApprovalPolicy governs tri-color (Green / Yellow / Red) risk-based approval automation.
+type ApprovalPolicy struct {
+	AutoApproveStorageMaxGi int  `json:"autoApproveStorageMaxGi"` // Green: dev storage <= N Gi auto-approved (default 10; 0 disables)
+	AutoApproveDevHTTPRoute bool `json:"autoApproveDevHttpRoute"` // Green: dev HTTP route under baseDomain with healthy target auto-approved
+	DefaultLeaseHours       int  `json:"defaultLeaseHours"`       // Yellow: temporary preview lease TTL in hours (default 24)
+	RequireManualForNonDev  bool `json:"requireManualForNonDev"`  // Red: non-dev clusters (test/staging/prod) always require human approval
+}
+
+func DefaultApprovalPolicy() ApprovalPolicy {
+	return ApprovalPolicy{
+		AutoApproveStorageMaxGi: 10,
+		AutoApproveDevHTTPRoute: true,
+		DefaultLeaseHours:       24,
+		RequireManualForNonDev:  true,
+	}
+}
+
+type ClusterPoolConfig struct {
+	GatewayPlugin          string         `json:"gatewayPlugin"`          // "" (disabled) | gateway-api | envoy-gateway | kong | istio | traefik
+	GatewayName            string         `json:"gatewayName"`            // Gateway resource name for Gateway API
+	GatewayNamespace       string         `json:"gatewayNamespace"`       // Gateway namespace
+	AllowEmergencyNodePort bool           `json:"allowEmergencyNodePort"` // Default false
+	NodePortStart          int            `json:"nodePortStart"`          // TCP/NodePort pool start, e.g. 30100
+	NodePortEnd            int            `json:"nodePortEnd"`            // TCP/NodePort pool end, e.g. 30500
+	BaseDomain             string         `json:"baseDomain"`             // e.g. dev.local
+	PublicHost             string         `json:"publicHost"`             // External gateway IP or FQDN, e.g. 203.0.113.10
+	RouteProvider          string         `json:"routeProvider"`          // Mirrors GatewayPlugin
+	DefaultContainerCPU    string         `json:"defaultContainerCpu"`    // LimitRange default, e.g. "500m"
+	DefaultContainerMemory string         `json:"defaultContainerMemory"` // LimitRange default, e.g. "512Mi"
+	ApprovalPolicy         ApprovalPolicy `json:"approvalPolicy"`         // Tri-color Green/Yellow/Red rules
+}
+
+func DefaultClusterPoolConfig() ClusterPoolConfig {
+	return ClusterPoolConfig{
+		GatewayPlugin:          "",
+		GatewayName:            "kubeberth-gateway",
+		GatewayNamespace:       "kubeberth-system",
+		AllowEmergencyNodePort: false,
+		NodePortStart:          30100,
+		NodePortEnd:            30500,
+		BaseDomain:             "dev.local",
+		RouteProvider:          "",
+		DefaultContainerCPU:    "500m",
+		DefaultContainerMemory: "512Mi",
+		ApprovalPolicy:         DefaultApprovalPolicy(),
+	}
+}
+
+// SpaceGuardrails provides per-resource interception toggles inside a Project Space.
+type SpaceGuardrails struct {
+	BlockDirectPVC      bool `json:"blockDirectPvc"`      // Block direct PVC creation -> guide AI to OpenAPI storage request
+	BlockDirectExposure bool `json:"blockDirectExposure"` // Block direct Ingress / Gateway / NodePort / LoadBalancer -> guide AI to OpenAPI
+	BlockHostPath       bool `json:"blockHostPath"`       // Block hostPath mounts in workloads
+	BlockStatefulDelete bool `json:"blockStatefulDelete"` // v0.2: Block DELETE on PVC & StatefulSet to prevent accidental data loss
+}
+
+func DefaultSpaceGuardrails() SpaceGuardrails {
+	return SpaceGuardrails{
+		BlockDirectPVC:      true,
+		BlockDirectExposure: true,
+		BlockHostPath:       true,
+		BlockStatefulDelete: true,
+	}
+}
+
+type Team struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Description     string            `json:"description"`
+	ApproverName    string            `json:"approverName"`
+	ApproverContact string            `json:"approverContact"`
+	Quota           ResourceQuotaSpec `json:"quota"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	UpdatedAt       time.Time         `json:"updatedAt"`
+}
+
+// Member represents a developer, PM, QA, lead, or ops person.
+// By default CanLogin is false — downstream users do NOT need console accounts.
+type Member struct {
+	ID           string    `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"displayName"`
+	TeamID       string    `json:"teamId"`
+	TeamName     string    `json:"teamName,omitempty"`
+	Role         string    `json:"role"` // admin | lead | dev | pm | qa | ops
+	CanLogin     bool      `json:"canLogin"`
+	PasswordHash string    `json:"-"`
+	Disabled     bool      `json:"disabled"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+type Cluster struct {
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Env                 string            `json:"env"` // dev | test | staging | prod
+	Description         string            `json:"description"`
+	KubeconfigRaw       string            `json:"-"`
+	APIServerURL        string            `json:"apiServerUrl"`
+	K8sVersion          string            `json:"k8sVersion"`
+	Arch                string            `json:"arch"` // amd64 | arm64 | multi
+	DefaultStorageClass string            `json:"defaultStorageClass"`
+	DefaultIngressClass string            `json:"defaultIngressClass"`
+	HasMetricsServer    bool              `json:"hasMetricsServer"`
+	PoolConfig          ClusterPoolConfig `json:"poolConfig"`
+	Status              string            `json:"status"` // connected | error
+	LastError           string            `json:"lastError,omitempty"`
+	CreatedAt           time.Time         `json:"createdAt"`
+	UpdatedAt           time.Time         `json:"updatedAt"`
+}
+
+// Space (项目空间) is an isolated application sandbox mapped 1:1 to a K8s Namespace under a Team.
+type Space struct {
+	ID               string            `json:"id"`
+	ClusterID        string            `json:"clusterId"`
+	ClusterName      string            `json:"clusterName,omitempty"`
+	ClusterEnv       string            `json:"clusterEnv,omitempty"`
+	TeamID           string            `json:"teamId"`
+	TeamName         string            `json:"teamName,omitempty"`
+	Name             string            `json:"name"`
+	Namespace        string            `json:"namespace"`
+	Description      string            `json:"description"`
+	RegistryID       string            `json:"registryId,omitempty"`
+	RegistryURL      string            `json:"registryUrl"`
+	RegistrySecret   string            `json:"registrySecret,omitempty"`
+	Quota            ResourceQuotaSpec `json:"quota"`
+	Guardrails       SpaceGuardrails   `json:"guardrails"`
+	StrictGuardrails bool              `json:"strictGuardrails"`
+	Frozen           bool              `json:"frozen"`                   // v0.2: Production Lock (read-only for AI tokens)
+	Sleeping         bool              `json:"sleeping"`                 // v0.2: Sleep Mode (workloads scaled to 0)
+	SleepReplicas    map[string]int32  `json:"sleepReplicas,omitempty"`  // Saved replicas before sleeping
+	TTLExpiresAt     *time.Time        `json:"ttlExpiresAt,omitempty"`   // Optional space TTL expiration reminder
+	SourceRef        string            `json:"sourceRef,omitempty"`      // Optional Git repo URL
+	Annotations      map[string]string `json:"annotations,omitempty"`
+	OwnerMemberID    string            `json:"ownerMemberId"`
+	OwnerUsername    string            `json:"ownerUsername,omitempty"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
+}
+
+// SpaceSnapshot stores a point-in-time YAML manifest backup of workloads, Services & ConfigMaps.
+type SpaceSnapshot struct {
+	ID            string    `json:"id"`
+	SpaceID       string    `json:"spaceId"`
+	ClusterID     string    `json:"clusterId"`
+	Namespace     string    `json:"namespace"`
+	Label         string    `json:"label"`
+	Note          string    `json:"note,omitempty"`
+	ResourceCount int       `json:"resourceCount"`
+	ManifestYAML  string    `json:"manifestYaml,omitempty"`
+	CreatedBy     string    `json:"createdBy"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// RegistryConfig represents an external (ACR/Harbor/DockerHub/GHCR) or cluster-local container registry.
+type RegistryConfig struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Provider        string    `json:"provider"` // acr | harbor | dockerhub | ghcr | cluster-local | custom
+	URL             string    `json:"url"`      // e.g. registry.cn-hangzhou.aliyuncs.com
+	NamespacePrefix string    `json:"namespacePrefix,omitempty"`
+	Username        string    `json:"username,omitempty"`
+	Password        string    `json:"-"`
+	HasAuth         bool      `json:"hasAuth"`
+	Insecure        bool      `json:"insecure"`
+	IsDefault       bool      `json:"isDefault"`
+	Description     string    `json:"description,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// BuildRecord tracks an in-cluster Kaniko / BuildKit source-to-image Job (zero local Docker required).
+type BuildRecord struct {
+	ID             string    `json:"id"`
+	ClusterID      string    `json:"clusterId"`
+	SpaceID        string    `json:"spaceId"`
+	Namespace      string    `json:"namespace"`
+	AppName        string    `json:"appName"`
+	GitURL         string    `json:"gitUrl"`
+	GitRef         string    `json:"gitRef"`
+	ContextDir     string    `json:"contextDir"`
+	DockerfilePath string    `json:"dockerfilePath"`
+	TargetImage    string    `json:"targetImage"`
+	TargetArch     string    `json:"targetArch"`
+	JobName        string    `json:"jobName"`
+	Status         string    `json:"status"` // queued | running | succeeded | failed
+	TriggeredBy    string    `json:"triggeredBy"`
+	ErrorMsg       string    `json:"errorMsg,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type KubeconfigToken struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	MemberID    string      `json:"memberId"`
+	Username    string      `json:"username,omitempty"`
+	DisplayName string      `json:"displayName,omitempty"`
+	TeamID      string      `json:"teamId,omitempty"`
+	TeamName    string      `json:"teamName,omitempty"`
+	ClusterID   string      `json:"clusterId"`
+	ClusterName string      `json:"clusterName,omitempty"`
+	SpaceID     string      `json:"spaceId"`
+	SpaceName   string      `json:"spaceName,omitempty"`
+	Namespace   string      `json:"namespace"`
+	Permissions Permissions `json:"permissions"`
+	TokenHash   string      `json:"-"`
+	TokenPrefix string      `json:"tokenPrefix"`
+	Revoked     bool        `json:"revoked"`
+	ExpiresAt   *time.Time  `json:"expiresAt,omitempty"`
+	LastUsedAt  *time.Time  `json:"lastUsedAt,omitempty"`
+	CreatedAt   time.Time   `json:"createdAt"`
+}
+
+// ResourceRequest represents an infrastructure resource request submitted by AI (via OpenAPI) or admin.
+type ResourceRequest struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`   // storage | route | nodeport | quota
+	Status      string `json:"status"` // pending | approved | rejected | expired
+	ClusterID   string `json:"clusterId"`
+	ClusterName string `json:"clusterName,omitempty"`
+	TeamID      string `json:"teamId"`
+	TeamName    string `json:"teamName,omitempty"`
+	SpaceID     string `json:"spaceId"`
+	SpaceName   string `json:"spaceName,omitempty"`
+	Namespace   string `json:"namespace"`
+	MemberID    string `json:"memberId"`
+	Username    string `json:"username"`
+	Reason      string `json:"reason"`
+
+	// v0.2 Tri-color risk tier & lease tracking
+	RiskTier     string     `json:"riskTier,omitempty"` // green | yellow | red
+	AutoApproved bool       `json:"autoApproved,omitempty"`
+	LeaseHours   int        `json:"leaseHours,omitempty"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+
+	// Requested parameters (AI-provided, infrastructure-agnostic)
+	Protocol    string            `json:"protocol,omitempty"` // http | tcp (for route requests)
+	VolumeName  string            `json:"volumeName,omitempty"`
+	Size        string            `json:"size,omitempty"` // e.g. "20Gi"
+	ServiceName string            `json:"serviceName,omitempty"`
+	ServicePort int               `json:"servicePort,omitempty"`
+	Subdomain   string            `json:"subdomain,omitempty"`
+	TargetQuota ResourceQuotaSpec `json:"targetQuota,omitempty"`
+
+	// Live health enrichment (populated on admin list for visibility before approving)
+	TargetServiceHealth string `json:"targetServiceHealth,omitempty"` // healthy | unhealthy | missing
+
+	// Resolution filled on approval/rejection by platform/admin
+	ClaimName     string     `json:"claimName,omitempty"`
+	StorageClass  string     `json:"storageClass,omitempty"`
+	StaticPVName  string     `json:"staticPvName,omitempty"`
+	AllocatedPort int        `json:"allocatedPort,omitempty"`
+	AllocatedHost string     `json:"allocatedHost,omitempty"`
+	AccessURL     string     `json:"accessUrl,omitempty"`
+	ResourceName  string     `json:"resourceName,omitempty"`
+	RouteProvider string     `json:"routeProvider,omitempty"`
+	RejectReason  string     `json:"rejectReason,omitempty"`
+	ReviewedBy    string     `json:"reviewedBy,omitempty"`
+	ReviewedAt    *time.Time `json:"reviewedAt,omitempty"`
+
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ChartRecord is a Helm Chart version stored in the optional Chart Catalog.
+type ChartRecord struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	AppVersion      string            `json:"appVersion"`
+	Description     string            `json:"description"`
+	SourceClusterID string            `json:"sourceClusterId"`
+	SourceSpaceID   string            `json:"sourceSpaceId"`
+	SourceNamespace string            `json:"sourceNamespace"`
+	SourceRef       string            `json:"sourceRef,omitempty"`
+	Images          []string          `json:"images"`
+	ArchiveSize     int               `json:"archiveSize"`
+	Annotations     map[string]string `json:"annotations,omitempty"`
+	CreatedBy       string            `json:"createdBy"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	ArchiveBytes    []byte            `json:"-"`
+}
+
+type ResourceAttribution struct {
+	ClusterID        string    `json:"clusterId"`
+	Namespace        string    `json:"namespace"`
+	APIGroup         string    `json:"apiGroup"`
+	Resource         string    `json:"resource"`
+	Name             string    `json:"name"`
+	CreatedByUserID  string    `json:"createdByUserId"`
+	CreatedByUser    string    `json:"createdByUser"`
+	CreatedByTokenID string    `json:"createdByTokenId"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedByUserID  string    `json:"updatedByUserId"`
+	UpdatedByUser    string    `json:"updatedByUser"`
+	UpdatedByTokenID string    `json:"updatedByTokenId"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+type AuditEvent struct {
+	ID          int64     `json:"id"`
+	ClusterID   string    `json:"clusterId"`
+	TeamID      string    `json:"teamId"`
+	SpaceID     string    `json:"spaceId"`
+	MemberID    string    `json:"memberId"`
+	Username    string    `json:"username"`
+	TokenID     string    `json:"tokenId"`
+	TokenName   string    `json:"tokenName"`
+	Verb        string    `json:"verb"`
+	APIGroup    string    `json:"apiGroup"`
+	Resource    string    `json:"resource"`
+	Namespace   string    `json:"namespace"`
+	Name        string    `json:"name"`
+	Subresource string    `json:"subresource"`
+	StatusCode  int       `json:"statusCode"`
+	DurationMs  int64     `json:"durationMs"`
+	UserAgent   string    `json:"userAgent"`
+	RemoteAddr  string    `json:"remoteAddr"`
+	IsExec      bool      `json:"isExec"`
+	Denied      bool      `json:"denied"`
+	Detail      string    `json:"detail,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type AuditFilter struct {
+	ClusterID string
+	TeamID    string
+	SpaceID   string
+	Namespace string
+	MemberID  string
+	Username  string
+	Verb      string
+	OnlyExec  bool
+	Limit     int
+}
+
+type PluginAITool struct {
+	Name        string `json:"name"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Description string `json:"description"`
+}
+
+type Plugin struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	DisplayName  string            `json:"displayName"`
+	Type         string            `json:"type"`
+	DisplayTier  string            `json:"displayTier,omitempty"` // infrastructure | space | global
+	GatewayKind  string            `json:"gatewayKind,omitempty"`
+	Description  string            `json:"description"`
+	Endpoint     string            `json:"endpoint"`
+	UISlots      []string          `json:"uiSlots,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
+	AITools      []PluginAITool    `json:"aiTools,omitempty"`
+	SecretToken  string            `json:"-"`
+	HasSecret    bool              `json:"hasSecret"`
+	Enabled      bool              `json:"enabled"`
+	Config       map[string]string `json:"config,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+}
+
+// MetricPoint captures a real periodic platform snapshot persisted in SQLite/PG/MySQL
+// to drive real Overview trend sparklines with zero hardcoded/fake numbers.
+type MetricPoint struct {
+	ID           int64     `json:"id"`
+	ClusterID    string    `json:"clusterId"`
+	SpaceCount   int       `json:"spaceCount"`
+	RunningPods  int       `json:"runningPods"`
+	TotalPods    int       `json:"totalPods"`
+	StorageBytes int64     `json:"storageBytes"`
+	CPUMilli     int64     `json:"cpuMilli"`
+	PendingCount int       `json:"pendingCount"`
+	RecordedAt   time.Time `json:"recordedAt"`
+}

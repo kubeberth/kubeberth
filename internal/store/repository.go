@@ -1,0 +1,111 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var (
+	ErrNotFound = errors.New("record not found")
+	ErrConflict = errors.New("record already exists")
+)
+
+type Repository interface {
+	Close() error
+	DriverName() string
+
+	// Teams
+	CreateTeam(ctx context.Context, t *Team) error
+	UpdateTeam(ctx context.Context, t *Team) error
+	GetTeam(ctx context.Context, id string) (*Team, error)
+	ListTeams(ctx context.Context) ([]*Team, error)
+	DeleteTeam(ctx context.Context, id string) error
+
+	// Members & Sessions
+	CountLoginMembers(ctx context.Context) (int, error)
+	CreateMember(ctx context.Context, m *Member) error
+	UpdateMember(ctx context.Context, m *Member) error
+	GetMemberByUsername(ctx context.Context, username string) (*Member, error)
+	GetMemberByID(ctx context.Context, id string) (*Member, error)
+	ListMembers(ctx context.Context, teamID string) ([]*Member, error)
+	DeleteMember(ctx context.Context, id string) error
+	CreateSession(ctx context.Context, tokenHash, memberID string, expiresAt time.Time) error
+	GetMemberBySessionHash(ctx context.Context, tokenHash string) (*Member, error)
+	DeleteSession(ctx context.Context, tokenHash string) error
+
+	// Clusters
+	CreateCluster(ctx context.Context, c *Cluster) error
+	UpdateClusterMeta(ctx context.Context, c *Cluster) error
+	GetCluster(ctx context.Context, id string) (*Cluster, error)
+	ListClusters(ctx context.Context) ([]*Cluster, error)
+	DeleteCluster(ctx context.Context, id string) error
+
+	// Spaces (项目空间)
+	CreateSpace(ctx context.Context, s *Space) error
+	UpdateSpace(ctx context.Context, s *Space) error
+	GetSpace(ctx context.Context, id string) (*Space, error)
+	ListSpaces(ctx context.Context, clusterID, teamID string) ([]*Space, error)
+	DeleteSpace(ctx context.Context, id string) error
+
+	// Space Snapshots (v0.2 1-click snapshot & rollback)
+	CreateSpaceSnapshot(ctx context.Context, snap *SpaceSnapshot) error
+	GetSpaceSnapshot(ctx context.Context, id string) (*SpaceSnapshot, error)
+	ListSpaceSnapshots(ctx context.Context, spaceID string) ([]*SpaceSnapshot, error)
+	DeleteSpaceSnapshot(ctx context.Context, id string) error
+
+	// Container Registries (v0.2)
+	CreateRegistry(ctx context.Context, reg *RegistryConfig) error
+	UpdateRegistry(ctx context.Context, reg *RegistryConfig) error
+	GetRegistry(ctx context.Context, id string) (*RegistryConfig, error)
+	ListRegistries(ctx context.Context) ([]*RegistryConfig, error)
+	DeleteRegistry(ctx context.Context, id string) error
+
+	// Source Builds (v0.2 in-cluster Kaniko/BuildKit Jobs)
+	CreateBuild(ctx context.Context, b *BuildRecord) error
+	UpdateBuild(ctx context.Context, b *BuildRecord) error
+	GetBuild(ctx context.Context, id string) (*BuildRecord, error)
+	ListBuilds(ctx context.Context, spaceID string) ([]*BuildRecord, error)
+
+	// Kubeconfig Tokens
+	CreateKubeconfigToken(ctx context.Context, t *KubeconfigToken) error
+	GetKubeconfigToken(ctx context.Context, id string) (*KubeconfigToken, error)
+	GetKubeconfigTokenByHash(ctx context.Context, tokenHash string) (*KubeconfigToken, error)
+	ListKubeconfigTokens(ctx context.Context, memberID, spaceID string) ([]*KubeconfigToken, error)
+	UpdateKubeconfigTokenPermissions(ctx context.Context, id string, perms Permissions) error
+	RevokeKubeconfigToken(ctx context.Context, id string) error
+	TouchKubeconfigToken(ctx context.Context, id string) error
+
+	// Resource Requests (Tri-color AI OpenAPI -> Auto/Manual Approval)
+	CreateResourceRequest(ctx context.Context, r *ResourceRequest) error
+	UpdateResourceRequest(ctx context.Context, r *ResourceRequest) error
+	GetResourceRequest(ctx context.Context, id string) (*ResourceRequest, error)
+	ListResourceRequests(ctx context.Context, clusterID, spaceID, status string) ([]*ResourceRequest, error)
+	DeleteResourceRequest(ctx context.Context, id string) error
+
+	// Chart Catalog (Optional Delivery Plugin foundation)
+	CreateChartRecord(ctx context.Context, ch *ChartRecord) error
+	GetChartRecord(ctx context.Context, id string, withArchive bool) (*ChartRecord, error)
+	ListChartRecords(ctx context.Context, name string) ([]*ChartRecord, error)
+	DeleteChartRecord(ctx context.Context, id string) error
+
+	// Resource Attributions
+	UpsertResourceAttribution(ctx context.Context, a *ResourceAttribution) error
+	DeleteResourceAttribution(ctx context.Context, clusterID, namespace, apiGroup, resource, name string) error
+	ListResourceAttributions(ctx context.Context, clusterID, namespace, memberID string) ([]*ResourceAttribution, error)
+
+	// Audit Events (Unlimited persistent audit log in SQLite/PG/MySQL)
+	RecordAuditEvent(ctx context.Context, e *AuditEvent) error
+	ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error)
+
+	// Plugins
+	CreatePlugin(ctx context.Context, p *Plugin) error
+	UpdatePlugin(ctx context.Context, p *Plugin) error
+	GetPlugin(ctx context.Context, id string) (*Plugin, error)
+	ListPlugins(ctx context.Context, pluginType string) ([]*Plugin, error)
+	DeletePlugin(ctx context.Context, id string) error
+
+	// Real Metrics Time-Series Snapshots
+	RecordMetricPoint(ctx context.Context, mp *MetricPoint) error
+	ListMetricPoints(ctx context.Context, clusterID string, limit int) ([]*MetricPoint, error)
+}

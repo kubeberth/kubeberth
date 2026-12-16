@@ -1,0 +1,419 @@
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/kubeberth/kubeberth/internal/store"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
+)
+
+// CaptureSpaceSnapshot serializes Deployments, StatefulSets, Services, and ConfigMaps
+// in a Space into clean, re-applicable multi-document YAML for 1-click rollback.
+func (m *Manager) CaptureSpaceSnapshot(ctx context.Context, c *store.Cluster, namespace string) (string, int, error) {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return "", 0, err
+	}
+	var docs []string
+
+	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, d := range deps.Items {
+			clean := d.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = appsv1.DeploymentStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, string(b))
+			}
+		}
+	}
+	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, s := range sts.Items {
+			clean := s.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = appsv1.StatefulSetStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, string(b))
+			}
+		}
+	}
+	if svcs, err := cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, s := range svcs.Items {
+			clean := s.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Spec.ClusterIP = ""
+			clean.Spec.ClusterIPs = nil
+			clean.Status = corev1.ServiceStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, string(b))
+			}
+		}
+	}
+	if cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, cm := range cms.Items {
+			if cm.Name == "kube-root-ca.crt" {
+				continue
+			}
+			clean := cm.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
+			stripMeta(&clean.ObjectMeta)
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, string(b))
+			}
+		}
+	}
+
+	return strings.Join(docs, "\n---\n"), len(docs), nil
+}
+
+// RollbackSpaceSnapshot re-applies every saved manifest from a snapshot back into the Space.
+func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, namespace, manifestYAML string) (int, error) {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return 0, err
+	}
+	parts := strings.Split(manifestYAML, "\n---\n")
+	applied := 0
+	for _, raw := range parts {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var hdr struct {
+			Kind string `json:"kind"`
+		}
+		if err := yaml.Unmarshal([]byte(raw), &hdr); err != nil || hdr.Kind == "" {
+			continue
+		}
+		switch hdr.Kind {
+		case "Deployment":
+			var obj appsv1.Deployment
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, err
+			}
+			obj.Namespace = namespace
+			if prev, err := cc.Clientset.AppsV1().Deployments(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.AppsV1().Deployments(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.AppsV1().Deployments(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, err
+				}
+			}
+			applied++
+		case "StatefulSet":
+			var obj appsv1.StatefulSet
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, err
+			}
+			obj.Namespace = namespace
+			if prev, err := cc.Clientset.AppsV1().StatefulSets(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.AppsV1().StatefulSets(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.AppsV1().StatefulSets(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, err
+				}
+			}
+			applied++
+		case "Service":
+			var obj corev1.Service
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, err
+			}
+			obj.Namespace = namespace
+			if prev, err := cc.Clientset.CoreV1().Services(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.CoreV1().Services(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				obj.Spec.ClusterIP = prev.Spec.ClusterIP
+				if _, err := cc.Clientset.CoreV1().Services(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, err
+				}
+			}
+			applied++
+		case "ConfigMap":
+			var obj corev1.ConfigMap
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, err
+			}
+			obj.Namespace = namespace
+			if prev, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, err
+				}
+			}
+			applied++
+		}
+	}
+	return applied, nil
+}
+
+// SleepSpace scales all Deployments and StatefulSets in a Space to 0 replicas
+// and returns the saved replica map so WakeSpace restores them identically.
+func (m *Manager) SleepSpace(ctx context.Context, c *store.Cluster, namespace string) (map[string]int32, error) {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return nil, err
+	}
+	saved := map[string]int32{}
+	zero := int32(0)
+
+	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, d := range deps.Items {
+			cur := int32(1)
+			if d.Spec.Replicas != nil {
+				cur = *d.Spec.Replicas
+			}
+			if cur > 0 {
+				saved["Deployment/"+d.Name] = cur
+				d.Spec.Replicas = &zero
+				if _, err := cc.Clientset.AppsV1().Deployments(namespace).Update(ctx, &d, metav1.UpdateOptions{}); err != nil {
+					return saved, err
+				}
+			}
+		}
+	}
+	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, s := range sts.Items {
+			cur := int32(1)
+			if s.Spec.Replicas != nil {
+				cur = *s.Spec.Replicas
+			}
+			if cur > 0 {
+				saved["StatefulSet/"+s.Name] = cur
+				s.Spec.Replicas = &zero
+				if _, err := cc.Clientset.AppsV1().StatefulSets(namespace).Update(ctx, &s, metav1.UpdateOptions{}); err != nil {
+					return saved, err
+				}
+			}
+		}
+	}
+	return saved, nil
+}
+
+// WakeSpace restores previously saved replica counts for Deployments and StatefulSets.
+func (m *Manager) WakeSpace(ctx context.Context, c *store.Cluster, namespace string, saved map[string]int32) error {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return err
+	}
+	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, d := range deps.Items {
+			target, ok := saved["Deployment/"+d.Name]
+			if !ok {
+				if d.Spec.Replicas != nil && *d.Spec.Replicas == 0 {
+					target = 1
+				} else {
+					continue
+				}
+			}
+			d.Spec.Replicas = &target
+			_, _ = cc.Clientset.AppsV1().Deployments(namespace).Update(ctx, &d, metav1.UpdateOptions{})
+		}
+	}
+	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, s := range sts.Items {
+			target, ok := saved["StatefulSet/"+s.Name]
+			if !ok {
+				if s.Spec.Replicas != nil && *s.Spec.Replicas == 0 {
+					target = 1
+				} else {
+					continue
+				}
+			}
+			s.Spec.Replicas = &target
+			_, _ = cc.Clientset.AppsV1().StatefulSets(namespace).Update(ctx, &s, metav1.UpdateOptions{})
+		}
+	}
+	return nil
+}
+
+// StartKanikoBuild creates a cluster-native Kaniko batch/v1 Job inside the Space so users/PMs
+// can build amd64/arm64 images straight from Git without installing local Docker.
+func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *store.Space, reg *store.RegistryConfig, b *store.BuildRecord) error {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return err
+	}
+	// Ensure registry push/pull secret exists if registry has auth
+	secretName := sp.RegistrySecret
+	if reg != nil && reg.Username != "" && reg.Password != "" {
+		if sn, err := m.EnsureRegistryPullSecret(ctx, c, sp.Namespace, reg.URL, reg.Username, reg.Password); err == nil {
+			secretName = sn
+		}
+	}
+
+	gitCtx := b.GitURL
+	if !strings.HasPrefix(gitCtx, "git://") {
+		gitCtx = "git://" + strings.TrimPrefix(strings.TrimPrefix(gitCtx, "https://"), "http://")
+	}
+	if b.GitRef != "" && b.GitRef != "main" {
+		if strings.HasPrefix(b.GitRef, "refs/") {
+			gitCtx += "#" + b.GitRef
+		} else {
+			gitCtx += "#refs/heads/" + b.GitRef
+		}
+	}
+	dockerfile := b.DockerfilePath
+	if dockerfile == "" {
+		dockerfile = "Dockerfile"
+	}
+
+	args := []string{
+		"--context=" + gitCtx,
+		"--dockerfile=" + dockerfile,
+		"--destination=" + b.TargetImage,
+		"--cache=false",
+	}
+	if b.ContextDir != "" && b.ContextDir != "." {
+		args = append(args, "--context-sub-path="+strings.TrimPrefix(b.ContextDir, "/"))
+	}
+	if reg != nil && reg.Insecure {
+		args = append(args, "--insecure", "--skip-tls-verify")
+	}
+
+	kanikoImg := strings.TrimSpace(os.Getenv("KUBEBERTH_KANIKO_IMAGE"))
+	if kanikoImg == "" {
+		kanikoImg = "gcr.io/kaniko-project/executor:v1.23.2"
+	}
+
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
+	if secretName != "" {
+		volumes = append(volumes, corev1.Volume{
+			Name: "docker-config",
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName: secretName,
+					Items:      []corev1.KeyToPath{{Key: corev1.DockerConfigJsonKey, Path: "config.json"}},
+				},
+			},
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      "docker-config",
+			MountPath: "/kaniko/.docker",
+		})
+	}
+
+	backoff := int32(0)
+	ttl := int32(3600)
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      b.JobName,
+			Namespace: sp.Namespace,
+			Labels: map[string]string{
+				"kubeberth.io/managed-by": "kubeberth",
+				"kubeberth.io/build-id":   b.ID,
+			},
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:            &backoff,
+			TTLSecondsAfterFinished: &ttl,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						"kubeberth.io/build-id": b.ID,
+					},
+				},
+				Spec: corev1.PodSpec{
+					RestartPolicy: corev1.RestartPolicyNever,
+					Containers: []corev1.Container{
+						{
+							Name:         "kaniko",
+							Image:        kanikoImg,
+							Args:         args,
+							VolumeMounts: mounts,
+							Resources: corev1.ResourceRequirements{
+								Requests: corev1.ResourceList{
+									corev1.ResourceCPU:    resource.MustParse("500m"),
+									corev1.ResourceMemory: resource.MustParse("512Mi"),
+								},
+								Limits: corev1.ResourceList{
+									corev1.ResourceCPU:    resource.MustParse("2"),
+									corev1.ResourceMemory: resource.MustParse("2Gi"),
+								},
+							},
+						},
+					},
+					Volumes: volumes,
+				},
+			},
+		},
+	}
+
+	_, err = cc.Clientset.BatchV1().Jobs(sp.Namespace).Create(ctx, job, metav1.CreateOptions{})
+	if err != nil {
+		return fmt.Errorf("create kaniko build job: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) SyncBuildStatus(ctx context.Context, c *store.Cluster, b *store.BuildRecord) string {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return b.Status
+	}
+	job, err := cc.Clientset.BatchV1().Jobs(b.Namespace).Get(ctx, b.JobName, metav1.GetOptions{})
+	if err != nil {
+		return b.Status
+	}
+	if job.Status.Succeeded > 0 {
+		return "succeeded"
+	}
+	if job.Status.Failed > 0 {
+		return "failed"
+	}
+	if job.Status.Active > 0 {
+		return "running"
+	}
+	return b.Status
+}
+
+func (m *Manager) GetBuildLogs(ctx context.Context, c *store.Cluster, b *store.BuildRecord) (string, error) {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return "", err
+	}
+	pods, err := cc.Clientset.CoreV1().Pods(b.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "kubeberth.io/build-id=" + b.ID,
+	})
+	if err != nil || len(pods.Items) == 0 {
+		return "(build pod pending or cleaned up)", nil
+	}
+	return m.GetPodLogs(ctx, c, b.Namespace, pods.Items[0].Name, "kaniko", 500)
+}
+
+func stripMeta(m *metav1.ObjectMeta) {
+	m.UID = ""
+	m.ResourceVersion = ""
+	m.Generation = 0
+	m.CreationTimestamp = metav1.Time{}
+	m.ManagedFields = nil
+	if m.Annotations != nil {
+		delete(m.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		delete(m.Annotations, "deployment.kubernetes.io/revision")
+	}
+}

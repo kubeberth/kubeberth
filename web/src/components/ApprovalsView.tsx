@@ -1,0 +1,623 @@
+import React, { useEffect, useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  Bell,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  Send,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  api,
+  Cluster,
+  Plugin,
+  ResourceRequest,
+  StaticPVInfo,
+} from '../api';
+import { useI18n } from '../i18n';
+import { formatTime } from '../utils';
+
+interface Props {
+  selectedClusterId: string;
+  clusters: Cluster[];
+  plugins: Plugin[];
+  onRefreshGlobal: () => void;
+}
+
+export const ApprovalsView: React.FC<Props> = ({
+  selectedClusterId,
+  clusters,
+  plugins,
+  onRefreshGlobal,
+}) => {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<'pending' | 'history' | 'notifiers'>('pending');
+  const [requests, setRequests] = useState<ResourceRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [approveTarget, setApproveTarget] = useState<ResourceRequest | null>(null);
+  const [approveForm, setApproveForm] = useState({
+    storageClass: '',
+    staticPvName: '',
+    host: '',
+    port: '',
+  });
+  const [approveSCs, setApproveSCs] = useState<string[]>([]);
+  const [approvePVs, setApprovePVs] = useState<StaticPVInfo[]>([]);
+
+  const [rejectTarget, setRejectTarget] = useState<ResourceRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  // Quick Notifier Webhook setup modal
+  const [showNotifierModal, setShowNotifierModal] = useState(false);
+  const [notifierForm, setNotifierForm] = useState({
+    channel: 'feishu',
+    displayName: '飞书审批通知机器人',
+    endpoint: '',
+    secretToken: '',
+  });
+  const [testingId, setTestingId] = useState('');
+  const [testResult, setTestResult] = useState<{ id: string; ok: boolean; msg: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+
+  const notifiers = plugins.filter((p) => p.type === 'approval-notifier');
+
+  const loadRequests = async () => {
+    setLoading(true);
+    try {
+      const res = await api.listRequests({
+        clusterId: selectedClusterId || undefined,
+        status: tab === 'pending' ? 'pending' : undefined,
+        withHealth: tab === 'pending',
+      });
+      setRequests(res.items || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'notifiers') loadRequests();
+  }, [selectedClusterId, tab]);
+
+  const openApprove = async (rq: ResourceRequest) => {
+    setApproveTarget(rq);
+    setErrMsg('');
+    const cl = clusters.find((c) => c.id === rq.clusterId);
+    const defaultHost = rq.subdomain && cl?.poolConfig?.baseDomain ? `${rq.subdomain}.${cl.poolConfig.baseDomain}` : '';
+    setApproveForm({
+      storageClass: cl?.defaultStorageClass || '',
+      staticPvName: '',
+      host: defaultHost,
+      port: '',
+    });
+    if (rq.type === 'storage') {
+      try {
+        const sp = await api.clusterStoragePool(rq.clusterId);
+        setApproveSCs(sp.storageClasses || []);
+        setApprovePVs(sp.availableStaticPVs || []);
+      } catch {
+        setApproveSCs([]);
+        setApprovePVs([]);
+      }
+    }
+  };
+
+  const handleConfirmApprove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approveTarget) return;
+    setSubmitting(true);
+    setErrMsg('');
+    try {
+      const body: Record<string, any> = {};
+      if (approveTarget.type === 'storage') {
+        if (approveForm.staticPvName) body.staticPvName = approveForm.staticPvName;
+        else if (approveForm.storageClass) body.storageClass = approveForm.storageClass;
+      } else if (approveTarget.type === 'route') {
+        if (approveTarget.protocol === 'tcp') {
+          if (approveForm.port) body.port = Number(approveForm.port);
+        } else if (approveForm.host) {
+          body.host = approveForm.host;
+        }
+      } else if (approveTarget.type === 'nodeport' && approveForm.port) {
+        body.port = Number(approveForm.port);
+      }
+      await api.approveRequest(approveTarget.id, body);
+      setApproveTarget(null);
+      await loadRequests();
+      onRefreshGlobal();
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    setSubmitting(true);
+    try {
+      await api.rejectRequest(rejectTarget.id, rejectReason);
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadRequests();
+      onRefreshGlobal();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveNotifier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setErrMsg('');
+    try {
+      await api.createPlugin({
+        name: `notifier-${notifierForm.channel}-${Date.now().toString().slice(-4)}`,
+        displayName: notifierForm.displayName,
+        type: 'approval-notifier',
+        displayTier: 'infrastructure',
+        description: `${notifierForm.channel.toUpperCase()} approval webhook`,
+        endpoint: notifierForm.endpoint,
+        config: { channel: notifierForm.channel },
+        enabled: true,
+      });
+      setShowNotifierModal(false);
+      setNotifierForm({ channel: 'feishu', displayName: '飞书审批通知机器人', endpoint: '', secretToken: '' });
+      onRefreshGlobal();
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleTestNotifier = async (id: string) => {
+    setTestingId(id);
+    setTestResult(null);
+    try {
+      const res = await api.testPlugin(id);
+      setTestResult({
+        id,
+        ok: Boolean(res.ok),
+        msg: res.ok
+          ? `${t.approvals.testOk} (HTTP ${res.statusCode})`
+          : `${t.approvals.testFail}: HTTP ${res.statusCode || 0} ${res.error || res.response || ''}`,
+      });
+    } catch (err: any) {
+      setTestResult({ id, ok: false, msg: `${t.approvals.testFail}: ${err.message}` });
+    } finally {
+      setTestingId('');
+    }
+  };
+
+  const typeLabel = (r: ResourceRequest) => {
+    if (r.type === 'storage') return t.approvals.typeStorage;
+    if (r.type === 'route') return r.protocol === 'tcp' ? t.approvals.typeRouteTcp : t.approvals.typeRouteHttp;
+    if (r.type === 'nodeport') return t.approvals.typeNodePort;
+    return t.approvals.typeQuota;
+  };
+
+  const tierBadge = (r: ResourceRequest) => {
+    if (r.riskTier === 'green') {
+      return (
+        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-400/25 whitespace-nowrap">
+          🟢 {t.approvals.tierGreen}
+        </span>
+      );
+    }
+    if (r.riskTier === 'yellow') {
+      return (
+        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-400/25 whitespace-nowrap">
+          🟡 {t.approvals.tierYellow} {r.leaseHours ? `(${r.leaseHours}h)` : ''}
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-400/25 whitespace-nowrap">
+        🔴 {t.approvals.tierRed}
+      </span>
+    );
+  };
+
+  const healthBadge = (h?: string) => {
+    if (h === 'healthy')
+      return <span className="px-2 py-0.5 text-[10px] rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">{t.approvals.svcHealthy}</span>;
+    if (h === 'unhealthy')
+      return <span className="px-2 py-0.5 text-[10px] rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">{t.approvals.svcUnhealthy}</span>;
+    if (h === 'missing')
+      return <span className="px-2 py-0.5 text-[10px] rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">{t.approvals.svcMissing}</span>;
+    return null;
+  };
+
+  const tabs = [
+    { id: 'pending', label: t.approvals.tabPending },
+    { id: 'history', label: t.approvals.tabHistory },
+    { id: 'notifiers', label: `${t.approvals.tabNotifiers} (${notifiers.length})` },
+  ] as const;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.approvals.title}</h1>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.subtitle}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setShowNotifierModal(true)} className="kb-btn-secondary">
+            <Bell className="w-4 h-4 text-indigo-500" />
+            {t.approvals.notifierBtn}
+          </button>
+          <button onClick={() => { loadRequests(); onRefreshGlobal(); }} className="kb-btn-secondary">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            {t.common.refresh}
+          </button>
+        </div>
+      </div>
+
+      {/* Magnetic Tabs */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
+        {tabs.map((tb) => {
+          const active = tab === tb.id;
+          return (
+            <button
+              key={tb.id}
+              onClick={() => setTab(tb.id)}
+              className={`relative px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                active ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {active && (
+                <motion.div
+                  layoutId="approvals-tab-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 bg-white dark:bg-zinc-800 rounded-lg shadow-sm border border-slate-200/60 dark:border-white/10"
+                />
+              )}
+              <span className="relative z-10">{tb.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab 1 & 2: Pending Queue & All History */}
+      {(tab === 'pending' || tab === 'history') && (
+        <div className="space-y-3">
+          {requests.length === 0 ? (
+            <div className="kb-card p-10 text-center text-sm text-slate-400 dark:text-zinc-500">
+              {tab === 'pending' ? t.approvals.noPending : t.common.empty}
+            </div>
+          ) : (
+            requests.map((r) => (
+              <div key={r.id} className="kb-card p-4 flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                      {typeLabel(r)}
+                    </span>
+                    {tierBadge(r)}
+                    <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                      {r.type === 'storage' && `PVC ${r.volumeName} · ${r.size}`}
+                      {r.type === 'route' && `${r.serviceName}:${r.servicePort} (${r.subdomain || r.protocol})`}
+                      {r.type === 'nodeport' && `${r.serviceName}:${r.servicePort}`}
+                      {r.type === 'quota' && `CPU ${r.targetQuota?.cpuLimit || '-'} / Mem ${r.targetQuota?.memoryLimit || '-'}`}
+                    </span>
+                    {healthBadge(r.targetServiceHealth)}
+                    {tab === 'history' && (
+                      <span
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded-full ${
+                          r.status === 'approved'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : r.status === 'rejected'
+                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : r.status === 'expired'
+                            ? 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
+                            : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {r.status === 'approved'
+                          ? t.approvals.statusApproved
+                          : r.status === 'rejected'
+                          ? t.approvals.statusRejected
+                          : r.status === 'expired'
+                          ? t.approvals.statusExpired
+                          : t.approvals.statusPending}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-zinc-300">{r.reason}</div>
+                  <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>{r.id}</span>
+                    <span>{r.clusterName || r.clusterId} · {r.spaceName || r.namespace} (ns/{r.namespace})</span>
+                    <span>@{r.username}</span>
+                    <span>{formatTime(r.createdAt)}</span>
+                    {r.expiresAt && (
+                      <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" /> exp {formatTime(r.expiresAt)}
+                      </span>
+                    )}
+                    {r.accessUrl && <span className="text-indigo-600 dark:text-cyan-400">{r.accessUrl}</span>}
+                    {r.claimName && <span className="text-emerald-600 dark:text-emerald-400">PVC: {r.claimName}</span>}
+                    {r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
+                  </div>
+                </div>
+
+                {r.status === 'pending' && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button onClick={() => openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {t.approvals.approveBtn}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setRejectTarget(r);
+                        setRejectReason('');
+                      }}
+                      className="kb-btn-danger py-1.5 px-3 text-xs"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      {t.approvals.rejectBtn}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Notification Channels (Feishu / DingTalk / WeCom + 1-Click Test) */}
+      {tab === 'notifiers' && (
+        <div className="kb-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.approvals.notifierTitle}</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.notifierDesc}</p>
+            </div>
+            <button onClick={() => setShowNotifierModal(true)} className="kb-btn-primary py-1.5 px-3 text-xs">
+              <Bell className="w-3.5 h-3.5" />
+              {t.approvals.notifierBtn}
+            </button>
+          </div>
+
+          {testResult && (
+            <div
+              className={`text-xs rounded-xl p-3 border ${
+                testResult.ok
+                  ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-rose-50/80 dark:bg-rose-500/10 border-rose-200 dark:border-rose-400/25 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {testResult.msg}
+            </div>
+          )}
+
+          {notifiers.length === 0 ? (
+            <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
+              {t.common.empty}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-white/5">
+              {notifiers.map((n) => (
+                <div key={n.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-slate-900 dark:text-white">{n.displayName}</span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono uppercase text-[10px]">
+                        {n.config?.channel || 'webhook'}
+                      </span>
+                    </div>
+                    <div className="text-slate-500 dark:text-zinc-400 kb-mono mt-1 truncate max-w-xl">{n.endpoint}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      disabled={testingId === n.id}
+                      onClick={() => handleTestNotifier(n.id)}
+                      className="kb-btn-secondary py-1 px-2.5 text-xs"
+                    >
+                      <Send className={`w-3.5 h-3.5 text-cyan-500 ${testingId === n.id ? 'animate-pulse' : ''}`} />
+                      {t.approvals.testWebhook}
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await api.updatePlugin(n.id, { enabled: !n.enabled });
+                        onRefreshGlobal();
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer border ${
+                        n.enabled
+                          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/25'
+                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-white/10'
+                      }`}
+                    >
+                      {n.enabled ? t.common.enabled : t.common.disabled}
+                    </button>
+                    <button
+                      aria-label={t.common.delete}
+                      onClick={async () => {
+                        if (confirm(t.common.confirmDelete)) {
+                          await api.deletePlugin(n.id);
+                          onRefreshGlobal();
+                        }
+                      }}
+                      className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Approve Modal */}
+      {approveTarget && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleConfirmApprove} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.approvals.approveTitle}</h3>
+              <button aria-label={t.common.close} type="button" onClick={() => setApproveTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
+            <div className="text-xs text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-white/10 rounded-xl p-3 space-y-1">
+              <div><strong>{typeLabel(approveTarget)}</strong> · {approveTarget.spaceName} (ns/{approveTarget.namespace})</div>
+              <div>{approveTarget.reason}</div>
+            </div>
+
+            {approveTarget.type === 'storage' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="kb-label">StorageClass</label>
+                  <select
+                    value={approveForm.storageClass}
+                    onChange={(e) => setApproveForm({ ...approveForm, storageClass: e.target.value, staticPvName: '' })}
+                    className="kb-input"
+                  >
+                    <option value="">Default StorageClass</option>
+                    {approveSCs.map((sc) => <option key={sc} value={sc}>{sc}</option>)}
+                  </select>
+                </div>
+                {approvePVs.length > 0 && (
+                  <div>
+                    <label className="kb-label">{t.spaces.volModeStatic}</label>
+                    <select
+                      value={approveForm.staticPvName}
+                      onChange={(e) => setApproveForm({ ...approveForm, staticPvName: e.target.value })}
+                      className="kb-input"
+                    >
+                      <option value="">Dynamic Provisioning</option>
+                      {approvePVs.map((pv) => (
+                        <option key={pv.name} value={pv.name}>{pv.name} ({pv.capacity})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {approveTarget.type === 'route' && approveTarget.protocol !== 'tcp' && (
+              <div>
+                <label className="kb-label">{t.approvals.hostOverride}</label>
+                <input
+                  value={approveForm.host}
+                  onChange={(e) => setApproveForm({ ...approveForm, host: e.target.value })}
+                  className="kb-input kb-mono"
+                  placeholder="app.dev.local"
+                />
+              </div>
+            )}
+
+            {((approveTarget.type === 'route' && approveTarget.protocol === 'tcp') || approveTarget.type === 'nodeport') && (
+              <div>
+                <label className="kb-label">{t.approvals.portOverride}</label>
+                <input
+                  type="number"
+                  value={approveForm.port}
+                  onChange={(e) => setApproveForm({ ...approveForm, port: e.target.value })}
+                  className="kb-input kb-mono"
+                  placeholder="Auto"
+                />
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setApproveTarget(null)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={submitting} className="kb-btn-primary">{t.approvals.confirmApprove}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reject Modal */}
+      {rejectTarget && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleConfirmReject} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.approvals.rejectTitle}</h3>
+              <button aria-label={t.common.close} type="button" onClick={() => setRejectTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="kb-label">{t.approvals.rejectReasonLabel}</label>
+              <textarea
+                required
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                className="kb-input"
+                placeholder={t.approvals.rejectReasonPh}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRejectTarget(null)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={submitting} className="kb-btn-danger">{t.approvals.confirmReject}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Feishu / DingTalk / WeCom Notifier Setup Modal */}
+      {showNotifierModal && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveNotifier} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.approvals.notifierTitle}</h3>
+              <button aria-label={t.common.close} type="button" onClick={() => setShowNotifierModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">{t.approvals.notifierDesc}</p>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2">{errMsg}</div>}
+            <div>
+              <label className="kb-label">渠道 / Channel</label>
+              <select
+                value={notifierForm.channel}
+                onChange={(e) => {
+                  const ch = e.target.value;
+                  const map: Record<string, string> = { feishu: '飞书审批通知机器人', dingtalk: '钉钉审批通知机器人', wecom: '企业微信审批机器人' };
+                  setNotifierForm({ ...notifierForm, channel: ch, displayName: map[ch] || 'Webhook' });
+                }}
+                className="kb-input"
+              >
+                <option value="feishu">飞书机器人 (Feishu / Lark)</option>
+                <option value="dingtalk">钉钉机器人 (DingTalk)</option>
+                <option value="wecom">企业微信机器人 (WeCom)</option>
+              </select>
+            </div>
+            <div>
+              <label className="kb-label">名称 / Display Name</label>
+              <input required value={notifierForm.displayName} onChange={(e) => setNotifierForm({ ...notifierForm, displayName: e.target.value })} className="kb-input" />
+            </div>
+            <div>
+              <label className="kb-label">Webhook URL</label>
+              <input
+                required
+                value={notifierForm.endpoint}
+                onChange={(e) => setNotifierForm({ ...notifierForm, endpoint: e.target.value })}
+                className="kb-input kb-mono text-xs"
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowNotifierModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={submitting} className="kb-btn-primary">{t.common.save}</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

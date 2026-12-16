@@ -1,0 +1,1374 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "modernc.org/sqlite"
+)
+
+// SQLStore implements Repository over pure-Go embedded SQLite (default, CGO_ENABLED=0)
+// or external PostgreSQL / MySQL for enterprise production scale.
+type SQLStore struct {
+	db     *sql.DB
+	driver string // sqlite | postgres | mysql
+}
+
+func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver == "" {
+		driver = "sqlite"
+	}
+
+	var sqlDriverName string
+	switch driver {
+	case "sqlite", "sqlite3":
+		driver = "sqlite"
+		sqlDriverName = "sqlite"
+		if strings.TrimSpace(dsn) == "" {
+			dsn = "./data/kubeberth.db"
+		}
+		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
+			if dir := filepath.Dir(dsn); dir != "" && dir != "." {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return nil, fmt.Errorf("create sqlite data dir: %w", err)
+				}
+			}
+			// Enable busy timeout and foreign keys via DSN pragma parameters
+			if !strings.Contains(dsn, "?") {
+				dsn += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+			}
+		}
+	case "postgres", "postgresql":
+		driver = "postgres"
+		sqlDriverName = "pgx"
+		if strings.TrimSpace(dsn) == "" {
+			return nil, fmt.Errorf("postgres requires --db-dsn")
+		}
+	case "mysql":
+		driver = "mysql"
+		sqlDriverName = "mysql"
+		if strings.TrimSpace(dsn) == "" {
+			return nil, fmt.Errorf("mysql requires --db-dsn")
+		}
+		if !strings.Contains(dsn, "parseTime=") {
+			sep := "?"
+			if strings.Contains(dsn, "?") {
+				sep = "&"
+			}
+			dsn += sep + "parseTime=true&charset=utf8mb4"
+		}
+	default:
+		return nil, fmt.Errorf("unsupported db driver %q (use sqlite, postgres, or mysql)", driver)
+	}
+
+	db, err := sql.Open(sqlDriverName, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s db: %w", driver, err)
+	}
+	if driver == "sqlite" {
+		db.SetMaxOpenConns(1) // Serialize SQLite writers cleanly to eliminate SQLITE_BUSY
+	} else {
+		db.SetMaxOpenConns(25)
+		db.SetMaxIdleConns(10)
+		db.SetConnMaxLifetime(30 * time.Minute)
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping %s db: %w", driver, err)
+	}
+
+	s := &SQLStore{db: db, driver: driver}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate %s schema: %w", driver, err)
+	}
+	return s, nil
+}
+
+func (s *SQLStore) Close() error       { return s.db.Close() }
+func (s *SQLStore) DriverName() string { return s.driver }
+
+// rebind adapts `?` placeholders to `$1, $2...` for PostgreSQL.
+func (s *SQLStore) rebind(query string) string {
+	if s.driver != "postgres" {
+		return query
+	}
+	var b strings.Builder
+	idx := 1
+	for i := 0; i < len(query); i++ {
+		if query[i] == '?' {
+			b.WriteString(fmt.Sprintf("$%d", idx))
+			idx++
+		} else {
+			b.WriteByte(query[i])
+		}
+	}
+	return b.String()
+}
+
+func (s *SQLStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return s.db.ExecContext(ctx, s.rebind(query), args...)
+}
+
+func (s *SQLStore) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.rebind(query), args...)
+}
+
+func (s *SQLStore) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, s.rebind(query), args...)
+}
+
+func (s *SQLStore) migrate() error {
+	textType := "TEXT"
+	blobType := "BLOB"
+	autoInc := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if s.driver == "postgres" {
+		blobType = "BYTEA"
+		autoInc = "BIGSERIAL PRIMARY KEY"
+	} else if s.driver == "mysql" {
+		textType = "LONGTEXT"
+		blobType = "LONGBLOB"
+		autoInc = "BIGINT PRIMARY KEY AUTO_INCREMENT"
+	}
+
+	stmts := []string{
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_teams (
+			id VARCHAR(128) PRIMARY KEY,
+			name VARCHAR(255) NOT NULL UNIQUE,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_members (
+			id VARCHAR(128) PRIMARY KEY,
+			username VARCHAR(255) NOT NULL UNIQUE,
+			team_id VARCHAR(128) NOT NULL,
+			can_login INT NOT NULL DEFAULT 0,
+			password_hash VARCHAR(255) NOT NULL DEFAULT '',
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		`CREATE TABLE IF NOT EXISTS kb_sessions (
+			token_hash VARCHAR(128) PRIMARY KEY,
+			member_id VARCHAR(128) NOT NULL,
+			expires_at VARCHAR(64) NOT NULL
+		)`,
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_clusters (
+			id VARCHAR(128) PRIMARY KEY,
+			name VARCHAR(255) NOT NULL UNIQUE,
+			kubeconfig_raw %s NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_spaces (
+			id VARCHAR(128) PRIMARY KEY,
+			cluster_id VARCHAR(128) NOT NULL,
+			team_id VARCHAR(128) NOT NULL,
+			namespace VARCHAR(255) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL,
+			UNIQUE(cluster_id, namespace)
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_space_snapshots (
+			id VARCHAR(128) PRIMARY KEY,
+			space_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			manifest_yaml %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_registries (
+			id VARCHAR(128) PRIMARY KEY,
+			name VARCHAR(255) NOT NULL UNIQUE,
+			password %s NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_builds (
+			id VARCHAR(128) PRIMARY KEY,
+			space_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_tokens (
+			id VARCHAR(128) PRIMARY KEY,
+			token_hash VARCHAR(128) NOT NULL UNIQUE,
+			member_id VARCHAR(128) NOT NULL,
+			space_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_requests (
+			id VARCHAR(128) PRIMARY KEY,
+			cluster_id VARCHAR(128) NOT NULL,
+			space_id VARCHAR(128) NOT NULL,
+			status VARCHAR(32) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_charts (
+			id VARCHAR(128) PRIMARY KEY,
+			name VARCHAR(255) NOT NULL,
+			version VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			archive_bytes %s,
+			created_at VARCHAR(64) NOT NULL
+		)`, textType, blobType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_attributions (
+			attr_key VARCHAR(512) PRIMARY KEY,
+			cluster_id VARCHAR(128) NOT NULL,
+			namespace VARCHAR(255) NOT NULL,
+			member_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_audit_events (
+			id %s,
+			cluster_id VARCHAR(128) NOT NULL,
+			team_id VARCHAR(128) NOT NULL,
+			space_id VARCHAR(128) NOT NULL,
+			namespace VARCHAR(255) NOT NULL,
+			member_id VARCHAR(128) NOT NULL,
+			username VARCHAR(255) NOT NULL,
+			verb VARCHAR(64) NOT NULL,
+			is_exec INT NOT NULL DEFAULT 0,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL
+		)`, autoInc, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_plugins (
+			id VARCHAR(128) PRIMARY KEY,
+			plugin_type VARCHAR(128) NOT NULL,
+			secret_token %s NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_metric_points (
+			id %s,
+			cluster_id VARCHAR(128) NOT NULL,
+			space_count INT NOT NULL,
+			running_pods INT NOT NULL,
+			total_pods INT NOT NULL,
+			storage_bytes BIGINT NOT NULL,
+			cpu_milli BIGINT NOT NULL,
+			pending_count INT NOT NULL,
+			recorded_at VARCHAR(64) NOT NULL
+		)`, autoInc),
+	}
+
+	for _, stmt := range stmts {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("exec ddl: %w", err)
+		}
+	}
+	return nil
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func isUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
+}
+
+// --- Teams ---
+
+func (s *SQLStore) CreateTeam(ctx context.Context, t *Team) error {
+	now := time.Now().UTC()
+	t.CreatedAt = now
+	t.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_teams (id, name, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		t.ID, t.Name, mustJSON(t), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateTeam(ctx context.Context, t *Team) error {
+	t.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_teams SET name=?, payload=?, updated_at=? WHERE id=?`,
+		t.Name, mustJSON(t), t.UpdatedAt.Format(time.RFC3339Nano), t.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetTeam(ctx context.Context, id string) (*Team, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_teams WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var t Team
+	_ = json.Unmarshal([]byte(raw), &t)
+	return &t, nil
+}
+
+func (s *SQLStore) ListTeams(ctx context.Context) ([]*Team, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM kb_teams ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Team, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var t Team
+			_ = json.Unmarshal([]byte(raw), &t)
+			out = append(out, &t)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteTeam(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_teams WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Members & Sessions ---
+
+func (s *SQLStore) CountLoginMembers(ctx context.Context) (int, error) {
+	var cnt int
+	err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_members WHERE can_login=1`).Scan(&cnt)
+	return cnt, err
+}
+
+func (s *SQLStore) CreateMember(ctx context.Context, m *Member) error {
+	now := time.Now().UTC()
+	m.CreatedAt = now
+	m.UpdatedAt = now
+	cl := 0
+	if m.CanLogin {
+		cl = 1
+	}
+	_, err := s.exec(ctx, `INSERT INTO kb_members (id, username, team_id, can_login, password_hash, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Username, m.TeamID, cl, m.PasswordHash, mustJSON(m), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateMember(ctx context.Context, m *Member) error {
+	m.UpdatedAt = time.Now().UTC()
+	cl := 0
+	if m.CanLogin {
+		cl = 1
+	}
+	res, err := s.exec(ctx, `UPDATE kb_members SET team_id=?, can_login=?, password_hash=?, payload=?, updated_at=? WHERE id=?`,
+		m.TeamID, cl, m.PasswordHash, mustJSON(m), m.UpdatedAt.Format(time.RFC3339Nano), m.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetMemberByUsername(ctx context.Context, username string) (*Member, error) {
+	var raw, passHash string
+	if err := s.queryRow(ctx, `SELECT payload, password_hash FROM kb_members WHERE username=?`, username).Scan(&raw, &passHash); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var m Member
+	_ = json.Unmarshal([]byte(raw), &m)
+	m.PasswordHash = passHash
+	return &m, nil
+}
+
+func (s *SQLStore) GetMemberByID(ctx context.Context, id string) (*Member, error) {
+	var raw, passHash string
+	if err := s.queryRow(ctx, `SELECT payload, password_hash FROM kb_members WHERE id=?`, id).Scan(&raw, &passHash); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var m Member
+	_ = json.Unmarshal([]byte(raw), &m)
+	m.PasswordHash = passHash
+	return &m, nil
+}
+
+func (s *SQLStore) ListMembers(ctx context.Context, teamID string) ([]*Member, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if teamID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_members WHERE team_id=? ORDER BY created_at DESC`, teamID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_members ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Member, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var m Member
+			_ = json.Unmarshal([]byte(raw), &m)
+			out = append(out, &m)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteMember(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_members WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) CreateSession(ctx context.Context, tokenHash, memberID string, expiresAt time.Time) error {
+	_, _ = s.exec(ctx, `DELETE FROM kb_sessions WHERE token_hash=?`, tokenHash)
+	_, err := s.exec(ctx, `INSERT INTO kb_sessions (token_hash, member_id, expires_at) VALUES (?, ?, ?)`,
+		tokenHash, memberID, expiresAt.UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) GetMemberBySessionHash(ctx context.Context, tokenHash string) (*Member, error) {
+	var memberID, expStr string
+	if err := s.queryRow(ctx, `SELECT member_id, expires_at FROM kb_sessions WHERE token_hash=?`, tokenHash).Scan(&memberID, &expStr); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if exp, err := time.Parse(time.RFC3339Nano, expStr); err == nil && time.Now().UTC().After(exp) {
+		_, _ = s.exec(ctx, `DELETE FROM kb_sessions WHERE token_hash=?`, tokenHash)
+		return nil, ErrNotFound
+	}
+	return s.GetMemberByID(ctx, memberID)
+}
+
+func (s *SQLStore) DeleteSession(ctx context.Context, tokenHash string) error {
+	_, err := s.exec(ctx, `DELETE FROM kb_sessions WHERE token_hash=?`, tokenHash)
+	return err
+}
+
+// --- Clusters ---
+
+func (s *SQLStore) CreateCluster(ctx context.Context, c *Cluster) error {
+	now := time.Now().UTC()
+	c.CreatedAt = now
+	c.UpdatedAt = now
+	if c.PoolConfig.NodePortStart == 0 {
+		c.PoolConfig = DefaultClusterPoolConfig()
+	}
+	_, err := s.exec(ctx, `INSERT INTO kb_clusters (id, name, kubeconfig_raw, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, c.KubeconfigRaw, mustJSON(c), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateClusterMeta(ctx context.Context, c *Cluster) error {
+	c.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_clusters SET name=?, payload=?, updated_at=? WHERE id=?`,
+		c.Name, mustJSON(c), c.UpdatedAt.Format(time.RFC3339Nano), c.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetCluster(ctx context.Context, id string) (*Cluster, error) {
+	var raw, kc string
+	if err := s.queryRow(ctx, `SELECT payload, kubeconfig_raw FROM kb_clusters WHERE id=?`, id).Scan(&raw, &kc); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var c Cluster
+	_ = json.Unmarshal([]byte(raw), &c)
+	c.KubeconfigRaw = kc
+	if c.PoolConfig.NodePortStart == 0 {
+		c.PoolConfig = DefaultClusterPoolConfig()
+	}
+	return &c, nil
+}
+
+func (s *SQLStore) ListClusters(ctx context.Context) ([]*Cluster, error) {
+	rows, err := s.query(ctx, `SELECT payload, kubeconfig_raw FROM kb_clusters ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Cluster, 0)
+	for rows.Next() {
+		var raw, kc string
+		if err := rows.Scan(&raw, &kc); err == nil {
+			var c Cluster
+			_ = json.Unmarshal([]byte(raw), &c)
+			c.KubeconfigRaw = kc
+			if c.PoolConfig.NodePortStart == 0 {
+				c.PoolConfig = DefaultClusterPoolConfig()
+			}
+			out = append(out, &c)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteCluster(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_clusters WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Spaces ---
+
+func (s *SQLStore) CreateSpace(ctx context.Context, sp *Space) error {
+	now := time.Now().UTC()
+	sp.CreatedAt = now
+	sp.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_spaces (id, cluster_id, team_id, namespace, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sp.ID, sp.ClusterID, sp.TeamID, sp.Namespace, mustJSON(sp), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateSpace(ctx context.Context, sp *Space) error {
+	sp.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_spaces SET team_id=?, payload=?, updated_at=? WHERE id=?`,
+		sp.TeamID, mustJSON(sp), sp.UpdatedAt.Format(time.RFC3339Nano), sp.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetSpace(ctx context.Context, id string) (*Space, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_spaces WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var sp Space
+	_ = json.Unmarshal([]byte(raw), &sp)
+	return &sp, nil
+}
+
+func (s *SQLStore) ListSpaces(ctx context.Context, clusterID, teamID string) ([]*Space, error) {
+	var conds []string
+	var args []any
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
+	}
+	if teamID != "" {
+		conds = append(conds, "team_id=?")
+		args = append(args, teamID)
+	}
+	q := `SELECT payload FROM kb_spaces`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Space, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var sp Space
+			_ = json.Unmarshal([]byte(raw), &sp)
+			out = append(out, &sp)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteSpace(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_spaces WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Space Snapshots ---
+
+func (s *SQLStore) CreateSpaceSnapshot(ctx context.Context, snap *SpaceSnapshot) error {
+	snap.CreatedAt = time.Now().UTC()
+	meta := *snap
+	meta.ManifestYAML = ""
+	_, err := s.exec(ctx, `INSERT INTO kb_space_snapshots (id, space_id, payload, manifest_yaml, created_at) VALUES (?, ?, ?, ?, ?)`,
+		snap.ID, snap.SpaceID, mustJSON(&meta), snap.ManifestYAML, snap.CreatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) GetSpaceSnapshot(ctx context.Context, id string) (*SpaceSnapshot, error) {
+	var raw, yml string
+	if err := s.queryRow(ctx, `SELECT payload, manifest_yaml FROM kb_space_snapshots WHERE id=?`, id).Scan(&raw, &yml); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var snap SpaceSnapshot
+	_ = json.Unmarshal([]byte(raw), &snap)
+	snap.ManifestYAML = yml
+	return &snap, nil
+}
+
+func (s *SQLStore) ListSpaceSnapshots(ctx context.Context, spaceID string) ([]*SpaceSnapshot, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM kb_space_snapshots WHERE space_id=? ORDER BY created_at DESC`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*SpaceSnapshot, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var snap SpaceSnapshot
+			_ = json.Unmarshal([]byte(raw), &snap)
+			out = append(out, &snap)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteSpaceSnapshot(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_space_snapshots WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Container Registries ---
+
+func (s *SQLStore) CreateRegistry(ctx context.Context, reg *RegistryConfig) error {
+	now := time.Now().UTC()
+	reg.CreatedAt = now
+	reg.UpdatedAt = now
+	reg.HasAuth = reg.Username != "" || reg.Password != ""
+	_, err := s.exec(ctx, `INSERT INTO kb_registries (id, name, password, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		reg.ID, reg.Name, reg.Password, mustJSON(reg), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateRegistry(ctx context.Context, reg *RegistryConfig) error {
+	reg.UpdatedAt = time.Now().UTC()
+	reg.HasAuth = reg.Username != "" || reg.Password != ""
+	res, err := s.exec(ctx, `UPDATE kb_registries SET name=?, password=?, payload=?, updated_at=? WHERE id=?`,
+		reg.Name, reg.Password, mustJSON(reg), reg.UpdatedAt.Format(time.RFC3339Nano), reg.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetRegistry(ctx context.Context, id string) (*RegistryConfig, error) {
+	var raw, pass string
+	if err := s.queryRow(ctx, `SELECT payload, password FROM kb_registries WHERE id=?`, id).Scan(&raw, &pass); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var reg RegistryConfig
+	_ = json.Unmarshal([]byte(raw), &reg)
+	reg.Password = pass
+	return &reg, nil
+}
+
+func (s *SQLStore) ListRegistries(ctx context.Context) ([]*RegistryConfig, error) {
+	rows, err := s.query(ctx, `SELECT payload, password FROM kb_registries ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*RegistryConfig, 0)
+	for rows.Next() {
+		var raw, pass string
+		if err := rows.Scan(&raw, &pass); err == nil {
+			var reg RegistryConfig
+			_ = json.Unmarshal([]byte(raw), &reg)
+			reg.Password = pass
+			out = append(out, &reg)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteRegistry(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_registries WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Source Builds ---
+
+func (s *SQLStore) CreateBuild(ctx context.Context, b *BuildRecord) error {
+	now := time.Now().UTC()
+	b.CreatedAt = now
+	b.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_builds (id, space_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		b.ID, b.SpaceID, mustJSON(b), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateBuild(ctx context.Context, b *BuildRecord) error {
+	b.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_builds SET payload=?, updated_at=? WHERE id=?`,
+		mustJSON(b), b.UpdatedAt.Format(time.RFC3339Nano), b.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetBuild(ctx context.Context, id string) (*BuildRecord, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_builds WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var b BuildRecord
+	_ = json.Unmarshal([]byte(raw), &b)
+	return &b, nil
+}
+
+func (s *SQLStore) ListBuilds(ctx context.Context, spaceID string) ([]*BuildRecord, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if spaceID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_builds WHERE space_id=? ORDER BY created_at DESC LIMIT 100`, spaceID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_builds ORDER BY created_at DESC LIMIT 100`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*BuildRecord, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var b BuildRecord
+			_ = json.Unmarshal([]byte(raw), &b)
+			out = append(out, &b)
+		}
+	}
+	return out, nil
+}
+
+// --- Kubeconfig Tokens ---
+
+func (s *SQLStore) CreateKubeconfigToken(ctx context.Context, t *KubeconfigToken) error {
+	t.CreatedAt = time.Now().UTC()
+	_, err := s.exec(ctx, `INSERT INTO kb_tokens (id, token_hash, member_id, space_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		t.ID, t.TokenHash, t.MemberID, t.SpaceID, mustJSON(t), t.CreatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) GetKubeconfigToken(ctx context.Context, id string) (*KubeconfigToken, error) {
+	var raw, hash string
+	if err := s.queryRow(ctx, `SELECT payload, token_hash FROM kb_tokens WHERE id=?`, id).Scan(&raw, &hash); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var t KubeconfigToken
+	_ = json.Unmarshal([]byte(raw), &t)
+	t.TokenHash = hash
+	return &t, nil
+}
+
+func (s *SQLStore) GetKubeconfigTokenByHash(ctx context.Context, tokenHash string) (*KubeconfigToken, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_tokens WHERE token_hash=?`, tokenHash).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var t KubeconfigToken
+	_ = json.Unmarshal([]byte(raw), &t)
+	t.TokenHash = tokenHash
+	return &t, nil
+}
+
+func (s *SQLStore) ListKubeconfigTokens(ctx context.Context, memberID, spaceID string) ([]*KubeconfigToken, error) {
+	var conds []string
+	var args []any
+	if memberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, memberID)
+	}
+	if spaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, spaceID)
+	}
+	q := `SELECT payload FROM kb_tokens`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*KubeconfigToken, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var t KubeconfigToken
+			_ = json.Unmarshal([]byte(raw), &t)
+			out = append(out, &t)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) UpdateKubeconfigTokenPermissions(ctx context.Context, id string, perms Permissions) error {
+	t, err := s.GetKubeconfigToken(ctx, id)
+	if err != nil {
+		return err
+	}
+	t.Permissions = perms
+	_, err = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
+	return err
+}
+
+func (s *SQLStore) RevokeKubeconfigToken(ctx context.Context, id string) error {
+	t, err := s.GetKubeconfigToken(ctx, id)
+	if err != nil {
+		return err
+	}
+	t.Revoked = true
+	_, err = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
+	return err
+}
+
+func (s *SQLStore) TouchKubeconfigToken(ctx context.Context, id string) error {
+	t, err := s.GetKubeconfigToken(ctx, id)
+	if err != nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	t.LastUsedAt = &now
+	_, _ = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
+	return nil
+}
+
+// --- Resource Requests ---
+
+func (s *SQLStore) CreateResourceRequest(ctx context.Context, r *ResourceRequest) error {
+	now := time.Now().UTC()
+	r.CreatedAt = now
+	r.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_requests (id, cluster_id, space_id, status, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ClusterID, r.SpaceID, r.Status, mustJSON(r), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateResourceRequest(ctx context.Context, r *ResourceRequest) error {
+	r.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_requests SET status=?, payload=?, updated_at=? WHERE id=?`,
+		r.Status, mustJSON(r), r.UpdatedAt.Format(time.RFC3339Nano), r.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetResourceRequest(ctx context.Context, id string) (*ResourceRequest, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_requests WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var r ResourceRequest
+	_ = json.Unmarshal([]byte(raw), &r)
+	return &r, nil
+}
+
+func (s *SQLStore) ListResourceRequests(ctx context.Context, clusterID, spaceID, status string) ([]*ResourceRequest, error) {
+	var conds []string
+	var args []any
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
+	}
+	if spaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, spaceID)
+	}
+	if status != "" {
+		conds = append(conds, "status=?")
+		args = append(args, status)
+	}
+	q := `SELECT payload FROM kb_requests`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*ResourceRequest, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var r ResourceRequest
+			_ = json.Unmarshal([]byte(raw), &r)
+			out = append(out, &r)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteResourceRequest(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_requests WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Chart Catalog ---
+
+func (s *SQLStore) CreateChartRecord(ctx context.Context, ch *ChartRecord) error {
+	ch.CreatedAt = time.Now().UTC()
+	_, err := s.exec(ctx, `INSERT INTO kb_charts (id, name, version, payload, archive_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		ch.ID, ch.Name, ch.Version, mustJSON(ch), ch.ArchiveBytes, ch.CreatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) GetChartRecord(ctx context.Context, id string, withArchive bool) (*ChartRecord, error) {
+	var raw string
+	var blob []byte
+	var err error
+	if withArchive {
+		err = s.queryRow(ctx, `SELECT payload, archive_bytes FROM kb_charts WHERE id=?`, id).Scan(&raw, &blob)
+	} else {
+		err = s.queryRow(ctx, `SELECT payload FROM kb_charts WHERE id=?`, id).Scan(&raw)
+	}
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var ch ChartRecord
+	_ = json.Unmarshal([]byte(raw), &ch)
+	ch.ArchiveBytes = blob
+	return &ch, nil
+}
+
+func (s *SQLStore) ListChartRecords(ctx context.Context, name string) ([]*ChartRecord, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if name != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_charts WHERE name=? ORDER BY created_at DESC`, name)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_charts ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*ChartRecord, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var ch ChartRecord
+			_ = json.Unmarshal([]byte(raw), &ch)
+			out = append(out, &ch)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteChartRecord(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_charts WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Resource Attributions ---
+
+func (s *SQLStore) UpsertResourceAttribution(ctx context.Context, a *ResourceAttribution) error {
+	key := fmt.Sprintf("%s/%s/%s/%s/%s", a.ClusterID, a.Namespace, a.APIGroup, a.Resource, a.Name)
+	now := time.Now().UTC()
+	var prevRaw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_attributions WHERE attr_key=?`, key).Scan(&prevRaw); err == nil {
+		var prev ResourceAttribution
+		_ = json.Unmarshal([]byte(prevRaw), &prev)
+		a.CreatedByUserID = prev.CreatedByUserID
+		a.CreatedByUser = prev.CreatedByUser
+		a.CreatedByTokenID = prev.CreatedByTokenID
+		a.CreatedAt = prev.CreatedAt
+		a.UpdatedAt = now
+		_, err = s.exec(ctx, `UPDATE kb_attributions SET payload=?, updated_at=? WHERE attr_key=?`,
+			mustJSON(a), now.Format(time.RFC3339Nano), key)
+		return err
+	}
+	a.CreatedAt = now
+	a.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_attributions (attr_key, cluster_id, namespace, member_id, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		key, a.ClusterID, a.Namespace, a.CreatedByUserID, mustJSON(a), now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) DeleteResourceAttribution(ctx context.Context, clusterID, namespace, apiGroup, resource, name string) error {
+	key := fmt.Sprintf("%s/%s/%s/%s/%s", clusterID, namespace, apiGroup, resource, name)
+	_, err := s.exec(ctx, `DELETE FROM kb_attributions WHERE attr_key=?`, key)
+	return err
+}
+
+func (s *SQLStore) ListResourceAttributions(ctx context.Context, clusterID, namespace, memberID string) ([]*ResourceAttribution, error) {
+	var conds []string
+	var args []any
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
+	}
+	if namespace != "" {
+		conds = append(conds, "namespace=?")
+		args = append(args, namespace)
+	}
+	if memberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, memberID)
+	}
+	q := `SELECT payload FROM kb_attributions`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*ResourceAttribution, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var a ResourceAttribution
+			_ = json.Unmarshal([]byte(raw), &a)
+			out = append(out, &a)
+		}
+	}
+	return out, nil
+}
+
+// --- Unlimited Audit Events ---
+
+func (s *SQLStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error {
+	e.CreatedAt = time.Now().UTC()
+	ex := 0
+	if e.IsExec {
+		ex = 1
+	}
+	res, err := s.exec(ctx, `INSERT INTO kb_audit_events (cluster_id, team_id, space_id, namespace, member_id, username, verb, is_exec, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ClusterID, e.TeamID, e.SpaceID, e.Namespace, e.MemberID, e.Username, e.Verb, ex, mustJSON(e), e.CreatedAt.Format(time.RFC3339Nano))
+	if err == nil {
+		if id, err := res.LastInsertId(); err == nil && id > 0 {
+			e.ID = id
+		}
+	}
+	return err
+}
+
+func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	var conds []string
+	var args []any
+	if f.ClusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, f.ClusterID)
+	}
+	if f.TeamID != "" {
+		conds = append(conds, "team_id=?")
+		args = append(args, f.TeamID)
+	}
+	if f.SpaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, f.SpaceID)
+	}
+	if f.Namespace != "" {
+		conds = append(conds, "namespace=?")
+		args = append(args, f.Namespace)
+	}
+	if f.MemberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, f.MemberID)
+	}
+	if f.Username != "" {
+		conds = append(conds, "username=?")
+		args = append(args, f.Username)
+	}
+	if f.Verb != "" {
+		conds = append(conds, "verb=?")
+		args = append(args, f.Verb)
+	}
+	if f.OnlyExec {
+		conds = append(conds, "is_exec=1")
+	}
+	q := `SELECT id, payload FROM kb_audit_events`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY id DESC LIMIT %d`, limit)
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*AuditEvent, 0)
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err == nil {
+			var ev AuditEvent
+			_ = json.Unmarshal([]byte(raw), &ev)
+			ev.ID = id
+			out = append(out, &ev)
+		}
+	}
+	return out, nil
+}
+
+// --- Plugins ---
+
+func (s *SQLStore) CreatePlugin(ctx context.Context, p *Plugin) error {
+	now := time.Now().UTC()
+	p.CreatedAt = now
+	p.UpdatedAt = now
+	p.HasSecret = p.SecretToken != ""
+	_, err := s.exec(ctx, `INSERT INTO kb_plugins (id, plugin_type, secret_token, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Type, p.SecretToken, mustJSON(p), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdatePlugin(ctx context.Context, p *Plugin) error {
+	p.UpdatedAt = time.Now().UTC()
+	p.HasSecret = p.SecretToken != ""
+	res, err := s.exec(ctx, `UPDATE kb_plugins SET plugin_type=?, secret_token=?, payload=?, updated_at=? WHERE id=?`,
+		p.Type, p.SecretToken, mustJSON(p), p.UpdatedAt.Format(time.RFC3339Nano), p.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetPlugin(ctx context.Context, id string) (*Plugin, error) {
+	var raw, sec string
+	if err := s.queryRow(ctx, `SELECT payload, secret_token FROM kb_plugins WHERE id=?`, id).Scan(&raw, &sec); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var p Plugin
+	_ = json.Unmarshal([]byte(raw), &p)
+	p.SecretToken = sec
+	p.HasSecret = sec != ""
+	return &p, nil
+}
+
+func (s *SQLStore) ListPlugins(ctx context.Context, pluginType string) ([]*Plugin, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if pluginType != "" {
+		rows, err = s.query(ctx, `SELECT payload, secret_token FROM kb_plugins WHERE plugin_type=? ORDER BY created_at DESC`, pluginType)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload, secret_token FROM kb_plugins ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Plugin, 0)
+	for rows.Next() {
+		var raw, sec string
+		if err := rows.Scan(&raw, &sec); err == nil {
+			var p Plugin
+			_ = json.Unmarshal([]byte(raw), &p)
+			p.SecretToken = sec
+			p.HasSecret = sec != ""
+			out = append(out, &p)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeletePlugin(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_plugins WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) RecordMetricPoint(ctx context.Context, mp *MetricPoint) error {
+	if mp.RecordedAt.IsZero() {
+		mp.RecordedAt = time.Now().UTC()
+	}
+	_, err := s.exec(ctx,
+		`INSERT INTO kb_metric_points (cluster_id, space_count, running_pods, total_pods, storage_bytes, cpu_milli, pending_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		mp.ClusterID, mp.SpaceCount, mp.RunningPods, mp.TotalPods, mp.StorageBytes, mp.CPUMilli, mp.PendingCount, mp.RecordedAt.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return err
+	}
+	// Keep table compact: retain latest 500 points per cluster key
+	_, _ = s.exec(ctx, `DELETE FROM kb_metric_points WHERE cluster_id=? AND id NOT IN (SELECT id FROM kb_metric_points WHERE cluster_id=? ORDER BY id DESC LIMIT 500)`, mp.ClusterID, mp.ClusterID)
+	return nil
+}
+
+func (s *SQLStore) ListMetricPoints(ctx context.Context, clusterID string, limit int) ([]*MetricPoint, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 24
+	}
+	rows, err := s.query(ctx,
+		`SELECT id, cluster_id, space_count, running_pods, total_pods, storage_bytes, cpu_milli, pending_count, recorded_at FROM kb_metric_points WHERE cluster_id=? ORDER BY id DESC LIMIT ?`,
+		clusterID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*MetricPoint, 0)
+	for rows.Next() {
+		var mp MetricPoint
+		var rec string
+		if err := rows.Scan(&mp.ID, &mp.ClusterID, &mp.SpaceCount, &mp.RunningPods, &mp.TotalPods, &mp.StorageBytes, &mp.CPUMilli, &mp.PendingCount, &rec); err == nil {
+			if ts, err := time.Parse(time.RFC3339Nano, rec); err == nil {
+				mp.RecordedAt = ts
+			}
+			out = append(out, &mp)
+		}
+	}
+	// Reverse to chronological order (oldest -> newest)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}

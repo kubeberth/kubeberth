@@ -1,0 +1,148 @@
+@import '@xyflow/react/dist/style.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Ceramic Light & Obsidian Dark architectural dot-grid canvas */
+.kb-canvas-bg {
+  background-color: #f8f9fb;
+  background-image:
+    radial-gradient(at 0% 0%, rgba(79, 70, 229, 0.055) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(6, 182, 212, 0.055) 0px, transparent 45%),
+    radial-gradient(rgba(15, 23, 42, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+.dark .kb-canvas-bg {
+  background-color: #09090b;
+  background-image:
+    radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.14) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(6, 182, 212, 0.1) 0px, transparent 45%),
+    radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+/* Subtle ceramic frosted glass cards */
+.kb-card {
+  @apply bg-white/85 dark:bg-zinc-900/75 backdrop-blur-xl border border-slate-200/80 dark:border-white/10 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_16px_-4px_rgba(15,23,42,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4)];
+}
+
+.kb-btn-primary {
+  @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 rounded-xl shadow-sm shadow-indigo-500/20 transition-all whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.kb-btn-secondary {
+  @apply inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 dark:text-zinc-200 bg-white/90 dark:bg-zinc-900/90 border border-slate-200/90 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-zinc-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.kb-btn-danger {
+  @apply inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium text-rose-600 dark:text-rose-400 bg-rose-50/80 dark:bg-rose-500/10 border border-rose-200/80 dark:border-rose-500/25 hover:bg-rose-100 dark:hover:bg-rose-500/20 rounded-xl transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.kb-input {
+  @apply w-full px-3 py-2 text-sm bg-white/90 dark:bg-zinc-950/80 border border-slate-200 dark:border-white/10 rounded-xl text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition-colors;
+}
+
+.kb-label {
+  @apply block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5;
+}
+
+.kb-mono {
+  @apply font-mono tracking-tight;
+}
+
+/* Border Beam — delicate luminous light cruising along a 1px card border */
+@property --kb-beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes kb-beam-spin {
+  to {
+    --kb-beam-angle: 360deg;
+  }
+}
+
+.kb-border-beam {
+  position: relative;
+  border-radius: 1rem;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--kb-beam-angle),
+    rgba(226, 232, 240, 0.8) 0deg,
+    rgba(226, 232, 240, 0.8) 280deg,
+    rgba(79, 70, 229, 0.9) 320deg,
+    rgba(6, 182, 212, 0.95) 345deg,
+    rgba(226, 232, 240, 0.8) 360deg
+  );
+  animation: kb-beam-spin 6s linear infinite;
+}
+
+.dark .kb-border-beam {
+  background: conic-gradient(
+    from var(--kb-beam-angle),
+    rgba(255, 255, 255, 0.08) 0deg,
+    rgba(255, 255, 255, 0.08) 280deg,
+    rgba(129, 140, 248, 0.95) 320deg,
+    rgba(34, 211, 238, 0.95) 345deg,
+    rgba(255, 255, 255, 0.08) 360deg
+  );
+}
+
+.kb-border-beam-amber {
+  background: conic-gradient(
+    from var(--kb-beam-angle),
+    rgba(253, 230, 138, 0.65) 0deg,
+    rgba(253, 230, 138, 0.65) 280deg,
+    rgba(245, 158, 11, 0.95) 325deg,
+    rgba(249, 115, 22, 0.95) 348deg,
+    rgba(253, 230, 138, 0.65) 360deg
+  );
+}
+
+.dark .kb-border-beam-amber {
+  background: conic-gradient(
+    from var(--kb-beam-angle),
+    rgba(245, 158, 11, 0.16) 0deg,
+    rgba(245, 158, 11, 0.16) 280deg,
+    rgba(251, 191, 36, 0.95) 325deg,
+    rgba(249, 115, 22, 0.95) 348deg,
+    rgba(245, 158, 11, 0.16) 360deg
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-border-beam {
+    animation: none;
+  }
+}
+
+/* React Flow subtle dark-mode polish */
+.dark .react-flow__controls {
+  background: rgba(24, 24, 27, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.dark .react-flow__controls-button {
+  background: transparent;
+  color: #e4e4e7;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.dark .react-flow__controls-button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.dark .react-flow__controls-button svg {
+  fill: #e4e4e7;
+}

@@ -1,0 +1,545 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
+	"github.com/kubeberth/kubeberth/internal/bundle"
+	"github.com/kubeberth/kubeberth/internal/events"
+	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/k8s"
+	"github.com/kubeberth/kubeberth/internal/provider"
+	"github.com/kubeberth/kubeberth/internal/server"
+	"github.com/kubeberth/kubeberth/internal/store"
+	"github.com/spf13/cobra"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+func main() {
+	rootCmd := &cobra.Command{
+		Use:   "kubeberth",
+		Short: "KubeBerth - AI-Governed Kubernetes Deployment Platform (Single Static Binary · SQLite/PG/MySQL)",
+	}
+	rootCmd.AddCommand(newServeCmd(), newInitClusterCmd(), newDoctorCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func newServeCmd() *cobra.Command {
+	var (
+		addr           string
+		publicURL      string
+		kubeconfigPath string
+		dbDriver       string
+		dbDSN          string
+		memoryMode     bool
+		adminUser      string
+		adminPass      string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Start KubeBerth Control Console (Pure-Go SQLite default, optional PostgreSQL/MySQL, Gateway API & AI OpenAPI)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			k8sMgr := k8s.NewManager()
+
+			var (
+				repo        store.Repository
+				storageDesc string
+			)
+			if memoryMode {
+				repo = store.NewMemoryStore()
+				storageDesc = "in-memory (ephemeral test mode)"
+			} else {
+				sqlRepo, err := store.OpenSQLStore(dbDriver, dbDSN)
+				if err != nil {
+					return err
+				}
+				repo = sqlRepo
+				dsnDisplay := dbDSN
+				if dbDriver == "sqlite" && dsnDisplay == "" {
+					dsnDisplay = "./data/kubeberth.db"
+				}
+				storageDesc = fmt.Sprintf("%s (%s)", sqlRepo.DriverName(), dsnDisplay)
+			}
+			defer repo.Close()
+
+			// Auto-register host K8s cluster if kubeconfig is available
+			if hostCfg, rawKC, _, err := loadHostRestConfig(kubeconfigPath); err == nil {
+				if err := ensureHostClusterRegistered(ctx, repo, k8sMgr, hostCfg, rawKC); err != nil {
+					log.Printf("warning: auto-register host cluster failed: %v", err)
+				}
+			}
+
+			authProvider := ext.NewLocalAuthProvider(repo)
+			user, pass, created, err := authProvider.EnsureDefaults(ctx, adminUser, adminPass)
+			if err != nil {
+				return fmt.Errorf("bootstrap defaults: %w", err)
+			}
+
+			reg := ext.NewRegistry(authProvider)
+			pluginRunner := ext.NewWebhookPluginRunner(repo)
+			reg.RegisterProxyMiddleware(pluginRunner)
+			reg.RegisterAuditSink(pluginRunner)
+			reg.RegisterBundleHook(pluginRunner)
+
+			eventBus := events.NewBus(repo, publicURL)
+			providers := provider.NewRegistry()
+
+			srv := server.New(server.Config{
+				Addr:      addr,
+				PublicURL: publicURL,
+				Mode:      "control",
+				EventBus:  eventBus,
+				Providers: providers,
+			}, repo, k8sMgr, reg)
+			srv.StartLeaseSweeper(ctx)
+			srv.StartMetricsSampler(ctx)
+
+			fmt.Println("=======================================================")
+			fmt.Printf("  KubeBerth Control Mode (%s)\n", version.Version)
+			fmt.Printf("  Web UI & API: http://localhost%s\n", addr)
+			fmt.Printf("  AI OpenAPI:   http://localhost%s/openapi/v1\n", addr)
+			fmt.Printf("  AI MCP URL:   http://localhost%s/mcp\n", addr)
+			fmt.Printf("  Database:     %s\n", storageDesc)
+			if created {
+				fmt.Println("-------------------------------------------------------")
+				fmt.Printf("  Initial Admin Created:\n    Username: %s\n    Password: %s\n", user, pass)
+			}
+			fmt.Println("=======================================================")
+
+			return runHTTPServer(addr, srv.Handler())
+		},
+	}
+
+	cmd.Flags().StringVar(&addr, "addr", ":8080", "HTTP listen address")
+	cmd.Flags().StringVar(&publicURL, "public-url", "", "Public base URL embedded into kubeconfigs, SKILL.md & notifications")
+	cmd.Flags().StringVar(&kubeconfigPath, "kubeconfig", "", "Optional host Kubernetes kubeconfig path (defaults to in-cluster or ~/.kube/config)")
+	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Metadata database driver: sqlite (default pure-Go) | postgres | mysql")
+	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database file path (SQLite) or DSN connection string (PostgreSQL/MySQL)")
+	cmd.Flags().BoolVar(&memoryMode, "memory", false, "Use ephemeral in-memory store for testing")
+	cmd.Flags().StringVar(&adminUser, "admin-user", "admin", "Initial admin username (only used on first run)")
+	cmd.Flags().StringVar(&adminPass, "admin-password", "", "Initial admin password (auto-generated if empty on first run)")
+	return cmd
+}
+
+// newInitClusterCmd bootstraps a production-ready single-node Kubernetes cluster on a clean Linux host:
+// 1. Optional China containerd registry mirrors (/etc/rancher/k3s/registries.yaml)
+// 2. Official k3s (--disable traefik so Gateway API owns port 80/443 cleanly)
+// 3. Official Kubernetes Gateway API v1.2.1 Experimental CRDs (HTTPRoute v1 + TCPRoute v1alpha2)
+// 4. Optional Envoy Gateway controller (real Gateway API data plane)
+// 5. Optional systemd service unit for KubeBerth itself
+func newInitClusterCmd() *cobra.Command {
+	var (
+		chinaMirror      bool
+		withEnvoyGateway bool
+		installSystemd   bool
+		publicHost       string
+		addr             string
+		dryRun           bool
+	)
+	cmd := &cobra.Command{
+		Use:   "init-cluster",
+		Short: "Bootstrap a clean Linux host with k3s + Gateway API CRDs + Envoy Gateway + systemd unit",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var steps []struct {
+				Title string
+				Cmd   string
+			}
+
+			if chinaMirror {
+				mirrorScript := `mkdir -p /etc/rancher/k3s && cat <<'EOF' > /etc/rancher/k3s/registries.yaml
+mirrors:
+  "docker.io":
+    endpoint:
+      - "https://docker.1ms.run"
+      - "https://m.daocloud.io"
+  "gcr.io":
+    endpoint:
+      - "https://gcr.m.daocloud.io"
+  "ghcr.io":
+    endpoint:
+      - "https://ghcr.m.daocloud.io"
+EOF`
+				steps = append(steps, struct{ Title, Cmd string }{"1. Configure containerd China registry mirrors", mirrorScript})
+			}
+
+			k3sCmd := "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='--disable traefik' sh -"
+			if chinaMirror {
+				k3sCmd = "curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | INSTALL_K3S_MIRROR=cn INSTALL_K3S_EXEC='--disable traefik' sh -"
+			}
+			if _, err := os.Stat("/etc/rancher/k3s/k3s.yaml"); err != nil {
+				if _, err2 := os.Stat("/etc/rancher/rke2/rke2.yaml"); err2 != nil {
+					steps = append(steps, struct{ Title, Cmd string }{"2. Install lightweight k3s (--disable traefik, keeping servicelb + local-path)", k3sCmd})
+				}
+			}
+
+			kcPath := "/etc/rancher/k3s/k3s.yaml"
+			if _, err := os.Stat("/etc/rancher/rke2/rke2.yaml"); err == nil {
+				kcPath = "/etc/rancher/rke2/rke2.yaml"
+			}
+
+			gwCrdURL := "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml"
+			steps = append(steps, struct{ Title, Cmd string }{
+				"3. Install official Kubernetes Gateway API v1.2.1 Experimental CRDs (HTTPRoute v1 + TCPRoute v1alpha2)",
+				fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, gwCrdURL),
+			})
+
+			if withEnvoyGateway {
+				egURL := "https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml"
+				steps = append(steps, struct{ Title, Cmd string }{
+					"4. Install Envoy Gateway controller (real Gateway API HTTP/TCP data plane)",
+					fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s && KUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", kcPath, egURL, kcPath),
+				})
+				egClass := fmt.Sprintf(`KUBECONFIG=%s kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+EOF`, kcPath)
+				steps = append(steps, struct{ Title, Cmd string }{"5. Register Envoy GatewayClass (eg)", egClass})
+			}
+
+			if installSystemd {
+				pubURL := fmt.Sprintf("http://%s%s", publicHost, addr)
+				if publicHost == "" {
+					pubURL = fmt.Sprintf("http://127.0.0.1%s", addr)
+				}
+				unitScript := fmt.Sprintf(`mkdir -p /var/lib/kubeberth && cat <<'EOF' > /etc/systemd/system/kubeberth.service
+[Unit]
+Description=KubeBerth AI-Governed Kubernetes Deployment Platform
+After=network-online.target k3s.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/kubeberth
+ExecStart=/usr/local/bin/kubeberth serve --addr %s --public-url %s --kubeconfig %s --db-driver sqlite --db-dsn /var/lib/kubeberth/kubeberth.db
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPath)
+				steps = append(steps, struct{ Title, Cmd string }{"6. Install & start kubeberth systemd service", unitScript})
+			}
+
+			fmt.Println("=======================================================")
+			fmt.Println("  KubeBerth Clean-Host Bootstrap Plan")
+			fmt.Println("=======================================================")
+			for _, st := range steps {
+				fmt.Printf("\n[%s]\n%s\n", st.Title, st.Cmd)
+			}
+			if dryRun {
+				fmt.Println("\n(--dry-run enabled: no commands executed)")
+				return nil
+			}
+			for _, st := range steps {
+				fmt.Printf("\n>>> Running: %s\n", st.Title)
+				sh := exec.Command("sh", "-c", st.Cmd)
+				sh.Stdout = os.Stdout
+				sh.Stderr = os.Stderr
+				if err := sh.Run(); err != nil {
+					return fmt.Errorf("step %q failed: %w", st.Title, err)
+				}
+			}
+			fmt.Println("\nBootstrap complete! Run `kubeberth doctor --kubeconfig " + kcPath + "` to verify cluster readiness.")
+			if publicHost != "" {
+				fmt.Printf("Recommended wildcard domain for dev routes (zero DNS setup): %s.nip.io\n", publicHost)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&chinaMirror, "china-mirror", false, "Configure China containerd mirrors & Rancher China k3s mirror")
+	cmd.Flags().BoolVar(&withEnvoyGateway, "with-envoy-gateway", true, "Install Envoy Gateway controller for real HTTP/TCP Gateway API routing")
+	cmd.Flags().BoolVar(&installSystemd, "install-systemd", false, "Create and start /etc/systemd/system/kubeberth.service")
+	cmd.Flags().StringVar(&publicHost, "public-host", "", "Public IP or hostname of this server (used for --public-url and nip.io tip)")
+	cmd.Flags().StringVar(&addr, "addr", ":8080", "KubeBerth HTTP listen address for systemd unit")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the complete bootstrap plan without executing it")
+	return cmd
+}
+
+func newDoctorCmd() *cobra.Command {
+	var (
+		kubeconfigPath string
+		dbDriver       string
+		dbDSN          string
+	)
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Run preflight diagnostics for K8s connectivity, Gateway API CRDs, controllers, StorageClass, and DB",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			fmt.Printf("KubeBerth Doctor (%s)\n", version.Version)
+			fmt.Println("-------------------------------------------------------")
+
+			// 1. Database check
+			sqlRepo, err := store.OpenSQLStore(dbDriver, dbDSN)
+			if err != nil {
+				fmt.Printf("[FAIL] Database (%s): %v\n", dbDriver, err)
+			} else {
+				fmt.Printf("[ OK ] Database: %s (%s)\n", sqlRepo.DriverName(), dbDSN)
+				_ = sqlRepo.Close()
+			}
+
+			// 2. Host K8s check
+			hostCfg, rawKC, src, err := loadHostRestConfig(kubeconfigPath)
+			if err != nil {
+				fmt.Printf("[FAIL] Kubernetes kubeconfig (%s): %v\n", src, err)
+				return nil
+			}
+			k8sMgr := k8s.NewManager()
+			cl := &store.Cluster{ID: "doctor", Name: "host", KubeconfigRaw: rawKC}
+			_ = k8sMgr.RegisterRestConfig("doctor", hostCfg)
+			meta, err := k8sMgr.InspectRestConfig(ctx, hostCfg)
+			if err != nil {
+				fmt.Printf("[FAIL] Kubernetes API server: %v\n", err)
+				return nil
+			}
+			fmt.Printf("[ OK ] Kubernetes API: %s (K8s %s, arch=%s)\n", meta.APIServerURL, meta.K8sVersion, meta.Arch)
+			if meta.DefaultStorageClass != "" {
+				fmt.Printf("[ OK ] Default StorageClass: %s\n", meta.DefaultStorageClass)
+			} else {
+				fmt.Printf("[WARN] No default StorageClass detected (PVC auto-provisioning requires one)\n")
+			}
+			if meta.HasMetricsServer {
+				fmt.Printf("[ OK ] metrics-server: active\n")
+			} else {
+				fmt.Printf("[WARN] metrics-server not detected (usage dashboard will fall back to Request estimates)\n")
+			}
+
+			// 3. Pure Gateway API CRDs & Controllers
+			adapters, classes, gws, err := k8sMgr.DetectClusterGateways(ctx, cl)
+			if err != nil {
+				fmt.Printf("[FAIL] Gateway API probe: %v\n", err)
+				return nil
+			}
+			if len(adapters) > 0 {
+				std := adapters[0]
+				if std.HTTPRouteReady {
+					fmt.Printf("[ OK ] Gateway API HTTPRoute v1 CRD: installed\n")
+				} else {
+					fmt.Printf("[FAIL] Gateway API HTTPRoute v1 CRD missing (run `kubeberth init-cluster`)\n")
+				}
+				if std.TCPRouteReady {
+					fmt.Printf("[ OK ] Gateway API TCPRoute v1alpha2 CRD: installed\n")
+				} else {
+					fmt.Printf("[WARN] Gateway API TCPRoute v1alpha2 Experimental CRD missing (TCP routes unavailable)\n")
+				}
+				fmt.Printf("[INFO] GatewayClasses: %v | Gateways: %v\n", classes, gws)
+				if strings.Contains(std.DetectedDetail, "no Accepted GatewayClass controller") {
+					fmt.Printf("[WARN] No active Gateway API data-plane controller (e.g. Envoy Gateway) has accepted a GatewayClass yet!\n")
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&kubeconfigPath, "kubeconfig", "", "Kubeconfig path to diagnose")
+	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Database driver: sqlite | postgres | mysql")
+	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database DSN or SQLite file path")
+	return cmd
+}
+
+func newResetPasswordCmd() *cobra.Command {
+	var (
+		dbDriver string
+		dbDSN    string
+		username string
+		password string
+	)
+	cmd := &cobra.Command{
+		Use:   "reset-password",
+		Short: "Reset an administrator's console login password in the KubeBerth database",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(password) < 6 {
+				return fmt.Errorf("--password must be at least 6 characters")
+			}
+			repo, err := store.OpenSQLStore(dbDriver, dbDSN)
+			if err != nil {
+				return err
+			}
+			defer repo.Close()
+			ctx := context.Background()
+			m, err := repo.GetMemberByUsername(ctx, username)
+			if err != nil {
+				return fmt.Errorf("user %q not found: %w", username, err)
+			}
+			hash, err := ext.HashPassword(password)
+			if err != nil {
+				return err
+			}
+			m.PasswordHash = hash
+			m.CanLogin = true
+			if err := repo.UpdateMember(ctx, m); err != nil {
+				return err
+			}
+			fmt.Printf("Password updated successfully for user %q.\n", username)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Database driver: sqlite | postgres | mysql")
+	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database DSN or SQLite file path")
+	cmd.Flags().StringVar(&username, "username", "admin", "Username to reset")
+	cmd.Flags().StringVar(&password, "password", "", "New password (min 6 chars)")
+	_ = cmd.MarkFlagRequired("password")
+	return cmd
+}
+
+func newDeliverCmd() *cobra.Command {
+	var (
+		addr           string
+		bundlePath     string
+		kubeconfigPath string
+	)
+	cmd := &cobra.Command{
+		Use:   "deliver",
+		Short: "Start KubeBerth Standalone Delivery Mode (zero login, offline Helm & OCI installer)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			hostCfg, rawKC, srcDesc, err := loadHostRestConfig(kubeconfigPath)
+			if err != nil {
+				return fmt.Errorf("load target cluster kubeconfig (%s): %w", srcDesc, err)
+			}
+			k8sMgr := k8s.NewManager()
+			repo := store.NewMemoryStore()
+			defer repo.Close()
+
+			if err := ensureHostClusterRegistered(ctx, repo, k8sMgr, hostCfg, rawKC); err != nil {
+				return fmt.Errorf("connect target cluster: %w", err)
+			}
+
+			var loaded *bundle.LoadedBundle
+			if bundlePath != "" {
+				loaded, err = bundle.InspectOfflineBundle(bundlePath)
+				if err != nil {
+					return fmt.Errorf("load bundle %s: %w", bundlePath, err)
+				}
+			}
+
+			srv := server.New(server.Config{
+				Addr:         addr,
+				Mode:         "delivery",
+				LoadedBundle: loaded,
+			}, repo, k8sMgr, ext.NewRegistry(nil))
+
+			fmt.Println("=======================================================")
+			fmt.Printf("  KubeBerth Standalone Delivery Mode (%s)\n", version.Version)
+			fmt.Printf("  Delivery Console: http://%s\n", addr)
+			fmt.Printf("  Target Cluster:   %s\n", hostCfg.Host)
+			fmt.Println("=======================================================")
+
+			return runHTTPServer(addr, srv.Handler())
+		},
+	}
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8090", "Local temporary Web UI listen address")
+	cmd.Flags().StringVar(&bundlePath, "bundle", "", "Optional path to KubeBerth offline bundle (.tar.gz) or Helm chart (.tgz)")
+	cmd.Flags().StringVar(&kubeconfigPath, "kubeconfig", "", "Target Kubernetes kubeconfig path (defaults to ~/.kube/config)")
+	return cmd
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print KubeBerth version",
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Printf("kubeberth %s\n", version.Version)
+		},
+	}
+}
+
+func runHTTPServer(addr string, handler http.Handler) error {
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	go func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		log.Println("Shutting down KubeBerth...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutCtx)
+	}()
+	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func loadHostRestConfig(explicitPath string) (*rest.Config, string, string, error) {
+	if explicitPath == "" {
+		if cfg, err := rest.InClusterConfig(); err == nil {
+			cfg.QPS = 80
+			cfg.Burst = 160
+			return cfg, "", "in-cluster", nil
+		}
+		explicitPath = os.Getenv("KUBECONFIG")
+		if explicitPath == "" {
+			home, _ := os.UserHomeDir()
+			explicitPath = filepath.Join(home, ".kube", "config")
+		}
+	}
+	raw, err := os.ReadFile(explicitPath)
+	if err != nil {
+		return nil, "", explicitPath, err
+	}
+	cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	if err != nil {
+		return nil, "", explicitPath, err
+	}
+	cfg.QPS = 80
+	cfg.Burst = 160
+	return cfg, string(raw), explicitPath, nil
+}
+
+func ensureHostClusterRegistered(ctx context.Context, repo store.Repository, k8sMgr *k8s.Manager, hostCfg *rest.Config, rawKC string) error {
+	const hostClusterID = "host"
+	if err := k8sMgr.RegisterRestConfig(hostClusterID, hostCfg); err != nil {
+		return err
+	}
+	if _, err := repo.GetCluster(ctx, hostClusterID); err == nil {
+		return nil
+	}
+	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	meta, err := k8sMgr.InspectRestConfig(inspectCtx, hostCfg)
+	if err != nil {
+		return err
+	}
+	c := &store.Cluster{
+		ID:                  hostClusterID,
+		Name:                "host-cluster",
+		Env:                 "dev",
+		Description:         "Auto-registered host Kubernetes cluster",
+		KubeconfigRaw:       rawKC,
+		APIServerURL:        meta.APIServerURL,
+		K8sVersion:          meta.K8sVersion,
+		Arch:                meta.Arch,
+		DefaultStorageClass: meta.DefaultStorageClass,
+		DefaultIngressClass: meta.DefaultIngressClass,
+		HasMetricsServer:    meta.HasMetricsServer,
+		PoolConfig:          store.DefaultClusterPoolConfig(),
+		Status:              "connected",
+	}
+	return repo.CreateCluster(ctx, c)
+}
