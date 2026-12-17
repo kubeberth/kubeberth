@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +17,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// CurrentSchemaVersion is the monotonically increasing database schema version supported
+// by this KubeBerth binary. Opening a database created by a newer schema version fails fast
+// to prevent silent data corruption on accidental binary downgrade.
+const CurrentSchemaVersion = 1
+
 // SQLStore implements Repository over pure-Go embedded SQLite (default, CGO_ENABLED=0)
 // or external PostgreSQL / MySQL for enterprise production scale.
 type SQLStore struct {
-	db     *sql.DB
-	driver string // sqlite | postgres | mysql
+	db         *sql.DB
+	driver     string // sqlite | postgres | mysql
+	sqlitePath string // non-empty for on-disk SQLite files (used for automatic pre-upgrade backups)
 }
 
 func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
@@ -28,7 +36,10 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 		driver = "sqlite"
 	}
 
-	var sqlDriverName string
+	var (
+		sqlDriverName string
+		sqlitePath    string
+	)
 	switch driver {
 	case "sqlite", "sqlite3":
 		driver = "sqlite"
@@ -37,7 +48,8 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 			dsn = "./data/kubeberth.db"
 		}
 		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
-			if dir := filepath.Dir(dsn); dir != "" && dir != "." {
+			sqlitePath = strings.SplitN(dsn, "?", 2)[0]
+			if dir := filepath.Dir(sqlitePath); dir != "" && dir != "." {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return nil, fmt.Errorf("create sqlite data dir: %w", err)
 				}
@@ -86,7 +98,7 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 		return nil, fmt.Errorf("ping %s db: %w", driver, err)
 	}
 
-	s := &SQLStore{db: db, driver: driver}
+	s := &SQLStore{db: db, driver: driver, sqlitePath: sqlitePath}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s schema: %w", driver, err)
@@ -96,6 +108,46 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 
 func (s *SQLStore) Close() error       { return s.db.Close() }
 func (s *SQLStore) DriverName() string { return s.driver }
+func (s *SQLStore) SQLitePath() string { return s.sqlitePath }
+
+// SchemaVersion returns the highest applied migration version recorded in kb_schema_migrations.
+func (s *SQLStore) SchemaVersion(ctx context.Context) (int, error) {
+	var v sql.NullInt64
+	if err := s.queryRow(ctx, `SELECT MAX(version) FROM kb_schema_migrations`).Scan(&v); err != nil {
+		return 0, err
+	}
+	if !v.Valid {
+		return 0, nil
+	}
+	return int(v.Int64), nil
+}
+
+// VacuumBackup writes a consistent point-in-time SQLite snapshot to destPath using VACUUM INTO.
+func (s *SQLStore) VacuumBackup(ctx context.Context, destPath string) error {
+	if s.driver != "sqlite" {
+		return fmt.Errorf("VacuumBackup is only supported for sqlite (current driver: %s)", s.driver)
+	}
+	safeDest := strings.ReplaceAll(destPath, "'", "''")
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, safeDest))
+	return err
+}
+
+func copyFileStrict(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
 
 // rebind adapts `?` placeholders to `$1, $2...` for PostgreSQL.
 func (s *SQLStore) rebind(query string) string {
@@ -128,6 +180,47 @@ func (s *SQLStore) query(ctx context.Context, query string, args ...any) (*sql.R
 }
 
 func (s *SQLStore) migrate() error {
+	// 1. Ensure schema version guard table exists before any DDL or data migration.
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS kb_schema_migrations (
+		version INT PRIMARY KEY,
+		name VARCHAR(255) NOT NULL,
+		applied_at VARCHAR(64) NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create kb_schema_migrations: %w", err)
+	}
+
+	curVer, err := s.SchemaVersion(context.Background())
+	if err != nil {
+		return fmt.Errorf("read current schema version: %w", err)
+	}
+	if curVer > CurrentSchemaVersion {
+		return fmt.Errorf("refusing to start: database schema version v%d is newer than this KubeBerth binary (supports up to v%d); upgrade KubeBerth or restore a compatible backup", curVer, CurrentSchemaVersion)
+	}
+
+	// 2. Automatic pre-upgrade SQLite backup whenever an existing on-disk database is being migrated.
+	if curVer < CurrentSchemaVersion && s.driver == "sqlite" && s.sqlitePath != "" {
+		if fi, statErr := os.Stat(s.sqlitePath); statErr == nil && fi.Size() > 0 {
+			// Check whether existing tables already contain data (i.e. real upgrade, not brand-new empty DB)
+			var tableCount int
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'kb_%' AND name != 'kb_schema_migrations'`).Scan(&tableCount)
+			if tableCount > 0 {
+				bakPath := fmt.Sprintf("%s.bak-v%d-%s", s.sqlitePath, curVer, time.Now().UTC().Format("20060102-150405"))
+				if err := s.VacuumBackup(context.Background(), bakPath); err != nil {
+					// Fallback to direct file copy if VACUUM INTO fails on older state
+					if cpErr := copyFileStrict(s.sqlitePath, bakPath); cpErr != nil {
+						log.Printf("[store] warning: failed to create pre-upgrade SQLite backup %s: %v", bakPath, cpErr)
+					} else {
+						_ = os.Chmod(bakPath, 0o600)
+						log.Printf("[store] created pre-upgrade SQLite backup before schema v%d -> v%d: %s", curVer, CurrentSchemaVersion, bakPath)
+					}
+				} else {
+					_ = os.Chmod(bakPath, 0o600)
+					log.Printf("[store] created pre-upgrade SQLite backup before schema v%d -> v%d: %s", curVer, CurrentSchemaVersion, bakPath)
+				}
+			}
+		}
+	}
+
 	textType := "TEXT"
 	blobType := "BLOB"
 	autoInc := "INTEGER PRIMARY KEY AUTOINCREMENT"
@@ -313,6 +406,15 @@ func (s *SQLStore) migrate() error {
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("exec ddl: %w", err)
+		}
+	}
+
+	if curVer < 1 {
+		if _, err := s.exec(context.Background(),
+			`INSERT INTO kb_schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+			1, "v1.0.1-baseline-schema", time.Now().UTC().Format(time.RFC3339),
+		); err != nil && !isUniqueErr(err) {
+			return fmt.Errorf("record schema migration v1: %w", err)
 		}
 	}
 	return nil

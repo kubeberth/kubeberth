@@ -218,21 +218,27 @@ func inspectClientset(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clie
 	return meta, nil
 }
 
-// EnsureSpaceNamespace creates the Space namespace if missing and applies ResourceQuota + LimitRange.
+// EnsureSpaceNamespace creates the Space namespace if missing, enforces Kubernetes native
+// Pod Security Admission (baseline) labels to block container escapes at the APIServer layer,
+// and applies default LimitRange + ResourceQuota.
 func (m *Manager) EnsureSpaceNamespace(ctx context.Context, c *store.Cluster, s *store.Space) error {
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return err
 	}
-	if _, err := cc.Clientset.CoreV1().Namespaces().Get(ctx, s.Namespace, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+	desiredLabels := map[string]string{
+		"kubeberth.io/managed-by":               "kubeberth",
+		"kubeberth.io/space":                    sanitizeLabel(s.Name),
+		"kubeberth.io/team":                     sanitizeLabel(s.TeamID),
+		"pod-security.kubernetes.io/enforce":         "baseline",
+		"pod-security.kubernetes.io/enforce-version": "latest",
+		"pod-security.kubernetes.io/warn":            "restricted",
+	}
+	if existing, err := cc.Clientset.CoreV1().Namespaces().Get(ctx, s.Namespace, metav1.GetOptions{}); apierrors.IsNotFound(err) {
 		ns := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: s.Namespace,
-				Labels: map[string]string{
-					"kubeberth.io/managed-by": "kubeberth",
-					"kubeberth.io/space":      sanitizeLabel(s.Name),
-					"kubeberth.io/team":       sanitizeLabel(s.TeamID),
-				},
+				Name:   s.Namespace,
+				Labels: desiredLabels,
 			},
 		}
 		if _, err := cc.Clientset.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
@@ -240,6 +246,21 @@ func (m *Manager) EnsureSpaceNamespace(ctx context.Context, c *store.Cluster, s 
 		}
 	} else if err != nil {
 		return fmt.Errorf("check namespace %s: %w", s.Namespace, err)
+	} else {
+		// Idempotently ensure PSA baseline & KubeBerth labels on existing Space namespaces.
+		if existing.Labels == nil {
+			existing.Labels = map[string]string{}
+		}
+		changed := false
+		for k, v := range desiredLabels {
+			if existing.Labels[k] != v {
+				existing.Labels[k] = v
+				changed = true
+			}
+		}
+		if changed {
+			_, _ = cc.Clientset.CoreV1().Namespaces().Update(ctx, existing, metav1.UpdateOptions{})
+		}
 	}
 
 	if err := m.SyncSpaceLimitRange(ctx, c, s.Namespace, c.PoolConfig); err != nil {

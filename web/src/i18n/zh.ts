@@ -2,7 +2,7 @@ export const zh = {
   brand: {
     name: 'KubeBerth',
     subtitle: 'AI 管控 K8s 部署平台',
-    version: 'v1.0.0',
+    version: 'v1.0.1',
     tagline: '单静态二进制 · 纯 Go SQLite · Gateway API 原生 · 为 AI 助手与产品经理打造的安全 K8s 治理底座',
   },
   nav: {

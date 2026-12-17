@@ -1,4 +1,4 @@
-# KubeBerth v1.0.0
+# KubeBerth v1.0.1
 
 **KubeBerth** 是面向 AI 编程助手与研发/产品团队的 **AI 管控 Kubernetes 部署与发布治理平台**。以单个 `CGO_ENABLED=0` 静态二进制交付（<0.5 秒极速启动），内置纯 Go SQLite（可选 PostgreSQL / MySQL），不污染集群 etcd，内嵌中英双语控制台与一键上手文档抽屉。
 
@@ -14,7 +14,7 @@
 - **AI Access Pack & Employee Self-Service Portal**：除管理员签发 `.zip` / MCP 接入包外，内置百人规模 **员工自助门户（`/#/portal`）** 与 **`kubeberth login`** CLI，通过团队邀请码与受控空间模板（`SpaceTemplate`）一键申领个人 Dev 沙箱。
 - **Release Track（发布晋级中心 `#/releases`）**：轻量 `Dev → Test → Prod` 3 列泳道不可变版本晋级，内置环境 Overlay（副本、配额、域名、**环境级密钥保险箱映射 `VaultSecretMap`**）、实时 Manifest Diff、QA 验收、🔴 红灯生产审批、自动产前快照 + 自动生产锁 + **10 秒一键回滚**，并支持任意版本 **一键导出标准 Helm v3 Chart (`.tgz`)**。
 
-## 核心能力（v1.0.0）
+## 核心能力（v1.0.1）
 
 1. **官方插件市场、离线 `.tgz` 安装与真实 K8s 卸载（对齐 `kubeberth/plugins` v1alpha1 规范）**：
    - 支持配置在线插件目录 `index.json`（默认 `https://kubeberth.github.io/plugins/index.json`，支持自定义内网镜像源、私有仓库 Bearer Token 与 `file://` 本地目录），并支持直接上传离线 `.tgz` 插件包一键安装；
@@ -31,6 +31,8 @@
    - **AES-256-GCM 静态加密**：集群 `kubeconfig_raw`、镜像仓库密码、插件 Secret、SSO Secret 与插件源 Token 自动 `enc:v1:` 密文落盘；
    - **同空间多 Token 独立 RBAC 隔离**：按单个 Token 签发独立 K8s Role/RoleBinding 与 Impersonate 主体（`kubeberth:<user>:tok-<id>`），只读 Token 与部署 Token 彻底隔离；
    - **日志与诊断密钥自动脱敏**：Pod 日志、异常诊断与构建日志自动扫描并脱敏空间密钥保险箱明文为 `***REDACTED***`；
+   - **容器逃逸双保险（代理硬拦截 + K8s 原生 PodSecurity `baseline`）**：自动为每个项目空间 Namespace 施加 `pod-security.kubernetes.io/enforce: baseline` 与默认 `LimitRange`，并在 K8s 代理层提前拦截 `privileged` / `hostNetwork` / `hostPID` / `hostIPC`；
+   - **数据库迁移版本守门与安全备份**：内置 `kb_schema_migrations` 防止误降级损坏库，升级前自动冷备 SQLite，提供 `kubeberth backup` 一致性归档（`kubeberth.db` + `.kubeberth.key`）；
    - **全局合规审计日志与 CSV 留档（`#/audit`）**：完整记录代理拦截、发布晋级、审批、账号与插件操作，支持多维筛选与一键导出 UTF-8 BOM CSV。
 5. **原生 Kubernetes Gateway API（零旧版 Ingress 回退）**：
    - 严格采用 `GatewayClass` → `Gateway` → `HTTPRoute` (`v1`) / `TCPRoute` (`v1alpha2`)，实机验证真实 **Envoy Gateway (`eg`)** HTTP 200 与 TCP 端口数据面闭环。
@@ -82,6 +84,9 @@ sudo ./bin/kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml
 
 # 生产切换外置 PostgreSQL / MySQL
 ./bin/kubeberth serve --db-driver postgres --db-dsn "postgres://user:pass@127.0.0.1:5432/kubeberth?sslmode=disable"
+
+# 一致性备份 SQLite 数据库与 AES-256-GCM 主密钥（0600 加密归档）
+./bin/kubeberth backup --db-dsn /var/lib/kubeberth/kubeberth.db --out kubeberth-backup.tar.gz
 ```
 
 ## License

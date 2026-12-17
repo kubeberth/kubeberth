@@ -174,6 +174,48 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 		t.Fatalf("expected ClusterIP service allowed (201), got %d: %s", cipRec.Code, cipRec.Body.String())
 	}
 
+	// 3b. Container-escape security guardrails block privileged, hostNetwork, hostPID, and hostIPC!
+	escapePayloads := []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{
+			name:      "privileged container",
+			body:      `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"evil-priv"},"spec":{"containers":[{"name":"sh","image":"alpine","securityContext":{"privileged":true}}]}}`,
+			wantField: "privileged",
+		},
+		{
+			name:      "hostNetwork pod",
+			body:      `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"evil-net"},"spec":{"hostNetwork":true,"containers":[{"name":"sh","image":"alpine"}]}}`,
+			wantField: "hostNetwork",
+		},
+		{
+			name:      "hostPID deployment",
+			body:      `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"evil-pid"},"spec":{"template":{"spec":{"hostPID":true,"containers":[{"name":"sh","image":"alpine"}]}}}}`,
+			wantField: "hostPID",
+		},
+		{
+			name:      "hostIPC pod",
+			body:      `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"evil-ipc"},"spec":{"hostIPC":true,"containers":[{"name":"sh","image":"alpine"}]}}`,
+			wantField: "hostIPC",
+		},
+	}
+	for _, tc := range escapePayloads {
+		ep := "/k8s-proxy/c1/api/v1/namespaces/dev-order/pods"
+		if strings.Contains(tc.body, "Deployment") {
+			ep = "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments"
+		}
+		escReq := httptest.NewRequest(http.MethodPost, ep, bytes.NewBufferString(tc.body))
+		escReq.Header.Set("Authorization", "Bearer "+rawToken)
+		escReq.Header.Set("Content-Type", "application/json")
+		escRec := httptest.NewRecorder()
+		r.ServeHTTP(escRec, escReq)
+		if escRec.Code != http.StatusForbidden || !strings.Contains(escRec.Body.String(), tc.wantField) {
+			t.Fatalf("escape case %s: expected 403 mentioning %q, got %d: %s", tc.name, tc.wantField, escRec.Code, escRec.Body.String())
+		}
+	}
+
 	// 5. Fine-grained guard blocks delete when AllowDelete == false.
 	delReq := httptest.NewRequest(http.MethodDelete, "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments/order-api", nil)
 	delReq.Header.Set("Authorization", "Bearer "+rawToken)

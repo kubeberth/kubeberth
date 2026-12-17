@@ -2,10 +2,13 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kubeberth/kubeberth/internal/store"
+	_ "modernc.org/sqlite"
 )
 
 func TestPureGoSQLitePersistence(t *testing.T) {
@@ -61,5 +64,57 @@ func TestPureGoSQLitePersistence(t *testing.T) {
 	audits, err := st2.ListAuditEvents(ctx, store.AuditFilter{SpaceID: "sp1", Limit: 50})
 	if err != nil || len(audits) != 5 {
 		t.Fatalf("expected 5 persisted audit events, got %d err=%v", len(audits), err)
+	}
+	ver, err := st2.SchemaVersion(ctx)
+	if err != nil || ver != store.CurrentSchemaVersion {
+		t.Fatalf("expected schema version %d, got %d err=%v", store.CurrentSchemaVersion, ver, err)
+	}
+}
+
+func TestSchemaMigrationBackupAndDowngradeGuard(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "legacy.db")
+
+	// 1. Simulate a pre-v1.0.1 database (has kb_teams table, no kb_schema_migrations row yet).
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := rawDB.Exec(`CREATE TABLE kb_teams (id VARCHAR(128) PRIMARY KEY, name VARCHAR(255) NOT NULL UNIQUE, payload TEXT NOT NULL, created_at VARCHAR(64) NOT NULL, updated_at VARCHAR(64) NOT NULL)`); err != nil {
+		t.Fatalf("seed legacy table: %v", err)
+	}
+	if _, err := rawDB.Exec(`INSERT INTO kb_teams VALUES ('t1','Legacy','{"id":"t1","name":"Legacy"}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy row: %v", err)
+	}
+	_ = rawDB.Close()
+
+	// 2. Opening with OpenSQLStore must automatically create a .bak-v0-* backup and record schema v1.
+	st, err := store.OpenSQLStore("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("upgrade legacy db: %v", err)
+	}
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil || ver != store.CurrentSchemaVersion {
+		t.Fatalf("expected upgraded schema version %d, got %d err=%v", store.CurrentSchemaVersion, ver, err)
+	}
+	matches, _ := filepath.Glob(dbPath + ".bak-v0-*")
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 automatic pre-upgrade backup matching %s.bak-v0-*, got %v", dbPath, matches)
+	}
+	_ = st.Close()
+
+	// 3. Simulate a newer future schema (v99) and verify downgrade guard refuses to start!
+	rawDB2, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite 2: %v", err)
+	}
+	if _, err := rawDB2.Exec(`INSERT INTO kb_schema_migrations (version, name, applied_at) VALUES (99, 'future-v99', '2030-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert future schema version: %v", err)
+	}
+	_ = rawDB2.Close()
+
+	if _, err := store.OpenSQLStore("sqlite", dbPath); err == nil || !strings.Contains(err.Error(), "refusing to start") {
+		t.Fatalf("expected downgrade guard error refusing to start on schema v99, got %v", err)
 	}
 }

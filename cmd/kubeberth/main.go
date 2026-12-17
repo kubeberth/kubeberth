@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,7 +36,7 @@ func main() {
 		Use:   "kubeberth",
 		Short: "KubeBerth - AI-Governed Kubernetes Deployment Platform (Single Static Binary · SQLite/PG/MySQL)",
 	}
-	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newInitClusterCmd(), newDoctorCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
+	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -768,4 +770,126 @@ func ensureHostClusterRegistered(ctx context.Context, repo store.Repository, k8s
 		Status:              "connected",
 	}
 	return repo.CreateCluster(ctx, c)
+}
+
+func newBackupCmd() *cobra.Command {
+	var (
+		dbDSN   string
+		outPath string
+	)
+	cmd := &cobra.Command{
+		Use:   "backup",
+		Short: "Create a consistent 0600 backup archive of SQLite DB + encryption key (.kubeberth.key)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(dbDSN) == "" {
+				dbDSN = "./data/kubeberth.db"
+			}
+			dbPath := strings.SplitN(dbDSN, "?", 2)[0]
+			if _, err := os.Stat(dbPath); err != nil {
+				return fmt.Errorf("sqlite database not found at %s: %w", dbPath, err)
+			}
+			if strings.TrimSpace(outPath) == "" {
+				outPath = fmt.Sprintf("kubeberth-backup-%s.tar.gz", time.Now().UTC().Format("20060102-150405"))
+			}
+
+			st, err := store.OpenSQLStore("sqlite", dbPath)
+			if err != nil {
+				return fmt.Errorf("open sqlite for consistent backup: %w", err)
+			}
+			defer st.Close()
+
+			ctx := context.Background()
+			schemaVer, _ := st.SchemaVersion(ctx)
+
+			tmpDir, err := os.MkdirTemp("", "kubeberth-backup-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmpDir)
+
+			snapDB := filepath.Join(tmpDir, "kubeberth.db")
+			if err := st.VacuumBackup(ctx, snapDB); err != nil {
+				return fmt.Errorf("create consistent SQLite snapshot (VACUUM INTO): %w", err)
+			}
+
+			keyPath := filepath.Join(filepath.Dir(dbPath), ".kubeberth.key")
+			hasKey := false
+			if _, err := os.Stat(keyPath); err == nil {
+				hasKey = true
+			}
+
+			manifest := map[string]any{
+				"kubeberthVersion": version.Version,
+				"schemaVersion":    schemaVer,
+				"createdAt":        time.Now().UTC().Format(time.RFC3339),
+				"sourceDbPath":     dbPath,
+				"includesKeyFile":  hasKey,
+			}
+			manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
+
+			if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if err != nil {
+				return fmt.Errorf("create archive %s: %w", outPath, err)
+			}
+			defer outFile.Close()
+
+			gz := gzip.NewWriter(outFile)
+			tw := tar.NewWriter(gz)
+
+			addBytes := func(name string, data []byte, mode int64) error {
+				if err := tw.WriteHeader(&tar.Header{
+					Name:    name,
+					Mode:    mode,
+					Size:    int64(len(data)),
+					ModTime: time.Now(),
+				}); err != nil {
+					return err
+				}
+				_, err := tw.Write(data)
+				return err
+			}
+			addFile := func(archiveName, srcPath string, mode int64) error {
+				data, err := os.ReadFile(srcPath)
+				if err != nil {
+					return err
+				}
+				return addBytes(archiveName, data, mode)
+			}
+
+			if err := addBytes("manifest.json", manifestBytes, 0o600); err != nil {
+				return err
+			}
+			if err := addFile("kubeberth.db", snapDB, 0o600); err != nil {
+				return err
+			}
+			if hasKey {
+				if err := addFile(".kubeberth.key", keyPath, 0o600); err != nil {
+					return err
+				}
+			}
+			if err := tw.Close(); err != nil {
+				return err
+			}
+			if err := gz.Close(); err != nil {
+				return err
+			}
+
+			fmt.Printf("Backup created: %s (mode 0600, schema v%d)\n", outPath, schemaVer)
+			if hasKey {
+				fmt.Println("Includes: kubeberth.db + .kubeberth.key + manifest.json (STORE SAFELY — contains AES-256-GCM master key)")
+			} else {
+				fmt.Println("Includes: kubeberth.db + manifest.json (NOTE: no .kubeberth.key found alongside DB; if using --encryption-key, back up that key separately!)")
+			}
+			fmt.Println("Restore: stop kubeberth, extract kubeberth.db & .kubeberth.key into your data directory, then restart kubeberth.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Path to SQLite database file")
+	cmd.Flags().StringVarP(&outPath, "out", "o", "", "Output .tar.gz path (default: kubeberth-backup-<timestamp>.tar.gz)")
+	return cmd
 }

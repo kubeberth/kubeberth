@@ -315,7 +315,13 @@ func checkSpaceGuardrails(g store.SpaceGuardrails, parsed ParsedK8sRequest, body
 				reqURL,
 			)
 		}
-	case "pods", "deployments", "statefulsets", "daemonsets", "jobs", "cronjobs":
+	case "pods", "deployments", "statefulsets", "daemonsets", "jobs", "cronjobs", "replicasets":
+		if unsafeField := detectUnsafePodSecurity(body, contentType); unsafeField != "" {
+			return fmt.Sprintf(
+				"KubeBerth security guardrail: container-escape setting %q is strictly prohibited in managed Spaces (enforced alongside Kubernetes Pod Security Admission baseline). Remove %s and run your workload as an unprivileged container.",
+				unsafeField, unsafeField,
+			)
+		}
 		if g.BlockHostPath && containsHostPathVolume(body, contentType) {
 			return fmt.Sprintf(
 				"KubeBerth guardrail: hostPath volumes are prohibited. Request a managed storage volume via POST %s with {\"type\":\"storage\",\"volumeName\":\"<name>\",\"size\":\"10Gi\",\"reason\":\"...\"} and mount the approved PersistentVolumeClaim instead.",
@@ -350,6 +356,53 @@ func containsHostPathVolume(body []byte, contentType string) bool {
 		return mapHasNonNilKey(obj, "hostPath")
 	}
 	return bytes.Contains(body, []byte(`"hostPath"`))
+}
+
+// detectUnsafePodSecurity inspects Pod/Workload manifests for host-escape fields
+// (privileged, hostNetwork, hostPID, hostIPC) and returns the first offending key.
+func detectUnsafePodSecurity(body []byte, contentType string) string {
+	if len(body) == 0 {
+		return ""
+	}
+	unsafeBoolKeys := []string{"privileged", "hostNetwork", "hostPID", "hostIPC"}
+	if obj, ok := decodeStructuredObject(body, contentType); ok {
+		for _, k := range unsafeBoolKeys {
+			if mapHasTrueBoolKey(obj, k) {
+				return k
+			}
+		}
+		return ""
+	}
+	// Fallback for non-JSON/YAML payloads
+	for _, k := range unsafeBoolKeys {
+		if bytes.Contains(body, []byte(`"`+k+`":true`)) || bytes.Contains(body, []byte(`"`+k+`": true`)) {
+			return k
+		}
+	}
+	return ""
+}
+
+func mapHasTrueBoolKey(v any, target string) bool {
+	switch cur := v.(type) {
+	case map[string]any:
+		for k, val := range cur {
+			if k == target {
+				if b, ok := val.(bool); ok && b {
+					return true
+				}
+			}
+			if mapHasTrueBoolKey(val, target) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range cur {
+			if mapHasTrueBoolKey(item, target) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func mapHasNonNilKey(v any, target string) bool {

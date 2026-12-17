@@ -4,7 +4,7 @@ GO := go
 endif
 
 BINARY := bin/kubeberth
-VERSION ?= v1.0.0
+VERSION ?= v1.0.1
 
 .PHONY: all build-ui build-go build-linux test clean dev-server dev-ui
 
