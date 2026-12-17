@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -31,7 +34,7 @@ func main() {
 		Use:   "kubeberth",
 		Short: "KubeBerth - AI-Governed Kubernetes Deployment Platform (Single Static Binary · SQLite/PG/MySQL)",
 	}
-	rootCmd.AddCommand(newServeCmd(), newInitClusterCmd(), newDoctorCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
+	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newInitClusterCmd(), newDoctorCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -120,6 +123,9 @@ func newServeCmd() *cobra.Command {
 			if created {
 				fmt.Println("-------------------------------------------------------")
 				fmt.Printf("  Initial Admin Created:\n    Username: %s\n    Password: %s\n", user, pass)
+			} else if cnt, _ := repo.CountLoginMembers(ctx); cnt == 0 {
+				fmt.Println("-------------------------------------------------------")
+				fmt.Printf("  First-Boot Setup Required:\n    Open http://localhost%s in your browser to register the first Admin account.\n", addr)
 			}
 			fmt.Println("=======================================================")
 
@@ -133,8 +139,178 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Metadata database driver: sqlite (default pure-Go) | postgres | mysql")
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database file path (SQLite) or DSN connection string (PostgreSQL/MySQL)")
 	cmd.Flags().BoolVar(&memoryMode, "memory", false, "Use ephemeral in-memory store for testing")
-	cmd.Flags().StringVar(&adminUser, "admin-user", "admin", "Initial admin username (only used on first run)")
-	cmd.Flags().StringVar(&adminPass, "admin-password", "", "Initial admin password (auto-generated if empty on first run)")
+	cmd.Flags().StringVar(&adminUser, "admin-user", "admin", "Initial admin username (only used if --admin-password is set)")
+	cmd.Flags().StringVar(&adminPass, "admin-password", "", "Optional initial admin password (leave empty to register via Web UI on first boot)")
+	return cmd
+}
+
+// newLoginCmd enables 100-person scale zero-manual CLI onboarding:
+// Employees/PMs run `kubeberth login --server <url> --invite <code> --username <name> --space <app>`
+// to join their team, self-vend a guarded Dev Sandbox, and write local kubeconfig.yaml, SKILL.md & mcp.json.
+func newLoginCmd() *cobra.Command {
+	var (
+		serverURL   string
+		inviteCode  string
+		username    string
+		displayName string
+		password    string
+		templateID  string
+		spaceName   string
+		outputDir   string
+	)
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Zero-manual employee onboarding: join team via invite code, vend a Dev Sandbox, and write kubeconfig/SKILL.md/mcp.json",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+			if base == "" {
+				return fmt.Errorf("--server is required (e.g. http://14.103.236.225:8080)")
+			}
+			if strings.TrimSpace(inviteCode) == "" || strings.TrimSpace(username) == "" {
+				return fmt.Errorf("--invite and --username are required")
+			}
+			client := &http.Client{Timeout: 30 * time.Second}
+
+			// 1. Join team via invite code
+			joinPayload, _ := json.Marshal(map[string]any{
+				"inviteCode":  inviteCode,
+				"username":    username,
+				"displayName": displayName,
+				"password":    password,
+			})
+			resp, err := client.Post(base+"/api/v1/portal/join", "application/json", bytes.NewReader(joinPayload))
+			if err != nil {
+				return fmt.Errorf("connect %s: %w", base, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				return fmt.Errorf("join failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			}
+			var joinRes struct {
+				Token string `json:"token"`
+				User  struct {
+					Username string `json:"username"`
+					Role     string `json:"role"`
+				} `json:"user"`
+				Team struct {
+					Name string `json:"name"`
+				} `json:"team"`
+			}
+			if err := json.Unmarshal(body, &joinRes); err != nil {
+				return err
+			}
+			fmt.Printf("Signed in as @%s (%s) in team %q\n", joinRes.User.Username, joinRes.User.Role, joinRes.Team.Name)
+
+			// 2. Fetch available Space Templates
+			reqMe, _ := http.NewRequest(http.MethodGet, base+"/api/v1/portal/me", nil)
+			reqMe.Header.Set("Authorization", "Bearer "+joinRes.Token)
+			respMe, err := client.Do(reqMe)
+			if err != nil {
+				return err
+			}
+			meBody, _ := io.ReadAll(respMe.Body)
+			_ = respMe.Body.Close()
+			var meRes struct {
+				Templates []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"templates"`
+				MCPURL     string `json:"mcpUrl"`
+				OpenAPIURL string `json:"openApiUrl"`
+			}
+			_ = json.Unmarshal(meBody, &meRes)
+
+			if templateID == "" && len(meRes.Templates) > 0 {
+				templateID = meRes.Templates[0].ID
+			}
+			if templateID == "" {
+				fmt.Println("No Space Templates configured yet. Ask your platform admin to create a Space Template, or visit:")
+				fmt.Printf("  %s/#/portal\n", base)
+				return nil
+			}
+			if strings.TrimSpace(spaceName) == "" {
+				spaceName = fmt.Sprintf("%s-dev", username)
+			}
+
+			// 3. Vend guarded Dev Sandbox & receive AI Access Pack
+			vendPayload, _ := json.Marshal(map[string]any{
+				"templateId":  templateID,
+				"name":        spaceName,
+				"description": "Self-vended via kubeberth login CLI",
+			})
+			reqVend, _ := http.NewRequest(http.MethodPost, base+"/api/v1/portal/spaces", bytes.NewReader(vendPayload))
+			reqVend.Header.Set("Authorization", "Bearer "+joinRes.Token)
+			reqVend.Header.Set("Content-Type", "application/json")
+			respVend, err := client.Do(reqVend)
+			if err != nil {
+				return err
+			}
+			vendBody, _ := io.ReadAll(respVend.Body)
+			_ = respVend.Body.Close()
+			if respVend.StatusCode >= 400 {
+				return fmt.Errorf("vend sandbox failed (%d): %s", respVend.StatusCode, strings.TrimSpace(string(vendBody)))
+			}
+			var pack struct {
+				RawToken       string `json:"rawToken"`
+				KubeconfigYAML string `json:"kubeconfigYaml"`
+				SkillMD        string `json:"skillMd"`
+				MCPURL         string `json:"mcpUrl"`
+				Space          struct {
+					Name      string `json:"name"`
+					Namespace string `json:"namespace"`
+				} `json:"space"`
+			}
+			if err := json.Unmarshal(vendBody, &pack); err != nil {
+				return err
+			}
+
+			if err := os.MkdirAll(outputDir, 0o755); err != nil {
+				return err
+			}
+			kcFile := filepath.Join(outputDir, "kubeconfig.yaml")
+			skillFile := filepath.Join(outputDir, "SKILL.md")
+			mcpFile := filepath.Join(outputDir, "mcp.json")
+			if err := os.WriteFile(kcFile, []byte(pack.KubeconfigYAML), 0o600); err != nil {
+				return err
+			}
+			if err := os.WriteFile(skillFile, []byte(pack.SkillMD), 0o644); err != nil {
+				return err
+			}
+			mcpCfg := map[string]any{
+				"mcpServers": map[string]any{
+					"kubeberth": map[string]any{
+						"url": pack.MCPURL,
+						"headers": map[string]string{
+							"Authorization": "Bearer " + pack.RawToken,
+						},
+					},
+				},
+			}
+			mcpBytes, _ := json.MarshalIndent(mcpCfg, "", "  ")
+			if err := os.WriteFile(mcpFile, mcpBytes, 0o600); err != nil {
+				return err
+			}
+
+			fmt.Println("=======================================================")
+			fmt.Printf("  Dev Sandbox Ready: %s (ns/%s)\n", pack.Space.Name, pack.Space.Namespace)
+			fmt.Printf("  Kubeconfig: %s\n", kcFile)
+			fmt.Printf("  AI Skill:   %s\n", skillFile)
+			fmt.Printf("  Cursor MCP: %s\n", mcpFile)
+			fmt.Println("-------------------------------------------------------")
+			fmt.Printf("  Next: export KUBECONFIG=%s && kubectl get pods\n", kcFile)
+			fmt.Println("=======================================================")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&serverURL, "server", "", "KubeBerth server URL (e.g. http://14.103.236.225:8080)")
+	cmd.Flags().StringVar(&inviteCode, "invite", "", "Team invite code (kb-inv-...)")
+	cmd.Flags().StringVar(&username, "username", "", "Your employee username (e.g. alice)")
+	cmd.Flags().StringVar(&displayName, "display-name", "", "Optional display name")
+	cmd.Flags().StringVar(&password, "password", "", "Optional portal password (min 6 chars)")
+	cmd.Flags().StringVar(&templateID, "template", "", "Optional Space Template ID (defaults to first available team template)")
+	cmd.Flags().StringVar(&spaceName, "space", "", "Dev Sandbox name to create (defaults to <username>-dev)")
+	cmd.Flags().StringVar(&outputDir, "output-dir", "./.kubeberth", "Directory to save kubeconfig.yaml, SKILL.md, and mcp.json")
 	return cmd
 }
 
@@ -167,8 +343,11 @@ func newInitClusterCmd() *cobra.Command {
 mirrors:
   "docker.io":
     endpoint:
+      - "https://docker.m.daocloud.io"
       - "https://docker.1ms.run"
-      - "https://m.daocloud.io"
+  "registry.k8s.io":
+    endpoint:
+      - "https://k8s.m.daocloud.io"
   "gcr.io":
     endpoint:
       - "https://gcr.m.daocloud.io"

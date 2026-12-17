@@ -236,7 +236,7 @@ export interface IssueTokenResponse {
 
 export interface ResourceRequest {
   id: string;
-  type: 'storage' | 'route' | 'nodeport' | 'quota';
+  type: 'storage' | 'route' | 'nodeport' | 'quota' | 'release_prod';
   protocol?: 'http' | 'tcp';
   status: 'pending' | 'approved' | 'rejected' | 'expired';
   riskTier?: 'green' | 'yellow' | 'red';
@@ -259,6 +259,9 @@ export interface ResourceRequest {
   servicePort?: number;
   subdomain?: string;
   targetQuota?: ResourceQuotaSpec;
+  releaseId?: string;
+  releaseVersion?: string;
+  trackName?: string;
   targetServiceHealth?: 'healthy' | 'unhealthy' | 'missing' | 'unknown';
   claimName?: string;
   storageClass?: string;
@@ -479,6 +482,146 @@ export interface Plugin {
   createdAt: string;
 }
 
+// --- v0.3.0 Types: Releases, Cluster Bootstrap, Space Templates, Invites, Portal & SSO ---
+
+export interface EnvOverlay {
+  replicas?: number;
+  cpuLimit?: string;
+  memoryLimit?: string;
+  gatewayHost?: string;
+  registryPrefix?: string;
+  vaultSecretMap?: Record<string, string>;
+}
+
+export interface AppRelease {
+  id: string;
+  trackId: string;
+  trackName?: string;
+  teamId?: string;
+  version: string;
+  notes?: string;
+  manifestYaml?: string;
+  images?: string[];
+  resources?: string[];
+  hasMigration: boolean;
+  currentStage: 'dev' | 'test' | 'prod' | string;
+  testStatus: 'pending' | 'deployed' | 'verified' | 'failed' | string;
+  testVerifiedBy?: string;
+  testVerifiedAt?: string;
+  prodStatus: 'pending' | 'approval_pending' | 'deployed' | 'rolled_back' | 'failed' | string;
+  prodApprovalRequestId?: string;
+  prodPreSnapshotId?: string;
+  prodDeployedBy?: string;
+  prodDeployedAt?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReleaseTrack {
+  id: string;
+  name: string;
+  description: string;
+  teamId: string;
+  teamName?: string;
+  devSpaceId: string;
+  devSpaceName?: string;
+  devNamespace?: string;
+  testSpaceId?: string;
+  testSpaceName?: string;
+  testNamespace?: string;
+  prodSpaceId?: string;
+  prodSpaceName?: string;
+  prodNamespace?: string;
+  prodFrozen?: boolean;
+  testOverlay: EnvOverlay;
+  prodOverlay: EnvOverlay;
+  requireTestPass: boolean;
+  autoFreezeProd: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  releases: AppRelease[];
+}
+
+export interface ReleaseDiffItem {
+  resource: string;
+  kind: string;
+  name: string;
+  action: 'create' | 'update' | 'unchanged';
+  summary: string;
+  beforeYaml?: string;
+  afterYaml?: string;
+}
+
+export interface BootstrapJobStatus {
+  id: string;
+  mode: 'local' | 'ssh';
+  clusterName: string;
+  env: string;
+  targetHost: string;
+  status: 'running' | 'succeeded' | 'failed';
+  step: string;
+  logs: string[];
+  clusterId?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface SpaceTemplate {
+  id: string;
+  name: string;
+  description: string;
+  clusterId: string;
+  clusterName?: string;
+  teamId?: string;
+  registryId?: string;
+  quota: ResourceQuotaSpec;
+  guardrails: SpaceGuardrails;
+  ttlDays: number;
+  maxActivePerMember: number;
+  defaultPreset: string;
+  defaultTokenDays: number;
+  createdAt: string;
+}
+
+export interface TeamInvite {
+  id: string;
+  code: string;
+  teamId: string;
+  teamName?: string;
+  role: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt?: string;
+  revoked: boolean;
+  createdBy: string;
+  createdAt: string;
+  portalUrl?: string;
+}
+
+export interface SSOConfig {
+  provider: 'disabled' | 'oidc' | 'feishu' | 'dingtalk' | 'wecom' | string;
+  enabled: boolean;
+  issuerUrl?: string;
+  clientId?: string;
+  hasSecret?: boolean;
+  defaultTeamId?: string;
+  autoCreate?: boolean;
+}
+
+export interface PortalMeResponse {
+  user: Identity;
+  team?: Team;
+  templates: SpaceTemplate[];
+  mySpaces: Space[];
+  myTokens: KubeconfigToken[];
+  publicUrl: string;
+  openApiUrl: string;
+  mcpUrl: string;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('kb_token');
   const headers: Record<string, string> = {
@@ -515,6 +658,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => req<{ status: string; version: string; mode: string; dbDriver: string }>('/health'),
+  authStatus: () => req<{ initialized: boolean; mode: string; ssoEnabled?: boolean; ssoProvider?: string }>('/auth/status'),
+  firstBootSetup: (body: { username: string; displayName: string; password: string }) =>
+    req<{ token: string; user: Identity }>('/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   login: (username: string, password: string) =>
     req<{ token: string; user: Identity }>('/auth/login', {
       method: 'POST',
@@ -705,4 +854,126 @@ export const api = {
   testPlugin: (id: string) =>
     req<{ ok: boolean; statusCode?: number; response?: string; error?: string }>(`/plugins/${id}/test`, { method: 'POST' }),
   deletePlugin: (id: string) => req(`/plugins/${id}`, { method: 'DELETE' }),
+
+  // v0.3.0 Web UI Cluster Bootstrap Wizard
+  startClusterBootstrap: (body: {
+    mode: 'local' | 'ssh';
+    clusterName: string;
+    env: string;
+    sshHost?: string;
+    sshPort?: number;
+    sshUser?: string;
+    sshPassword?: string;
+    sshPrivateKey?: string;
+    chinaMirror?: boolean;
+    withEnvoyGateway?: boolean;
+    publicHost?: string;
+  }) => req<BootstrapJobStatus>('/clusters/bootstrap-job', { method: 'POST', body: JSON.stringify(body) }),
+  getClusterBootstrapJob: (id: string) => req<BootstrapJobStatus>(`/clusters/bootstrap-job/${id}`),
+
+  // v0.3.0 Module A: Releases (Dev -> Test -> Prod + Helm Chart Export)
+  listReleaseTracks: () => req<{ items: ReleaseTrack[] }>('/release-tracks'),
+  createReleaseTrack: (body: {
+    name: string;
+    description: string;
+    teamId?: string;
+    devSpaceId: string;
+    testSpaceId?: string;
+    prodSpaceId?: string;
+    testOverlay: EnvOverlay;
+    prodOverlay: EnvOverlay;
+    requireTestPass: boolean;
+    autoFreezeProd: boolean;
+  }) => req<ReleaseTrack>('/release-tracks', { method: 'POST', body: JSON.stringify(body) }),
+  updateReleaseTrack: (id: string, body: Partial<ReleaseTrack>) =>
+    req<ReleaseTrack>(`/release-tracks/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteReleaseTrack: (id: string) => req(`/release-tracks/${id}`, { method: 'DELETE' }),
+  cutRelease: (trackId: string, body: { version?: string; notes?: string }) =>
+    req<AppRelease>(`/release-tracks/${trackId}/cut`, { method: 'POST', body: JSON.stringify(body) }),
+  getRelease: (id: string) => req<AppRelease>(`/releases/${id}`),
+  diffRelease: (id: string, stage: 'test' | 'prod') =>
+    req<{
+      stage: string;
+      targetSpaceName: string;
+      targetNamespace: string;
+      clusterName: string;
+      overlay: EnvOverlay;
+      renderedYaml: string;
+      diffs: ReleaseDiffItem[];
+    }>(`/releases/${id}/diff?stage=${stage}`),
+  promoteReleaseToTest: (id: string) =>
+    req<{ release: AppRelease; applied: number; resources: string[] }>(`/releases/${id}/promote-test`, { method: 'POST' }),
+  verifyReleaseTest: (id: string) =>
+    req<AppRelease>(`/releases/${id}/verify-test`, { method: 'POST' }),
+  promoteReleaseToProd: (id: string, reason?: string) =>
+    req<{ release: AppRelease; request: ResourceRequest; message: string }>(`/releases/${id}/promote-prod`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  rollbackReleaseProd: (id: string) =>
+    req<{ release: AppRelease; snapshotId: string; restoredCount: number; snapshotLabel: string }>(`/releases/${id}/rollback-prod`, {
+      method: 'POST',
+    }),
+  downloadReleaseHelm: async (id: string, stage: 'dev' | 'test' | 'prod', filename: string) => {
+    const token = localStorage.getItem('kb_token');
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const resp = await fetch(`/api/v1/releases/${id}/export-helm?stage=${stage}`, { headers, credentials: 'include' });
+    if (!resp.ok) throw new Error(`Export Helm failed: HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  // v0.3.0 Module B: 100-Person Scale Cold Start (Templates, Invites, Portal, CSV, Offboard, SSO)
+  listSpaceTemplates: () => req<{ items: SpaceTemplate[] }>('/space-templates'),
+  createSpaceTemplate: (body: {
+    name: string;
+    description: string;
+    clusterId: string;
+    teamId?: string;
+    registryId?: string;
+    quota: ResourceQuotaSpec;
+    guardrails: SpaceGuardrails;
+    ttlDays: number;
+    maxActivePerMember: number;
+    defaultPreset: string;
+    defaultTokenDays: number;
+  }) => req<SpaceTemplate>('/space-templates', { method: 'POST', body: JSON.stringify(body) }),
+  deleteSpaceTemplate: (id: string) => req(`/space-templates/${id}`, { method: 'DELETE' }),
+
+  listTeamInvites: () => req<{ items: TeamInvite[] }>('/invites'),
+  createTeamInvite: (body: { teamId: string; role: string; maxUses: number; expiresInDays: number }) =>
+    req<{ invite: TeamInvite; portalUrl: string }>('/invites', { method: 'POST', body: JSON.stringify(body) }),
+  deleteTeamInvite: (id: string) => req(`/invites/${id}`, { method: 'DELETE' }),
+
+  portalPreviewInvite: (code: string) =>
+    req<{ code: string; teamId: string; teamName: string; role: string; valid: boolean; expired: boolean; exhausted: boolean; templateCount: number }>(
+      `/portal/invite/${encodeURIComponent(code)}`
+    ),
+  portalJoin: (body: { inviteCode: string; username: string; displayName?: string; password?: string }) =>
+    req<{ token: string; user: Identity; team?: Team }>('/portal/join', { method: 'POST', body: JSON.stringify(body) }),
+  portalMe: () => req<PortalMeResponse>('/portal/me'),
+  portalVendSpace: (body: { templateId: string; name: string; description?: string }) =>
+    req<IssueTokenResponse & { space: Space }>('/portal/spaces', { method: 'POST', body: JSON.stringify(body) }),
+  portalRenewToken: (id: string) =>
+    req<IssueTokenResponse>(`/portal/tokens/${id}/renew`, { method: 'POST' }),
+
+  importMembersCSV: (body: { csvText: string; defaultTeamId: string }) =>
+    req<{ created: number; skipped: number; errors?: string[] }>('/members/import-csv', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  offboardMember: (id: string) =>
+    req<{ memberId: string; username: string; disabled: boolean; revokedTokens: number }>(`/members/${id}/offboard`, {
+      method: 'POST',
+    }),
+
+  getSSOConfig: () => req<SSOConfig>('/sso/config'),
+  saveSSOConfig: (body: Partial<SSOConfig> & { clientSecret?: string }) =>
+    req<SSOConfig>('/sso/config', { method: 'PUT', body: JSON.stringify(body) }),
 };

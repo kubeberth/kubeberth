@@ -1,0 +1,1446 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/k8s"
+	"github.com/kubeberth/kubeberth/internal/openapi"
+	"github.com/kubeberth/kubeberth/internal/store"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/ssh"
+)
+
+func isGlobalAdmin(id *ext.Identity) bool {
+	return id != nil && (id.Role == "admin" || id.Role == "ops")
+}
+
+func isTeamLead(id *ext.Identity) bool {
+	return id != nil && id.Role == "lead"
+}
+
+// --- 1. First-Boot Admin Registration (Zero Auto-Generated Random Password) ---
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Mode == "delivery" {
+		writeJSON(w, http.StatusOK, map[string]any{"initialized": true, "mode": "delivery"})
+		return
+	}
+	cnt, err := s.store.CountLoginMembers(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sso, _ := s.store.GetSSOConfig(r.Context())
+	ssoEnabled := sso != nil && sso.Enabled && sso.Provider != "" && sso.Provider != "disabled"
+	ssoProvider := ""
+	if ssoEnabled {
+		ssoProvider = sso.Provider
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"initialized": cnt > 0,
+		"mode":        s.cfg.Mode,
+		"ssoEnabled":  ssoEnabled,
+		"ssoProvider": ssoProvider,
+	})
+}
+
+func (s *Server) handleFirstBootSetup(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Mode == "delivery" {
+		writeErr(w, http.StatusForbidden, "setup not available in delivery mode")
+		return
+	}
+	cnt, err := s.store.CountLoginMembers(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if cnt > 0 {
+		writeErr(w, http.StatusForbidden, "KubeBerth is already initialized; please sign in with an existing account")
+		return
+	}
+	var req struct {
+		Username    string `json:"username"`
+		DisplayName string `json:"displayName"`
+		Password    string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" {
+		req.Username = "admin"
+	}
+	if len(req.Password) < 6 {
+		writeErr(w, http.StatusBadRequest, "password must be at least 6 characters")
+		return
+	}
+	if strings.TrimSpace(req.DisplayName) == "" {
+		req.DisplayName = "平台管理员"
+	}
+
+	// Ensure default team exists
+	if _, err := s.store.GetTeam(r.Context(), "default"); err != nil {
+		_ = s.store.CreateTeam(r.Context(), &store.Team{
+			ID:              "default",
+			Name:            "Default Team",
+			Description:     "Built-in default team for member grouping, resource quotas and approvals",
+			ApproverName:    req.DisplayName,
+			ApproverContact: "Contact platform administrator in KubeBerth Console",
+			Quota: store.ResourceQuotaSpec{
+				CPULimit:     "16",
+				MemoryLimit:  "32Gi",
+				StorageLimit: "200Gi",
+				MaxPods:      100,
+			},
+		})
+	}
+
+	hash, err := ext.HashPassword(req.Password)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	m := &store.Member{
+		ID:           uuid.NewString(),
+		Username:     req.Username,
+		DisplayName:  strings.TrimSpace(req.DisplayName),
+		TeamID:       "default",
+		Role:         "admin",
+		CanLogin:     true,
+		PasswordHash: hash,
+	}
+	if err := s.store.CreateMember(r.Context(), m); err != nil {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("create initial admin failed: %v", err))
+		return
+	}
+
+	// Auto sign-in immediately
+	id, token, err := s.registry.Auth.AuthenticateCredentials(r.Context(), req.Username, req.Password)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "kb_session",
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   7 * 24 * 3600,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": token,
+		"user":  id,
+	})
+}
+
+// --- 2. Web UI Cluster Bootstrap Wizard (Local or Remote SSH with Live Streaming Logs) ---
+
+type BootstrapJob struct {
+	mu          sync.Mutex
+	ID          string    `json:"id"`
+	Mode        string    `json:"mode"` // local | ssh
+	ClusterName string    `json:"clusterName"`
+	Env         string    `json:"env"`
+	TargetHost  string    `json:"targetHost"`
+	Status      string    `json:"status"` // running | succeeded | failed
+	Step        string    `json:"step"`
+	Logs        []string  `json:"logs"`
+	ClusterID   string    `json:"clusterId,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	StartedAt   time.Time `json:"startedAt"`
+	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+}
+
+func (j *BootstrapJob) appendLog(line string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	line = strings.TrimRight(line, "\r\n")
+	if line == "" {
+		return
+	}
+	j.Logs = append(j.Logs, line)
+	if len(j.Logs) > 500 {
+		j.Logs = j.Logs[len(j.Logs)-500:]
+	}
+}
+
+func (j *BootstrapJob) setStep(step string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.Step = step
+	j.Logs = append(j.Logs, ">>> "+step)
+}
+
+func (j *BootstrapJob) snapshot() map[string]any {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	logsCopy := make([]string, len(j.Logs))
+	copy(logsCopy, j.Logs)
+	return map[string]any{
+		"id":          j.ID,
+		"mode":        j.Mode,
+		"clusterName": j.ClusterName,
+		"env":         j.Env,
+		"targetHost":  j.TargetHost,
+		"status":      j.Status,
+		"step":        j.Step,
+		"logs":        logsCopy,
+		"clusterId":   j.ClusterID,
+		"error":       j.Error,
+		"startedAt":   j.StartedAt,
+		"finishedAt":  j.FinishedAt,
+	}
+}
+
+var (
+	bootstrapJobsMu sync.RWMutex
+	bootstrapJobs   = map[string]*BootstrapJob{}
+)
+
+func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "global platform admin permission required")
+		return
+	}
+	var req struct {
+		Mode             string `json:"mode"` // local | ssh
+		ClusterName      string `json:"clusterName"`
+		Env              string `json:"env"`
+		SSHHost          string `json:"sshHost"`
+		SSHPort          int    `json:"sshPort"`
+		SSHUser          string `json:"sshUser"`
+		SSHPassword      string `json:"sshPassword"`
+		SSHPrivateKey    string `json:"sshPrivateKey"`
+		ChinaMirror      *bool  `json:"chinaMirror"`
+		WithEnvoyGateway *bool  `json:"withEnvoyGateway"`
+		PublicHost       string `json:"publicHost"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "local"
+	}
+	if mode != "local" && mode != "ssh" {
+		writeErr(w, http.StatusBadRequest, "mode must be local or ssh")
+		return
+	}
+	if mode == "ssh" && strings.TrimSpace(req.SSHHost) == "" {
+		writeErr(w, http.StatusBadRequest, "sshHost is required for remote SSH bootstrap")
+		return
+	}
+	if req.SSHPort == 0 {
+		req.SSHPort = 22
+	}
+	if strings.TrimSpace(req.SSHUser) == "" {
+		req.SSHUser = "root"
+	}
+	if strings.TrimSpace(req.ClusterName) == "" {
+		if mode == "ssh" {
+			req.ClusterName = "k3s-" + k8s.SanitizeName(req.SSHHost)
+		} else {
+			req.ClusterName = "local-k3s"
+		}
+	}
+	if strings.TrimSpace(req.Env) == "" {
+		req.Env = "dev"
+	}
+	chinaMirror := true
+	if req.ChinaMirror != nil {
+		chinaMirror = *req.ChinaMirror
+	}
+	withEnvoy := true
+	if req.WithEnvoyGateway != nil {
+		withEnvoy = *req.WithEnvoyGateway
+	}
+	pubHost := strings.TrimSpace(req.PublicHost)
+	if pubHost == "" && mode == "ssh" {
+		pubHost = strings.TrimSpace(req.SSHHost)
+	}
+
+	job := &BootstrapJob{
+		ID:          "boot-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Mode:        mode,
+		ClusterName: strings.TrimSpace(req.ClusterName),
+		Env:         strings.TrimSpace(req.Env),
+		TargetHost:  req.SSHHost,
+		Status:      "running",
+		Step:        "Preparing bootstrap pipeline...",
+		Logs:        []string{"KubeBerth v0.3.0 Web Cluster Bootstrapper initialized."},
+		StartedAt:   time.Now().UTC(),
+	}
+	if mode == "local" {
+		job.TargetHost = "localhost"
+	}
+	bootstrapJobsMu.Lock()
+	bootstrapJobs[job.ID] = job
+	bootstrapJobsMu.Unlock()
+
+	go s.runClusterBootstrapJob(job, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword, req.SSHPrivateKey, chinaMirror, withEnvoy, pubHost)
+
+	writeJSON(w, http.StatusAccepted, job.snapshot())
+}
+
+func (s *Server) handleGetClusterBootstrapJob(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "global platform admin permission required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	bootstrapJobsMu.RLock()
+	job, ok := bootstrapJobs[id]
+	bootstrapJobsMu.RUnlock()
+	if !ok {
+		writeErr(w, http.StatusNotFound, "bootstrap job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, job.snapshot())
+}
+
+func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPort int, sshUser, sshPass, sshKey string, chinaMirror, withEnvoy bool, publicHost string) {
+	finish := func(status, errMsg string) {
+		now := time.Now().UTC()
+		job.mu.Lock()
+		job.Status = status
+		job.Error = errMsg
+		job.FinishedAt = &now
+		if errMsg != "" {
+			job.Logs = append(job.Logs, "[ERROR] "+errMsg)
+		}
+		job.mu.Unlock()
+	}
+
+	var runCmd func(script string) (string, error)
+	var sshClient *ssh.Client
+
+	if job.Mode == "ssh" {
+		job.setStep(fmt.Sprintf("Connecting via SSH to %s@%s:%d ...", sshUser, sshHost, sshPort))
+		var auths []ssh.AuthMethod
+		if strings.TrimSpace(sshKey) != "" {
+			signer, err := ssh.ParsePrivateKey([]byte(sshKey))
+			if err != nil {
+				finish("failed", fmt.Sprintf("invalid SSH private key: %v", err))
+				return
+			}
+			auths = append(auths, ssh.PublicKeys(signer))
+		}
+		if sshPass != "" {
+			auths = append(auths, ssh.Password(sshPass))
+		}
+		cfg := &ssh.ClientConfig{
+			User:            sshUser,
+			Auth:            auths,
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         15 * time.Second,
+		}
+		addr := net.JoinHostPort(sshHost, fmt.Sprintf("%d", sshPort))
+		cl, err := ssh.Dial("tcp", addr, cfg)
+		if err != nil {
+			finish("failed", fmt.Sprintf("SSH dial %s failed: %v", addr, err))
+			return
+		}
+		sshClient = cl
+		defer sshClient.Close()
+		job.appendLog("SSH connection established successfully.")
+
+		runCmd = func(script string) (string, error) {
+			sess, err := sshClient.NewSession()
+			if err != nil {
+				return "", err
+			}
+			defer sess.Close()
+			var outBuf bytes.Buffer
+			pr, pw := io.Pipe()
+			sess.Stdout = io.MultiWriter(&outBuf, pw)
+			sess.Stderr = io.MultiWriter(&outBuf, pw)
+			doneScan := make(chan struct{})
+			go func() {
+				sc := bufio.NewScanner(pr)
+				for sc.Scan() {
+					job.appendLog(sc.Text())
+				}
+				close(doneScan)
+			}()
+			err = sess.Run(script)
+			_ = pw.Close()
+			<-doneScan
+			return outBuf.String(), err
+		}
+	} else {
+		runCmd = func(script string) (string, error) {
+			cmd := exec.Command("sh", "-c", script)
+			var outBuf bytes.Buffer
+			pr, pw := io.Pipe()
+			cmd.Stdout = io.MultiWriter(&outBuf, pw)
+			cmd.Stderr = io.MultiWriter(&outBuf, pw)
+			doneScan := make(chan struct{})
+			go func() {
+				sc := bufio.NewScanner(pr)
+				for sc.Scan() {
+					job.appendLog(sc.Text())
+				}
+				close(doneScan)
+			}()
+			err := cmd.Run()
+			_ = pw.Close()
+			<-doneScan
+			return outBuf.String(), err
+		}
+	}
+
+	// Step 1: China containerd registry mirrors (docker.m.daocloud.io FIRST for large Envoy blobs!)
+	if chinaMirror {
+		job.setStep("Step 1/5: Writing China containerd mirrors (/etc/rancher/k3s/registries.yaml)")
+		mirrorScript := `mkdir -p /etc/rancher/k3s && cat <<'EOF' > /etc/rancher/k3s/registries.yaml
+mirrors:
+  "docker.io":
+    endpoint:
+      - "https://docker.m.daocloud.io"
+      - "https://docker.1ms.run"
+  "registry.k8s.io":
+    endpoint:
+      - "https://k8s.m.daocloud.io"
+  "gcr.io":
+    endpoint:
+      - "https://gcr.m.daocloud.io"
+  "ghcr.io":
+    endpoint:
+      - "https://ghcr.m.daocloud.io"
+EOF
+echo "Configured docker.m.daocloud.io + docker.1ms.run mirrors."`
+		if _, err := runCmd(mirrorScript); err != nil {
+			finish("failed", fmt.Sprintf("write mirrors failed: %v", err))
+			return
+		}
+	}
+
+	// Step 2: Install k3s (--disable traefik so Gateway API owns port 80/443 cleanly)
+	job.setStep("Step 2/5: Checking / installing lightweight k3s (--disable traefik)")
+	k3sInstall := "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='--disable traefik' sh -"
+	if chinaMirror {
+		k3sInstall = "curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | INSTALL_K3S_MIRROR=cn INSTALL_K3S_EXEC='--disable traefik' sh -"
+	}
+	checkAndInstall := fmt.Sprintf(`if [ -f /etc/rancher/k3s/k3s.yaml ] || [ -f /etc/rancher/rke2/rke2.yaml ]; then
+  echo "Existing Kubernetes cluster detected; skipping k3s binary installation."
+else
+  %s
+fi`, k3sInstall)
+	if _, err := runCmd(checkAndInstall); err != nil {
+		finish("failed", fmt.Sprintf("k3s install failed: %v", err))
+		return
+	}
+
+	// Step 3: Install Gateway API v1.2.1 Experimental CRDs
+	job.setStep("Step 3/5: Installing Kubernetes Gateway API v1.2.1 Experimental CRDs")
+	gwScript := `KC=/etc/rancher/k3s/k3s.yaml
+[ -f /etc/rancher/rke2/rke2.yaml ] && KC=/etc/rancher/rke2/rke2.yaml
+KUBECONFIG=$KC kubectl apply --server-side --force-conflicts -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml`
+	if _, err := runCmd(gwScript); err != nil {
+		finish("failed", fmt.Sprintf("Gateway API CRDs install failed: %v", err))
+		return
+	}
+
+	// Step 4: Install Envoy Gateway controller & GatewayClass eg
+	if withEnvoy {
+		job.setStep("Step 4/5: Installing Envoy Gateway v1.2.6 & registering GatewayClass eg")
+		egScript := `KC=/etc/rancher/k3s/k3s.yaml
+[ -f /etc/rancher/rke2/rke2.yaml ] && KC=/etc/rancher/rke2/rke2.yaml
+KUBECONFIG=$KC kubectl apply --server-side --force-conflicts -f https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml
+KUBECONFIG=$KC kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
+KUBECONFIG=$KC kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+EOF`
+		if _, err := runCmd(egScript); err != nil {
+			finish("failed", fmt.Sprintf("Envoy Gateway install failed: %v", err))
+			return
+		}
+	}
+
+	// Step 5: Read kubeconfig and auto-connect cluster into KubeBerth
+	job.setStep("Step 5/5: Fetching kubeconfig and connecting cluster into KubeBerth...")
+	var rawKC string
+	if job.Mode == "local" {
+		kcPath := "/etc/rancher/k3s/k3s.yaml"
+		if _, err := os.Stat("/etc/rancher/rke2/rke2.yaml"); err == nil {
+			kcPath = "/etc/rancher/rke2/rke2.yaml"
+		}
+		b, err := os.ReadFile(kcPath)
+		if err != nil {
+			finish("failed", fmt.Sprintf("read local kubeconfig %s: %v", kcPath, err))
+			return
+		}
+		rawKC = string(b)
+	} else {
+		sess, err := sshClient.NewSession()
+		if err != nil {
+			finish("failed", fmt.Sprintf("open ssh session for kubeconfig: %v", err))
+			return
+		}
+		out, err := sess.CombinedOutput(`KC=/etc/rancher/k3s/k3s.yaml; [ -f /etc/rancher/rke2/rke2.yaml ] && KC=/etc/rancher/rke2/rke2.yaml; cat $KC`)
+		_ = sess.Close()
+		if err != nil {
+			finish("failed", fmt.Sprintf("read remote kubeconfig: %v", err))
+			return
+		}
+		rawKC = strings.ReplaceAll(string(out), "127.0.0.1", sshHost)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	meta, err := s.k8sMgr.InspectCluster(ctx, rawKC)
+	if err != nil {
+		finish("failed", fmt.Sprintf("connect bootstrapped cluster failed: %v", err))
+		return
+	}
+	poolCfg := store.DefaultClusterPoolConfig()
+	if withEnvoy {
+		poolCfg.GatewayPlugin = "envoy-gateway"
+		poolCfg.RouteProvider = "envoy-gateway"
+	}
+	if publicHost != "" {
+		poolCfg.PublicHost = publicHost
+		poolCfg.BaseDomain = publicHost + ".nip.io"
+	}
+
+	cl := &store.Cluster{
+		ID:                  uuid.NewString(),
+		Name:                job.ClusterName,
+		Env:                 job.Env,
+		Description:         fmt.Sprintf("Bootstrapped via KubeBerth Web UI (%s)", job.TargetHost),
+		KubeconfigRaw:       rawKC,
+		APIServerURL:        meta.APIServerURL,
+		K8sVersion:          meta.K8sVersion,
+		Arch:                meta.Arch,
+		DefaultStorageClass: meta.DefaultStorageClass,
+		DefaultIngressClass: meta.DefaultIngressClass,
+		HasMetricsServer:    meta.HasMetricsServer,
+		PoolConfig:          poolCfg,
+		Status:              "connected",
+	}
+	if err := s.store.CreateCluster(ctx, cl); err != nil {
+		// If cluster with same name exists, suffix with short id
+		cl.Name = cl.Name + "-" + cl.ID[:4]
+		if err2 := s.store.CreateCluster(ctx, cl); err2 != nil {
+			finish("failed", fmt.Sprintf("save cluster to DB: %v", err2))
+			return
+		}
+	}
+	job.mu.Lock()
+	job.ClusterID = cl.ID
+	job.mu.Unlock()
+	job.appendLog(fmt.Sprintf("Cluster %q (K8s %s, arch=%s) connected & ready!", cl.Name, cl.K8sVersion, cl.Arch))
+	finish("succeeded", "")
+}
+
+// --- 3. Module B: Space Templates (Self-Service Sandbox Blueprints) ---
+
+func (s *Server) handleListSpaceTemplates(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	teamID := r.URL.Query().Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
+	items, err := s.store.ListSpaceTemplates(r.Context(), teamID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	clusters, _ := s.store.ListClusters(r.Context())
+	cNames := map[string]string{}
+	for _, c := range clusters {
+		cNames[c.ID] = c.Name
+	}
+	for _, tpl := range items {
+		tpl.ClusterName = cNames[tpl.ClusterID]
+	}
+	if items == nil {
+		items = []*store.SpaceTemplate{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	var req struct {
+		Name               string                  `json:"name"`
+		Description        string                  `json:"description"`
+		ClusterID          string                  `json:"clusterId"`
+		TeamID             string                  `json:"teamId"`
+		RegistryID         string                  `json:"registryId"`
+		Quota              store.ResourceQuotaSpec `json:"quota"`
+		Guardrails         *store.SpaceGuardrails  `json:"guardrails"`
+		TTLDays            int                     `json:"ttlDays"`
+		MaxActivePerMember int                     `json:"maxActivePerMember"`
+		DefaultPreset      string                  `json:"defaultPreset"`
+		DefaultTokenDays   int                     `json:"defaultTokenDays"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || req.ClusterID == "" {
+		writeErr(w, http.StatusBadRequest, "name and clusterId are required")
+		return
+	}
+	if isTeamLead(me) {
+		req.TeamID = me.TeamID
+	}
+	guardrails := store.DefaultSpaceGuardrails()
+	if req.Guardrails != nil {
+		guardrails = *req.Guardrails
+	}
+	if req.Quota.CPULimit == "" {
+		req.Quota.CPULimit = "2"
+	}
+	if req.Quota.MemoryLimit == "" {
+		req.Quota.MemoryLimit = "4Gi"
+	}
+	if req.Quota.StorageLimit == "" {
+		req.Quota.StorageLimit = "20Gi"
+	}
+	if req.Quota.MaxPods <= 0 {
+		req.Quota.MaxPods = 20
+	}
+	if req.TTLDays <= 0 {
+		req.TTLDays = 14
+	}
+	if req.MaxActivePerMember <= 0 {
+		req.MaxActivePerMember = 2
+	}
+	if req.DefaultPreset == "" {
+		req.DefaultPreset = "deploy"
+	}
+	if req.DefaultTokenDays <= 0 {
+		req.DefaultTokenDays = 30
+	}
+
+	tpl := &store.SpaceTemplate{
+		ID:                 "tpl-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Name:               req.Name,
+		Description:        strings.TrimSpace(req.Description),
+		ClusterID:          req.ClusterID,
+		TeamID:             strings.TrimSpace(req.TeamID),
+		RegistryID:         strings.TrimSpace(req.RegistryID),
+		Quota:              req.Quota,
+		Guardrails:         guardrails,
+		TTLDays:            req.TTLDays,
+		MaxActivePerMember: req.MaxActivePerMember,
+		DefaultPreset:      req.DefaultPreset,
+		DefaultTokenDays:   req.DefaultTokenDays,
+	}
+	if err := s.store.CreateSpaceTemplate(r.Context(), tpl); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, tpl)
+}
+
+func (s *Server) handleDeleteSpaceTemplate(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	tpl, err := s.store.GetSpaceTemplate(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space template not found")
+		return
+	}
+	if isTeamLead(me) && tpl.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := s.store.DeleteSpaceTemplate(r.Context(), id); err != nil {
+		writeErr(w, http.StatusNotFound, "space template not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+// --- 4. Team Invite Links & Codes ---
+
+func (s *Server) handleListTeamInvites(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	teamID := r.URL.Query().Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
+	items, err := s.store.ListTeamInvites(r.Context(), teamID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	teams, _ := s.store.ListTeams(r.Context())
+	tNames := map[string]string{}
+	for _, t := range teams {
+		tNames[t.ID] = t.Name
+	}
+	pub := s.resolvePublicURL(r)
+	type invView struct {
+		*store.TeamInvite
+		PortalURL string `json:"portalUrl"`
+	}
+	out := make([]invView, 0, len(items))
+	for _, inv := range items {
+		inv.TeamName = tNames[inv.TeamID]
+		out = append(out, invView{
+			TeamInvite: inv,
+			PortalURL:  fmt.Sprintf("%s/#/portal?invite=%s", pub, inv.Code),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleCreateTeamInvite(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	var req struct {
+		TeamID        string `json:"teamId"`
+		Role          string `json:"role"` // dev | pm | qa
+		MaxUses       int    `json:"maxUses"`
+		ExpiresInDays int    `json:"expiresInDays"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if isTeamLead(me) {
+		req.TeamID = me.TeamID
+	}
+	if strings.TrimSpace(req.TeamID) == "" {
+		req.TeamID = "default"
+	}
+	if _, err := s.store.GetTeam(r.Context(), req.TeamID); err != nil {
+		writeErr(w, http.StatusNotFound, "team not found")
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role != "dev" && role != "pm" && role != "qa" {
+		role = "dev"
+	}
+	if req.MaxUses <= 0 {
+		req.MaxUses = 50
+	}
+	var exp *time.Time
+	if req.ExpiresInDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+		exp = &t
+	}
+	inv := &store.TeamInvite{
+		ID:        "inv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Code:      "kb-inv-" + ext.RandomHex(6),
+		TeamID:    req.TeamID,
+		Role:      role,
+		MaxUses:   req.MaxUses,
+		ExpiresAt: exp,
+		CreatedBy: me.Username,
+	}
+	if err := s.store.CreateTeamInvite(r.Context(), inv); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pub := s.resolvePublicURL(r)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite":    inv,
+		"portalUrl": fmt.Sprintf("%s/#/portal?invite=%s", pub, inv.Code),
+	})
+}
+
+func (s *Server) handleDeleteTeamInvite(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	if err := s.store.DeleteTeamInvite(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeErr(w, http.StatusNotFound, "invite not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+// --- 5. Employee Self-Service Portal (Zero Admin Clutter · 100-Person Scale) ---
+
+func (s *Server) handlePortalPreviewInvite(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(chi.URLParam(r, "code"))
+	inv, err := s.store.GetTeamInviteByCode(r.Context(), code)
+	if err != nil || inv.Revoked {
+		writeErr(w, http.StatusNotFound, "invite code not found or revoked")
+		return
+	}
+	expired := inv.ExpiresAt != nil && time.Now().UTC().After(*inv.ExpiresAt)
+	exhausted := inv.MaxUses > 0 && inv.UsedCount >= inv.MaxUses
+	team, _ := s.store.GetTeam(r.Context(), inv.TeamID)
+	teamName := inv.TeamID
+	if team != nil {
+		teamName = team.Name
+	}
+	tpls, _ := s.store.ListSpaceTemplates(r.Context(), inv.TeamID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":          inv.Code,
+		"teamId":        inv.TeamID,
+		"teamName":      teamName,
+		"role":          inv.Role,
+		"valid":         !expired && !exhausted && !inv.Revoked,
+		"expired":       expired,
+		"exhausted":     exhausted,
+		"templateCount": len(tpls),
+	})
+}
+
+func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InviteCode  string `json:"inviteCode"`
+		Username    string `json:"username"`
+		DisplayName string `json:"displayName"`
+		Password    string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	code := strings.TrimSpace(req.InviteCode)
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if code == "" || username == "" {
+		writeErr(w, http.StatusBadRequest, "inviteCode and username are required")
+		return
+	}
+	inv, err := s.store.GetTeamInviteByCode(r.Context(), code)
+	if err != nil || inv.Revoked {
+		writeErr(w, http.StatusNotFound, "invite code is invalid or revoked")
+		return
+	}
+	if inv.ExpiresAt != nil && time.Now().UTC().After(*inv.ExpiresAt) {
+		writeErr(w, http.StatusGone, "invite code has expired")
+		return
+	}
+	if inv.MaxUses > 0 && inv.UsedCount >= inv.MaxUses {
+		writeErr(w, http.StatusGone, "invite code has reached its usage limit")
+		return
+	}
+
+	var member *store.Member
+	if existing, err := s.store.GetMemberByUsername(r.Context(), username); err == nil {
+		if existing.Disabled {
+			writeErr(w, http.StatusForbidden, "this member account has been disabled/offboarded")
+			return
+		}
+		if existing.PasswordHash != "" && req.Password != "" {
+			if err := bcrypt.CompareHashAndPassword([]byte(existing.PasswordHash), []byte(req.Password)); err != nil {
+				writeErr(w, http.StatusUnauthorized, "username already exists with a different password")
+				return
+			}
+		} else if existing.PasswordHash != "" && req.Password == "" {
+			writeErr(w, http.StatusUnauthorized, "username already registered; please enter your password")
+			return
+		}
+		member = existing
+	} else {
+		if len(req.Password) > 0 && len(req.Password) < 6 {
+			writeErr(w, http.StatusBadRequest, "password must be at least 6 characters")
+			return
+		}
+		passHash := ""
+		if req.Password != "" {
+			passHash, err = ext.HashPassword(req.Password)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		display := strings.TrimSpace(req.DisplayName)
+		if display == "" {
+			display = username
+		}
+		member = &store.Member{
+			ID:           uuid.NewString(),
+			Username:     username,
+			DisplayName:  display,
+			TeamID:       inv.TeamID,
+			Role:         inv.Role, // strictly dev | pm | qa, never admin!
+			CanLogin:     true,     // allows portal session login (admin routes still enforce isAdminOrOps!)
+			PasswordHash: passHash,
+		}
+		if err := s.store.CreateMember(r.Context(), member); err != nil {
+			writeErr(w, http.StatusConflict, fmt.Sprintf("join team failed: %v", err))
+			return
+		}
+		inv.UsedCount++
+		_ = s.store.UpdateTeamInvite(r.Context(), inv)
+	}
+
+	// Issue portal session token directly
+	rawSess := "kbsess_" + ext.RandomHex(24)
+	if err := s.store.CreateSession(r.Context(), ext.HashToken(rawSess), member.ID, time.Now().UTC().Add(7*24*time.Hour)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "kb_session",
+		Value:    rawSess,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   7 * 24 * 3600,
+	})
+	team, _ := s.store.GetTeam(r.Context(), member.TeamID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": rawSess,
+		"user": &ext.Identity{
+			UserID:      member.ID,
+			Username:    member.Username,
+			DisplayName: member.DisplayName,
+			TeamID:      member.TeamID,
+			Role:        member.Role,
+		},
+		"team": team,
+	})
+}
+
+func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	team, _ := s.store.GetTeam(r.Context(), me.TeamID)
+	tpls, _ := s.store.ListSpaceTemplates(r.Context(), me.TeamID)
+	clusters, _ := s.store.ListClusters(r.Context())
+	cNames := map[string]string{}
+	for _, c := range clusters {
+		cNames[c.ID] = c.Name
+	}
+	for _, tpl := range tpls {
+		tpl.ClusterName = cNames[tpl.ClusterID]
+	}
+
+	allSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
+	mySpaces := make([]*store.Space, 0)
+	for _, sp := range allSpaces {
+		if sp.OwnerMemberID == me.UserID || sp.OwnerUsername == me.Username {
+			sp.ClusterName = cNames[sp.ClusterID]
+			mySpaces = append(mySpaces, sp)
+		}
+	}
+	myTokens, _ := s.store.ListKubeconfigTokens(r.Context(), me.UserID, "")
+	if tpls == nil {
+		tpls = []*store.SpaceTemplate{}
+	}
+	if myTokens == nil {
+		myTokens = []*store.KubeconfigToken{}
+	}
+	pub := s.resolvePublicURL(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":       me,
+		"team":       team,
+		"templates":  tpls,
+		"mySpaces":   mySpaces,
+		"myTokens":   myTokens,
+		"publicUrl":  pub,
+		"openApiUrl": pub + "/openapi/v1",
+		"mcpUrl":     pub + "/mcp",
+	})
+}
+
+func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	var req struct {
+		TemplateID  string `json:"templateId"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.TemplateID == "" || req.Name == "" {
+		writeErr(w, http.StatusBadRequest, "templateId and name are required")
+		return
+	}
+	tpl, err := s.store.GetSpaceTemplate(r.Context(), req.TemplateID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space template not found")
+		return
+	}
+	if tpl.TeamID != "" && tpl.TeamID != me.TeamID && !isGlobalAdmin(me) {
+		writeErr(w, http.StatusForbidden, "this template is restricted to another team")
+		return
+	}
+
+	// Enforce MaxActivePerMember guardrail!
+	if tpl.MaxActivePerMember > 0 {
+		teamSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
+		activeMine := 0
+		for _, sp := range teamSpaces {
+			if sp.OwnerMemberID == me.UserID {
+				activeMine++
+			}
+		}
+		if activeMine >= tpl.MaxActivePerMember {
+			writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("quota reached: each member can own at most %d active self-service sandboxes under template %q (currently %d)", tpl.MaxActivePerMember, tpl.Name, activeMine))
+			return
+		}
+	}
+
+	cluster, err := s.store.GetCluster(r.Context(), tpl.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "target cluster not found")
+		return
+	}
+	member, err := s.store.GetMemberByID(r.Context(), me.UserID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	team, _ := s.store.GetTeam(r.Context(), me.TeamID)
+	teamName := ""
+	if team != nil {
+		teamName = team.Name
+	}
+
+	nsName := k8s.SanitizeName(fmt.Sprintf("%s-%s", me.Username, req.Name))
+	if len(nsName) > 48 {
+		nsName = strings.TrimRight(nsName[:48], "-")
+	}
+	if nsName == "" {
+		nsName = "dev-" + ext.RandomHex(4)
+	}
+
+	var ttlExp *time.Time
+	if tpl.TTLDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(tpl.TTLDays) * 24 * time.Hour)
+		ttlExp = &t
+	}
+
+	regURL := ""
+	regSecret := ""
+	if tpl.RegistryID != "" {
+		if regObj, err := s.store.GetRegistry(r.Context(), tpl.RegistryID); err == nil {
+			regURL = strings.TrimRight(regObj.URL, "/")
+			if regObj.NamespacePrefix != "" {
+				regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
+			}
+			if regObj.Username != "" && regObj.Password != "" {
+				if sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), cluster, nsName, regURL, regObj.Username, regObj.Password); err == nil {
+					regSecret = sn
+				}
+			}
+		}
+	}
+
+	sp := &store.Space{
+		ID:               uuid.NewString(),
+		ClusterID:        cluster.ID,
+		ClusterName:      cluster.Name,
+		ClusterEnv:       cluster.Env,
+		TeamID:           me.TeamID,
+		TeamName:         teamName,
+		Name:             req.Name,
+		Namespace:        nsName,
+		Description:      strings.TrimSpace(req.Description),
+		RegistryID:       tpl.RegistryID,
+		RegistryURL:      regURL,
+		RegistrySecret:   regSecret,
+		Quota:            tpl.Quota,
+		Guardrails:       tpl.Guardrails,
+		StrictGuardrails: tpl.Guardrails.BlockDirectPVC || tpl.Guardrails.BlockDirectExposure || tpl.Guardrails.BlockHostPath,
+		TTLExpiresAt:     ttlExp,
+		OwnerMemberID:    member.ID,
+		OwnerUsername:    member.Username,
+		Annotations: map[string]string{
+			"kubeberth.io/template-id":   tpl.ID,
+			"kubeberth.io/template-name": tpl.Name,
+			"kubeberth.io/self-service":  "true",
+		},
+	}
+
+	if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp); err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("provision sandbox namespace: %v", err))
+		return
+	}
+	if err := s.store.CreateSpace(r.Context(), sp); err != nil {
+		// Append short random suffix on namespace collision
+		sp.Namespace = nsName + "-" + ext.RandomHex(2)
+		_ = s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp)
+		if err2 := s.store.CreateSpace(r.Context(), sp); err2 != nil {
+			writeErr(w, http.StatusConflict, fmt.Sprintf("create sandbox space failed: %v", err2))
+			return
+		}
+	}
+
+	// Auto-issue AI Access Pack (kubeconfig + SKILL.md + MCP config)!
+	perms := store.PermissionsFromPreset(tpl.DefaultPreset)
+	if err := s.k8sMgr.EnsureMemberSpaceRBAC(r.Context(), cluster, sp.Namespace, member.Username, perms); err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s RBAC: %v", err))
+		return
+	}
+
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, perms, "self-"+sp.Name, tpl.DefaultTokenDays)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pack["space"] = sp
+	writeJSON(w, http.StatusCreated, pack)
+}
+
+func (s *Server) handlePortalRenewToken(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	id := chi.URLParam(r, "id")
+	oldTok, err := s.store.GetKubeconfigToken(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "token not found")
+		return
+	}
+	if oldTok.MemberID != me.UserID && !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "you can only renew your own tokens")
+		return
+	}
+	member, err := s.store.GetMemberByID(r.Context(), oldTok.MemberID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	sp, err := s.store.GetSpace(r.Context(), oldTok.SpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	cluster, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	team, _ := s.store.GetTeam(r.Context(), sp.TeamID)
+
+	_ = s.store.RevokeKubeconfigToken(r.Context(), oldTok.ID)
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, oldTok.Permissions, oldTok.Name+"-renewed", 30)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, pack)
+}
+
+// issueAccessPackForMember is a shared helper creating a fresh KubeconfigToken + SKILL.md + ZIP Access Pack.
+func (s *Server) issueAccessPackForMember(
+	r *http.Request,
+	member *store.Member,
+	team *store.Team,
+	cluster *store.Cluster,
+	space *store.Space,
+	perms store.Permissions,
+	name string,
+	expiresInDays int,
+) (map[string]any, error) {
+	teamName := ""
+	if team != nil {
+		teamName = team.Name
+	}
+	rawToken := "kbtok_" + ext.RandomHex(24)
+	var exp *time.Time
+	if expiresInDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(expiresInDays) * 24 * time.Hour)
+		exp = &t
+	}
+	tok := &store.KubeconfigToken{
+		ID:          uuid.NewString(),
+		Name:        name,
+		MemberID:    member.ID,
+		Username:    member.Username,
+		DisplayName: member.DisplayName,
+		TeamID:      member.TeamID,
+		TeamName:    teamName,
+		ClusterID:   cluster.ID,
+		ClusterName: cluster.Name,
+		SpaceID:     space.ID,
+		SpaceName:   space.Name,
+		Namespace:   space.Namespace,
+		Permissions: perms,
+		TokenHash:   ext.HashToken(rawToken),
+		TokenPrefix: rawToken[:14] + "...",
+		ExpiresAt:   exp,
+	}
+	if err := s.store.CreateKubeconfigToken(r.Context(), tok); err != nil {
+		return nil, fmt.Errorf("save token: %w", err)
+	}
+	publicURL := s.resolvePublicURL(r)
+	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken)
+	if err != nil {
+		return nil, err
+	}
+	var pluginTools []store.PluginAITool
+	if plugins, err := s.store.ListPlugins(r.Context(), ""); err == nil {
+		for _, p := range plugins {
+			if p.Enabled && len(p.AITools) > 0 {
+				pluginTools = append(pluginTools, p.AITools...)
+			}
+		}
+	}
+	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
+	skillCtx := openapi.SkillContext{
+		PublicURL:    publicURL,
+		RawToken:     rawToken,
+		Cluster:      cluster,
+		Team:         team,
+		Space:        space,
+		Member:       member,
+		Permissions:  perms,
+		VaultSecrets: vaultSecrets,
+		PluginTools:  pluginTools,
+	}
+	skillZH := openapi.RenderSkillMarkdown(skillCtx, "zh")
+	skillEN := openapi.RenderSkillMarkdown(skillCtx, "en")
+	zipBytes, _ := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
+
+	return map[string]any{
+		"token":           tok,
+		"rawToken":        rawToken,
+		"kubeconfigYaml":  kubeconfigYAML,
+		"skillMd":         skillZH,
+		"skillMdEn":       skillEN,
+		"aiAccessPackB64": base64.StdEncoding.EncodeToString(zipBytes),
+		"openApiUrl":      publicURL + "/openapi/v1",
+		"mcpUrl":          publicURL + "/mcp",
+	}, nil
+}
+
+// --- 6. CSV Batch Member Import & 1-Click Instant Offboarding ---
+
+func (s *Server) handleImportMembersCSV(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	var req struct {
+		CSVText       string `json:"csvText"`
+		DefaultTeamID string `json:"defaultTeamId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(req.CSVText) == "" {
+		writeErr(w, http.StatusBadRequest, "csvText is required")
+		return
+	}
+	defTeamID := strings.TrimSpace(req.DefaultTeamID)
+	if isTeamLead(me) {
+		defTeamID = me.TeamID
+	}
+	if defTeamID == "" {
+		defTeamID = "default"
+	}
+	teams, _ := s.store.ListTeams(r.Context())
+	teamByName := map[string]string{}
+	for _, t := range teams {
+		teamByName[strings.ToLower(t.Name)] = t.ID
+		teamByName[strings.ToLower(t.ID)] = t.ID
+	}
+
+	reader := csv.NewReader(strings.NewReader(req.CSVText))
+	reader.FieldsPerRecord = -1
+	rows, err := reader.ReadAll()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("parse csv failed: %v", err))
+		return
+	}
+
+	created := 0
+	skipped := 0
+	var errs []string
+	for i, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		username := strings.TrimSpace(row[0])
+		if username == "" || strings.EqualFold(username, "username") || strings.HasPrefix(username, "#") {
+			continue
+		}
+		display := username
+		if len(row) > 1 && strings.TrimSpace(row[1]) != "" {
+			display = strings.TrimSpace(row[1])
+		}
+		teamID := defTeamID
+		if len(row) > 2 && strings.TrimSpace(row[2]) != "" && !isTeamLead(me) {
+			if tid, ok := teamByName[strings.ToLower(strings.TrimSpace(row[2]))]; ok {
+				teamID = tid
+			}
+		}
+		role := "dev"
+		if len(row) > 3 && strings.TrimSpace(row[3]) != "" {
+			rVal := strings.ToLower(strings.TrimSpace(row[3]))
+			if rVal == "dev" || rVal == "pm" || rVal == "qa" || (rVal == "lead" && isGlobalAdmin(me)) {
+				role = rVal
+			}
+		}
+
+		if _, err := s.store.GetMemberByUsername(r.Context(), username); err == nil {
+			skipped++
+			continue
+		}
+		m := &store.Member{
+			ID:          uuid.NewString(),
+			Username:    username,
+			DisplayName: display,
+			TeamID:      teamID,
+			Role:        role,
+			CanLogin:    false,
+		}
+		if err := s.store.CreateMember(r.Context(), m); err != nil {
+			errs = append(errs, fmt.Sprintf("line %d (%s): %v", i+1, username, err))
+			continue
+		}
+		created++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created": created,
+		"skipped": skipped,
+		"errors":  errs,
+	})
+}
+
+func (s *Server) handleOffboardMember(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if id == me.UserID {
+		writeErr(w, http.StatusBadRequest, "cannot offboard your own currently signed-in account")
+		return
+	}
+	m, err := s.store.GetMemberByID(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if isTeamLead(me) && m.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only offboard members in their own team")
+		return
+	}
+
+	m.Disabled = true
+	m.CanLogin = false
+	if err := s.store.UpdateMember(r.Context(), m); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = s.store.DeleteSessionsByMemberID(r.Context(), m.ID)
+
+	revoked := 0
+	if toks, err := s.store.ListKubeconfigTokens(r.Context(), m.ID, ""); err == nil {
+		for _, tk := range toks {
+			if !tk.Revoked {
+				if err := s.store.RevokeKubeconfigToken(r.Context(), tk.ID); err == nil {
+					revoked++
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"memberId":      m.ID,
+		"username":      m.Username,
+		"disabled":      true,
+		"revokedTokens": revoked,
+	})
+}
+
+// --- 7. Enterprise SSO Config (Feishu / DingTalk / WeCom / OIDC) ---
+
+func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "global platform admin permission required")
+		return
+	}
+	cfg, err := s.store.GetSSOConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleSaveSSOConfig(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "global platform admin permission required")
+		return
+	}
+	prev, _ := s.store.GetSSOConfig(r.Context())
+	var req struct {
+		Provider      string `json:"provider"`
+		Enabled       bool   `json:"enabled"`
+		IssuerURL     string `json:"issuerUrl"`
+		ClientID      string `json:"clientId"`
+		ClientSecret  string `json:"clientSecret"`
+		DefaultTeamID string `json:"defaultTeamId"`
+		AutoCreate    bool   `json:"autoCreate"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	secret := strings.TrimSpace(req.ClientSecret)
+	if secret == "" && prev != nil {
+		secret = prev.ClientSecret
+	}
+	cfg := &store.SSOConfig{
+		Provider:      strings.ToLower(strings.TrimSpace(req.Provider)),
+		Enabled:       req.Enabled,
+		IssuerURL:     strings.TrimSpace(req.IssuerURL),
+		ClientID:      strings.TrimSpace(req.ClientID),
+		ClientSecret:  secret,
+		HasSecret:     secret != "",
+		DefaultTeamID: strings.TrimSpace(req.DefaultTeamID),
+		AutoCreate:    req.AutoCreate,
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = "disabled"
+	}
+	if cfg.DefaultTeamID == "" {
+		cfg.DefaultTeamID = "default"
+	}
+	if err := s.store.SaveSSOConfig(r.Context(), cfg); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}

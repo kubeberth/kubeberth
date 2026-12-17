@@ -1,0 +1,764 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/kubeberth/kubeberth/internal/events"
+	"github.com/kubeberth/kubeberth/internal/k8s"
+	"github.com/kubeberth/kubeberth/internal/store"
+)
+
+// --- Module A: Release Tracks & Immutable App Releases (Dev -> Test -> Prod + Helm Chart Export) ---
+
+func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	teamID := r.URL.Query().Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
+	tracks, err := s.store.ListReleaseTracks(r.Context(), teamID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	spaces, _ := s.store.ListSpaces(r.Context(), "", "")
+	spaceMap := map[string]*store.Space{}
+	for _, sp := range spaces {
+		spaceMap[sp.ID] = sp
+	}
+
+	type trackView struct {
+		*store.ReleaseTrack
+		DevSpaceName  string              `json:"devSpaceName,omitempty"`
+		DevNamespace  string              `json:"devNamespace,omitempty"`
+		TestSpaceName string              `json:"testSpaceName,omitempty"`
+		TestNamespace string              `json:"testNamespace,omitempty"`
+		ProdSpaceName string              `json:"prodSpaceName,omitempty"`
+		ProdNamespace string              `json:"prodNamespace,omitempty"`
+		ProdFrozen    bool                `json:"prodFrozen,omitempty"`
+		Releases      []*store.AppRelease `json:"releases"`
+	}
+
+	out := make([]trackView, 0, len(tracks))
+	for _, tr := range tracks {
+		tr.TeamName = teamNames[tr.TeamID]
+		rels, _ := s.store.ListAppReleases(r.Context(), tr.ID)
+		if rels == nil {
+			rels = []*store.AppRelease{}
+		}
+		// Strip bulky manifestYaml in list payloads to keep swimlane snappy
+		slimRels := make([]*store.AppRelease, 0, len(rels))
+		for _, rel := range rels {
+			cp := *rel
+			cp.ManifestYAML = ""
+			slimRels = append(slimRels, &cp)
+		}
+		tv := trackView{ReleaseTrack: tr, Releases: slimRels}
+		if sp := spaceMap[tr.DevSpaceID]; sp != nil {
+			tv.DevSpaceName = sp.Name
+			tv.DevNamespace = sp.Namespace
+		}
+		if sp := spaceMap[tr.TestSpaceID]; sp != nil {
+			tv.TestSpaceName = sp.Name
+			tv.TestNamespace = sp.Namespace
+		}
+		if sp := spaceMap[tr.ProdSpaceID]; sp != nil {
+			tv.ProdSpaceName = sp.Name
+			tv.ProdNamespace = sp.Namespace
+			tv.ProdFrozen = sp.Frozen
+		}
+		out = append(out, tv)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleCreateReleaseTrack(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	var req struct {
+		Name            string           `json:"name"`
+		Description     string           `json:"description"`
+		TeamID          string           `json:"teamId"`
+		DevSpaceID      string           `json:"devSpaceId"`
+		TestSpaceID     string           `json:"testSpaceId"`
+		ProdSpaceID     string           `json:"prodSpaceId"`
+		TestOverlay     store.EnvOverlay `json:"testOverlay"`
+		ProdOverlay     store.EnvOverlay `json:"prodOverlay"`
+		RequireTestPass *bool            `json:"requireTestPass"`
+		AutoFreezeProd  *bool            `json:"autoFreezeProd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || req.DevSpaceID == "" {
+		writeErr(w, http.StatusBadRequest, "name and devSpaceId are required")
+		return
+	}
+	devSp, err := s.store.GetSpace(r.Context(), req.DevSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "dev space not found")
+		return
+	}
+	teamID := strings.TrimSpace(req.TeamID)
+	if teamID == "" {
+		teamID = devSp.TeamID
+	}
+	if isTeamLead(me) && teamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only create release tracks in their own team")
+		return
+	}
+	reqTestPass := true
+	if req.RequireTestPass != nil {
+		reqTestPass = *req.RequireTestPass
+	}
+	autoFreeze := true
+	if req.AutoFreezeProd != nil {
+		autoFreeze = *req.AutoFreezeProd
+	}
+	tr := &store.ReleaseTrack{
+		ID:              "trk-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Name:            req.Name,
+		Description:     strings.TrimSpace(req.Description),
+		TeamID:          teamID,
+		DevSpaceID:      req.DevSpaceID,
+		TestSpaceID:     strings.TrimSpace(req.TestSpaceID),
+		ProdSpaceID:     strings.TrimSpace(req.ProdSpaceID),
+		TestOverlay:     req.TestOverlay,
+		ProdOverlay:     req.ProdOverlay,
+		RequireTestPass: reqTestPass,
+		AutoFreezeProd:  autoFreeze,
+		CreatedBy:       me.Username,
+	}
+	if err := s.store.CreateReleaseTrack(r.Context(), tr); err != nil {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("create release track failed: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusCreated, tr)
+}
+
+func (s *Server) handleUpdateReleaseTrack(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead cannot modify another team's release track")
+		return
+	}
+	var req struct {
+		Name            string            `json:"name"`
+		Description     *string           `json:"description"`
+		DevSpaceID      string            `json:"devSpaceId"`
+		TestSpaceID     *string           `json:"testSpaceId"`
+		ProdSpaceID     *string           `json:"prodSpaceId"`
+		TestOverlay     *store.EnvOverlay `json:"testOverlay"`
+		ProdOverlay     *store.EnvOverlay `json:"prodOverlay"`
+		RequireTestPass *bool             `json:"requireTestPass"`
+		AutoFreezeProd  *bool             `json:"autoFreezeProd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(req.Name) != "" {
+		tr.Name = strings.TrimSpace(req.Name)
+	}
+	if req.Description != nil {
+		tr.Description = strings.TrimSpace(*req.Description)
+	}
+	if strings.TrimSpace(req.DevSpaceID) != "" {
+		tr.DevSpaceID = strings.TrimSpace(req.DevSpaceID)
+	}
+	if req.TestSpaceID != nil {
+		tr.TestSpaceID = strings.TrimSpace(*req.TestSpaceID)
+	}
+	if req.ProdSpaceID != nil {
+		tr.ProdSpaceID = strings.TrimSpace(*req.ProdSpaceID)
+	}
+	if req.TestOverlay != nil {
+		tr.TestOverlay = *req.TestOverlay
+	}
+	if req.ProdOverlay != nil {
+		tr.ProdOverlay = *req.ProdOverlay
+	}
+	if req.RequireTestPass != nil {
+		tr.RequireTestPass = *req.RequireTestPass
+	}
+	if req.AutoFreezeProd != nil {
+		tr.AutoFreezeProd = *req.AutoFreezeProd
+	}
+	if err := s.store.UpdateReleaseTrack(r.Context(), tr); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tr)
+}
+
+func (s *Server) handleDeleteReleaseTrack(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead cannot delete another team's release track")
+		return
+	}
+	if err := s.store.DeleteReleaseTrack(r.Context(), tr.ID); err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleCutRelease(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only cut releases for their own team")
+		return
+	}
+	var req struct {
+		Version string `json:"version"`
+		Notes   string `json:"notes"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	ver := strings.TrimSpace(req.Version)
+	if ver == "" {
+		existing, _ := s.store.ListAppReleases(r.Context(), tr.ID)
+		ver = fmt.Sprintf("v1.0.%d", len(existing))
+	}
+	devSp, err := s.store.GetSpace(r.Context(), tr.DevSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "dev space not found")
+		return
+	}
+	devCluster, err := s.store.GetCluster(r.Context(), devSp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "dev cluster not found")
+		return
+	}
+
+	captured, err := s.k8sMgr.CaptureImmutableRelease(r.Context(), devCluster, devSp.Namespace)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("capture dev space release: %v", err))
+		return
+	}
+	if len(captured.Resources) == 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("dev space %s (ns/%s) has no capturable workloads, services, or configmaps", devSp.Name, devSp.Namespace))
+		return
+	}
+
+	rel := &store.AppRelease{
+		ID:           "rel-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		TrackID:      tr.ID,
+		TrackName:    tr.Name,
+		TeamID:       tr.TeamID,
+		Version:      ver,
+		Notes:        strings.TrimSpace(req.Notes),
+		ManifestYAML: captured.ManifestYAML,
+		Images:       captured.Images,
+		Resources:    captured.Resources,
+		HasMigration: captured.HasMigration,
+		CurrentStage: "dev",
+		TestStatus:   "pending",
+		ProdStatus:   "pending",
+		CreatedBy:    me.Username,
+	}
+	if err := s.store.CreateAppRelease(r.Context(), rel); err != nil {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("save release failed: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusCreated, rel)
+}
+
+func (s *Server) handleGetAppRelease(w http.ResponseWriter, r *http.Request) {
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	me := identityFromCtx(r.Context())
+	if isTeamLead(me) && rel.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	writeJSON(w, http.StatusOK, rel)
+}
+
+func (s *Server) handleDiffRelease(w http.ResponseWriter, r *http.Request) {
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	stage := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("stage")))
+	if stage == "" {
+		stage = "test"
+	}
+	var targetSpaceID string
+	var overlay store.EnvOverlay
+	switch stage {
+	case "test":
+		targetSpaceID = tr.TestSpaceID
+		overlay = tr.TestOverlay
+	case "prod":
+		targetSpaceID = tr.ProdSpaceID
+		overlay = tr.ProdOverlay
+	default:
+		writeErr(w, http.StatusBadRequest, "stage must be test or prod")
+		return
+	}
+	if targetSpaceID == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("track %q does not have a %s space bound", tr.Name, stage))
+		return
+	}
+	sp, err := s.store.GetSpace(r.Context(), targetSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "target space not found")
+		return
+	}
+	cl, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "target cluster not found")
+		return
+	}
+	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, overlay, sp.Namespace)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("apply %s overlay: %v", stage, err))
+		return
+	}
+	diffs, err := s.k8sMgr.DiffReleaseAgainstSpace(r.Context(), cl, sp.Namespace, rendered)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("diff target space: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stage":           stage,
+		"targetSpaceName": sp.Name,
+		"targetNamespace": sp.Namespace,
+		"clusterName":     cl.Name,
+		"overlay":         overlay,
+		"renderedYaml":    rendered,
+		"diffs":           diffs,
+	})
+}
+
+func (s *Server) handlePromoteReleaseToTest(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if tr.TestSpaceID == "" {
+		writeErr(w, http.StatusBadRequest, "no Test Space bound to this release track")
+		return
+	}
+	testSp, err := s.store.GetSpace(r.Context(), tr.TestSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "test space not found")
+		return
+	}
+	testCluster, err := s.store.GetCluster(r.Context(), testSp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "test cluster not found")
+		return
+	}
+	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.TestOverlay, testSp.Namespace)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("apply test overlay: %v", err))
+		return
+	}
+	applied, appliedRes, err := s.k8sMgr.DeployReleaseToSpace(r.Context(), testCluster, testSp.Namespace, rendered)
+	if err != nil {
+		rel.TestStatus = "failed"
+		_ = s.store.UpdateAppRelease(r.Context(), rel)
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("deploy to test space: %v", err))
+		return
+	}
+	rel.CurrentStage = "test"
+	rel.TestStatus = "deployed"
+	rel.TestVerifiedBy = ""
+	rel.TestVerifiedAt = nil
+	if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.eventBus != nil {
+		s.eventBus.Publish(r.Context(), events.EventReleaseDeployed, map[string]any{
+			"releaseId": rel.ID,
+			"trackName": tr.Name,
+			"version":   rel.Version,
+			"stage":     "test",
+			"space":     testSp.Name,
+			"namespace": testSp.Namespace,
+			"actor":     me.Username,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"release":   rel,
+		"applied":   applied,
+		"resources": appliedRes,
+	})
+}
+
+func (s *Server) handleVerifyReleaseTest(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	if isTeamLead(me) && rel.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if rel.TestStatus != "deployed" && rel.TestStatus != "verified" {
+		writeErr(w, http.StatusBadRequest, "release must be deployed to Test before QA sign-off")
+		return
+	}
+	now := time.Now().UTC()
+	rel.TestStatus = "verified"
+	rel.TestVerifiedBy = me.Username
+	rel.TestVerifiedAt = &now
+	if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rel)
+}
+
+func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if tr.ProdSpaceID == "" {
+		writeErr(w, http.StatusBadRequest, "no Prod Space bound to this release track")
+		return
+	}
+	if tr.RequireTestPass && tr.TestSpaceID != "" && rel.TestStatus != "verified" {
+		writeErr(w, http.StatusBadRequest, "QA verification in Test Space is required before promoting to Prod")
+		return
+	}
+	prodSp, err := s.store.GetSpace(r.Context(), tr.ProdSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "prod space not found")
+		return
+	}
+	prodCluster, err := s.store.GetCluster(r.Context(), prodSp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "prod cluster not found")
+		return
+	}
+	teamName := prodSp.TeamName
+	if t, err := s.store.GetTeam(r.Context(), prodSp.TeamID); err == nil {
+		teamName = t.Name
+	}
+
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = fmt.Sprintf("Promote release %s (%s) to Production Space %s", tr.Name, rel.Version, prodSp.Name)
+	}
+
+	// Mandatory 🔴 Red-Light Approval Request in existing Approvals Queue!
+	reqObj := &store.ResourceRequest{
+		ID:             "req-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Type:           "release_prod",
+		Status:         "pending",
+		RiskTier:       "red",
+		ClusterID:      prodCluster.ID,
+		ClusterName:    prodCluster.Name,
+		TeamID:         prodSp.TeamID,
+		TeamName:       teamName,
+		SpaceID:        prodSp.ID,
+		SpaceName:      prodSp.Name,
+		Namespace:      prodSp.Namespace,
+		MemberID:       me.UserID,
+		Username:       me.Username,
+		Reason:         reason,
+		ReleaseID:      rel.ID,
+		ReleaseVersion: rel.Version,
+		TrackName:      tr.Name,
+	}
+	if err := s.store.CreateResourceRequest(r.Context(), reqObj); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	rel.ProdStatus = "approval_pending"
+	rel.ProdApprovalRequestID = reqObj.ID
+	_ = s.store.UpdateAppRelease(r.Context(), rel)
+
+	if s.eventBus != nil {
+		s.eventBus.Publish(r.Context(), events.EventRequestCreated, reqObj)
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"release": rel,
+		"request": reqObj,
+		"message": "Production promotion submitted to Approvals Queue (Red-light mandatory gate)",
+	})
+}
+
+// executeApprovedProdRelease is invoked inside handleApproveRequest when a release_prod request is approved.
+// It auto-captures a pre-deploy snapshot, applies ProdOverlay (isolating Vault Secrets), deploys to Prod Space,
+// and enables Production Lock (Freeze) if AutoFreezeProd is set.
+func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.ResourceRequest, approver string) error {
+	rel, err := s.store.GetAppRelease(ctx, reqObj.ReleaseID)
+	if err != nil {
+		return fmt.Errorf("release %s not found: %w", reqObj.ReleaseID, err)
+	}
+	tr, err := s.store.GetReleaseTrack(ctx, rel.TrackID)
+	if err != nil {
+		return fmt.Errorf("release track %s not found: %w", rel.TrackID, err)
+	}
+	prodSp, err := s.store.GetSpace(ctx, tr.ProdSpaceID)
+	if err != nil {
+		return fmt.Errorf("prod space not found: %w", err)
+	}
+	prodCluster, err := s.store.GetCluster(ctx, prodSp.ClusterID)
+	if err != nil {
+		return fmt.Errorf("prod cluster not found: %w", err)
+	}
+
+	// 1. Auto-capture pre-deploy Prod SpaceSnapshot for instant 10-second rollback!
+	if prevYAML, prevCount, err := s.k8sMgr.CaptureSpaceSnapshot(ctx, prodCluster, prodSp.Namespace); err == nil {
+		snap := &store.SpaceSnapshot{
+			ID:            "snap-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+			SpaceID:       prodSp.ID,
+			ClusterID:     prodCluster.ID,
+			Namespace:     prodSp.Namespace,
+			Label:         fmt.Sprintf("pre-%s-%s", k8s.SanitizeName(tr.Name), rel.Version),
+			Note:          fmt.Sprintf("Auto pre-deploy snapshot before promoting %s %s to Prod", tr.Name, rel.Version),
+			ResourceCount: prevCount,
+			ManifestYAML:  prevYAML,
+			CreatedBy:     approver,
+		}
+		if err := s.store.CreateSpaceSnapshot(ctx, snap); err == nil {
+			rel.ProdPreSnapshotID = snap.ID
+		}
+	}
+
+	// 2. Apply deterministic ProdOverlay (replicas, limits, gateway host, VaultSecretMap!)
+	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, prodSp.Namespace)
+	if err != nil {
+		rel.ProdStatus = "failed"
+		_ = s.store.UpdateAppRelease(ctx, rel)
+		return fmt.Errorf("apply prod overlay: %w", err)
+	}
+
+	// 3. Deploy to Prod Space (runs pre-upgrade migration Jobs first)
+	if _, _, err := s.k8sMgr.DeployReleaseToSpace(ctx, prodCluster, prodSp.Namespace, rendered); err != nil {
+		rel.ProdStatus = "failed"
+		_ = s.store.UpdateAppRelease(ctx, rel)
+		return fmt.Errorf("deploy to prod space: %w", err)
+	}
+
+	// 4. Auto-Freeze Prod Space (Production Lock) so AI kubeconfigs cannot directly mutate prod
+	if tr.AutoFreezeProd && !prodSp.Frozen {
+		prodSp.Frozen = true
+		_ = s.store.UpdateSpace(ctx, prodSp)
+	}
+
+	now := time.Now().UTC()
+	rel.CurrentStage = "prod"
+	rel.ProdStatus = "deployed"
+	rel.ProdDeployedBy = approver
+	rel.ProdDeployedAt = &now
+	if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
+		return err
+	}
+
+	reqObj.ResourceName = fmt.Sprintf("%s@%s", tr.Name, rel.Version)
+	if tr.ProdOverlay.GatewayHost != "" {
+		reqObj.AccessURL = "http://" + tr.ProdOverlay.GatewayHost
+	}
+
+	if s.eventBus != nil {
+		s.eventBus.Publish(ctx, events.EventReleaseDeployed, map[string]any{
+			"releaseId":     rel.ID,
+			"trackName":     tr.Name,
+			"version":       rel.Version,
+			"stage":         "prod",
+			"space":         prodSp.Name,
+			"namespace":     prodSp.Namespace,
+			"preSnapshotId": rel.ProdPreSnapshotID,
+			"frozen":        prodSp.Frozen,
+			"approver":      approver,
+		})
+	}
+	return nil
+}
+
+func (s *Server) handleRollbackReleaseProd(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if rel.ProdPreSnapshotID == "" {
+		writeErr(w, http.StatusBadRequest, "no pre-deploy snapshot recorded for this release")
+		return
+	}
+	snap, err := s.store.GetSpaceSnapshot(r.Context(), rel.ProdPreSnapshotID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "pre-deploy snapshot not found")
+		return
+	}
+	prodSp, err := s.store.GetSpace(r.Context(), tr.ProdSpaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "prod space not found")
+		return
+	}
+	prodCluster, err := s.store.GetCluster(r.Context(), prodSp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "prod cluster not found")
+		return
+	}
+	applied, err := s.k8sMgr.RollbackSpaceSnapshot(r.Context(), prodCluster, prodSp.Namespace, snap.ManifestYAML)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("rollback prod snapshot: %v", err))
+		return
+	}
+	rel.ProdStatus = "rolled_back"
+	_ = s.store.UpdateAppRelease(r.Context(), rel)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"release":          rel,
+		"snapshotId":       snap.ID,
+		"restoredCount":    applied,
+		"snapshotLabel":    snap.Label,
+		"originalResCount": snap.ResourceCount,
+	})
+}
+
+func (s *Server) handleExportReleaseHelm(w http.ResponseWriter, r *http.Request) {
+	rel, err := s.store.GetAppRelease(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release not found")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	me := identityFromCtx(r.Context())
+	if isTeamLead(me) && tr.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	stage := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("stage")))
+	rendered := rel.ManifestYAML
+	switch stage {
+	case "prod":
+		rendered, _ = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, "default")
+	case "test":
+		rendered, _ = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.TestOverlay, "default")
+	}
+
+	tgz, err := k8s.ExportReleaseAsHelmChart(tr.Name, rel.Version, tr.Description, rendered, rel.Images)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("export helm chart: %v", err))
+		return
+	}
+	fileName := fmt.Sprintf("%s-%s.tgz", k8s.SanitizeName(tr.Name), strings.TrimPrefix(rel.Version, "v"))
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(tgz)
+}

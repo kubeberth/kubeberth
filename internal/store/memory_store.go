@@ -30,28 +30,38 @@ type MemoryStore struct {
 	requests     map[string]*ResourceRequest
 	charts       map[string]*ChartRecord
 	attributions map[string]*ResourceAttribution
-	plugins      map[string]*Plugin
-	audits       []*AuditEvent
-	auditSeq     atomic.Int64
-	metrics      []*MetricPoint
-	metricSeq    atomic.Int64
+	plugins        map[string]*Plugin
+	releaseTracks  map[string]*ReleaseTrack
+	appReleases    map[string]*AppRelease
+	spaceTemplates map[string]*SpaceTemplate
+	teamInvites    map[string]*TeamInvite
+	ssoConfig      *SSOConfig
+	audits         []*AuditEvent
+	auditSeq       atomic.Int64
+	metrics        []*MetricPoint
+	metricSeq      atomic.Int64
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		teams:        map[string]*Team{},
-		members:      map[string]*Member{},
-		sessions:     map[string]memSession{},
-		clusters:     map[string]*Cluster{},
-		spaces:       map[string]*Space{},
-		snapshots:    map[string]*SpaceSnapshot{},
-		registries:   map[string]*RegistryConfig{},
-		builds:       map[string]*BuildRecord{},
-		tokens:       map[string]*KubeconfigToken{},
-		requests:     map[string]*ResourceRequest{},
-		charts:       map[string]*ChartRecord{},
-		attributions: map[string]*ResourceAttribution{},
-		plugins:      map[string]*Plugin{},
+		teams:          map[string]*Team{},
+		members:        map[string]*Member{},
+		sessions:       map[string]memSession{},
+		clusters:       map[string]*Cluster{},
+		spaces:         map[string]*Space{},
+		snapshots:      map[string]*SpaceSnapshot{},
+		registries:     map[string]*RegistryConfig{},
+		builds:         map[string]*BuildRecord{},
+		tokens:         map[string]*KubeconfigToken{},
+		requests:       map[string]*ResourceRequest{},
+		charts:         map[string]*ChartRecord{},
+		attributions:   map[string]*ResourceAttribution{},
+		plugins:        map[string]*Plugin{},
+		releaseTracks:  map[string]*ReleaseTrack{},
+		appReleases:    map[string]*AppRelease{},
+		spaceTemplates: map[string]*SpaceTemplate{},
+		teamInvites:    map[string]*TeamInvite{},
+		ssoConfig:      &SSOConfig{Provider: "disabled", DefaultTeamID: "default", AutoCreate: true},
 	}
 }
 
@@ -953,4 +963,265 @@ func (m *MemoryStore) ListMetricPoints(ctx context.Context, clusterID string, li
 		out = out[len(out)-limit:]
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) DeleteSessionsByMemberID(ctx context.Context, memberID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, v := range m.sessions {
+		if v.memberID == memberID {
+			delete(m.sessions, k)
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) CreateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	tr.CreatedAt, tr.UpdatedAt = now, now
+	cp := *tr
+	m.releaseTracks[tr.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.releaseTracks[tr.ID]; !ok {
+		return ErrNotFound
+	}
+	tr.UpdatedAt = time.Now().UTC()
+	cp := *tr
+	m.releaseTracks[tr.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetReleaseTrack(ctx context.Context, id string) (*ReleaseTrack, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tr, ok := m.releaseTracks[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *tr
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListReleaseTracks(ctx context.Context, teamID string) ([]*ReleaseTrack, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*ReleaseTrack, 0)
+	for _, tr := range m.releaseTracks {
+		if teamID != "" && tr.TeamID != teamID {
+			continue
+		}
+		cp := *tr
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteReleaseTrack(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.releaseTracks[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.releaseTracks, id)
+	for rid, rel := range m.appReleases {
+		if rel.TrackID == id {
+			delete(m.appReleases, rid)
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) CreateAppRelease(ctx context.Context, rel *AppRelease) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	rel.CreatedAt, rel.UpdatedAt = now, now
+	cp := *rel
+	m.appReleases[rel.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateAppRelease(ctx context.Context, rel *AppRelease) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prev, ok := m.appReleases[rel.ID]
+	if !ok {
+		return ErrNotFound
+	}
+	rel.UpdatedAt = time.Now().UTC()
+	cp := *rel
+	if cp.ManifestYAML == "" {
+		cp.ManifestYAML = prev.ManifestYAML
+	}
+	m.appReleases[rel.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetAppRelease(ctx context.Context, id string) (*AppRelease, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rel, ok := m.appReleases[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *rel
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListAppReleases(ctx context.Context, trackID string) ([]*AppRelease, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*AppRelease, 0)
+	for _, rel := range m.appReleases {
+		if trackID != "" && rel.TrackID != trackID {
+			continue
+		}
+		cp := *rel
+		cp.ManifestYAML = ""
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) CreateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	tpl.CreatedAt, tpl.UpdatedAt = now, now
+	cp := *tpl
+	m.spaceTemplates[tpl.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.spaceTemplates[tpl.ID]; !ok {
+		return ErrNotFound
+	}
+	tpl.UpdatedAt = time.Now().UTC()
+	cp := *tpl
+	m.spaceTemplates[tpl.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetSpaceTemplate(ctx context.Context, id string) (*SpaceTemplate, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tpl, ok := m.spaceTemplates[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *tpl
+	return &cp, nil
+}
+
+func (m *MemoryStore) ListSpaceTemplates(ctx context.Context, teamID string) ([]*SpaceTemplate, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*SpaceTemplate, 0)
+	for _, tpl := range m.spaceTemplates {
+		if teamID != "" && tpl.TeamID != "" && tpl.TeamID != teamID {
+			continue
+		}
+		cp := *tpl
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteSpaceTemplate(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.spaceTemplates[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.spaceTemplates, id)
+	return nil
+}
+
+func (m *MemoryStore) CreateTeamInvite(ctx context.Context, inv *TeamInvite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inv.CreatedAt = time.Now().UTC()
+	cp := *inv
+	m.teamInvites[inv.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) UpdateTeamInvite(ctx context.Context, inv *TeamInvite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teamInvites[inv.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *inv
+	m.teamInvites[inv.ID] = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetTeamInviteByCode(ctx context.Context, code string) (*TeamInvite, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, inv := range m.teamInvites {
+		if inv.Code == code {
+			cp := *inv
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) ListTeamInvites(ctx context.Context, teamID string) ([]*TeamInvite, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*TeamInvite, 0)
+	for _, inv := range m.teamInvites {
+		if teamID != "" && inv.TeamID != teamID {
+			continue
+		}
+		cp := *inv
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteTeamInvite(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teamInvites[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.teamInvites, id)
+	return nil
+}
+
+func (m *MemoryStore) GetSSOConfig(ctx context.Context) (*SSOConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cp := *m.ssoConfig
+	return &cp, nil
+}
+
+func (m *MemoryStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *cfg
+	if cp.ClientSecret == "" && m.ssoConfig != nil {
+		cp.ClientSecret = m.ssoConfig.ClientSecret
+	}
+	cp.HasSecret = cp.ClientSecret != ""
+	m.ssoConfig = &cp
+	return nil
 }

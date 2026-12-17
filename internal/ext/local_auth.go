@@ -58,11 +58,13 @@ func (p *LocalAuthProvider) EnsureDefaults(ctx context.Context, defaultUser, def
 	if count > 0 {
 		return "", "", false, nil
 	}
+	// v0.3.0: Do NOT auto-generate a random admin password when none is specified on CLI.
+	// Instead, let the user register the first administrator cleanly in the Web UI (/api/v1/auth/setup).
+	if strings.TrimSpace(defaultPass) == "" {
+		return "", "", false, nil
+	}
 	if defaultUser == "" {
 		defaultUser = "admin"
-	}
-	if defaultPass == "" {
-		defaultPass = "kb-" + RandomHex(6)
 	}
 	hash, err := HashPassword(defaultPass)
 	if err != nil {

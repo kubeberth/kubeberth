@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   Moon,
   Puzzle,
+  Rocket,
   Search,
   Server,
   ShieldCheck,
@@ -173,6 +174,7 @@ export const CommandPalette: React.FC<{
     const navs = [
       { id: 'nav-overview', title: t.nav.overview, tab: 'overview', icon: <LayoutDashboard className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-spaces', title: t.nav.spaces, tab: 'spaces', icon: <Layers className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-releases', title: t.nav.releases, tab: 'releases', icon: <Rocket className="w-4 h-4 text-rose-500" /> },
       { id: 'nav-approvals', title: `${t.nav.approvals} (${pendingRequests.length})`, tab: 'approvals', icon: <CheckSquare className="w-4 h-4 text-amber-500" /> },
       { id: 'nav-pools', title: t.nav.pools, tab: 'pools', icon: <Database className="w-4 h-4 text-cyan-500" /> },
       { id: 'nav-clusters', title: t.nav.clusters, tab: 'clusters', icon: <Server className="w-4 h-4 text-emerald-500" /> },

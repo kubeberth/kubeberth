@@ -12,6 +12,7 @@ import {
   LogOut,
   Moon,
   Puzzle,
+  Rocket,
   Server,
   Sun,
   Users,
@@ -31,6 +32,8 @@ import { ThemeProvider, useTheme } from './theme';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { SpacesView } from './components/SpacesView';
+import { ReleasesView } from './components/ReleasesView';
+import { PortalView } from './components/PortalView';
 import { ApprovalsView } from './components/ApprovalsView';
 import { ResourcePoolsView } from './components/ResourcePoolsView';
 import { ClustersView } from './components/ClustersView';
@@ -38,12 +41,17 @@ import { TeamsAccessView } from './components/TeamsAccessView';
 import { PluginsView } from './components/PluginsView';
 import { CommandPalette } from './components/ui/Primitives';
 
-const VALID_TABS = new Set(['overview', 'spaces', 'approvals', 'pools', 'clusters', 'teams', 'plugins']);
+const VALID_TABS = new Set(['overview', 'spaces', 'releases', 'approvals', 'pools', 'clusters', 'teams', 'plugins', 'portal']);
 
-function parseHashRoute(): { tab: string; spaceId?: string } {
+function parseHashRoute(): { tab: string; spaceId?: string; inviteCode?: string } {
   const raw = window.location.hash.replace(/^#\/?/, '').trim();
   if (!raw) return { tab: 'overview' };
-  const parts = raw.split('/').filter(Boolean);
+  const [pathPart, queryPart] = raw.split('?');
+  const params = new URLSearchParams(queryPart || '');
+  const parts = pathPart.split('/').filter(Boolean);
+  if (parts[0] === 'portal') {
+    return { tab: 'portal', inviteCode: params.get('invite') || undefined };
+  }
   if (parts[0] === 'spaces' && parts[1]) {
     return { tab: 'spaces', spaceId: parts[1] };
   }
@@ -61,6 +69,7 @@ function Shell() {
 
   const initRoute = useMemo(() => parseHashRoute(), []);
   const [activeTab, setActiveTabState] = useState<string>(initRoute.tab);
+  const [inviteCode, setInviteCode] = useState<string | undefined>(initRoute.inviteCode);
   const [selectedClusterId, setSelectedClusterId] = useState<string>('');
   const [preselectSpaceForPack, setPreselectSpaceForPack] = useState<string | undefined>(undefined);
   const [jumpSpaceId, setJumpSpaceId] = useState<string | undefined>(initRoute.spaceId);
@@ -87,6 +96,7 @@ function Shell() {
       const r = parseHashRoute();
       setActiveTabState(r.tab);
       if (r.spaceId) setJumpSpaceId(r.spaceId);
+      if (r.inviteCode) setInviteCode(r.inviteCode);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -164,30 +174,50 @@ function Shell() {
     );
   }
 
-  if (!user) {
+  // Standalone Employee Self-Service Portal (#/portal or non-admin employee role)
+  if (activeTab === 'portal' || (user && user.role !== 'admin' && user.role !== 'ops' && user.role !== 'lead')) {
     return (
-      <LoginScreen
-        onSuccess={async (u) => {
-          setUser(u);
-          await loadGlobal();
+      <PortalView
+        inviteCodeFromUrl={inviteCode}
+        onBackToConsole={() => {
+          setActiveTab('overview');
         }}
       />
     );
   }
 
+  if (!user) {
+    return (
+      <LoginScreen
+        onSuccess={async (u) => {
+          setUser(u);
+          if (u.role === 'admin' || u.role === 'ops' || u.role === 'lead') {
+            await loadGlobal();
+          }
+        }}
+        onGoPortal={() => setActiveTab('portal')}
+      />
+    );
+  }
+
+  const isGlobalAdmin = user.role === 'admin' || user.role === 'ops';
+
   // Orthogonal 2-section Navigation: Workspace vs Infrastructure & Governance
   const workspaceNav = [
     { id: 'overview', label: t.nav.overview, icon: LayoutDashboard },
     { id: 'spaces', label: t.nav.spaces, icon: Layers },
+    { id: 'releases', label: t.nav.releases, icon: Rocket },
     { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length },
   ];
 
-  const infraNav = [
-    { id: 'pools', label: t.nav.pools, icon: Database },
-    { id: 'clusters', label: t.nav.clusters, icon: Server },
-    { id: 'teams', label: t.nav.teams, icon: Users },
-    { id: 'plugins', label: t.nav.plugins, icon: Puzzle },
-  ];
+  const infraNav = isGlobalAdmin
+    ? [
+        { id: 'pools', label: t.nav.pools, icon: Database },
+        { id: 'clusters', label: t.nav.clusters, icon: Server },
+        { id: 'teams', label: t.nav.teams, icon: Users },
+        { id: 'plugins', label: t.nav.plugins, icon: Puzzle },
+      ]
+    : [{ id: 'teams', label: t.nav.teams, icon: Users }];
 
   const activeGlobalPlugin = activeTab.startsWith('plugin:')
     ? globalPlugins.find((p) => `plugin:${p.id}` === activeTab)
@@ -453,6 +483,14 @@ function Shell() {
                   setPreselectSpaceForPack(spaceId);
                   setActiveTab('teams');
                 }}
+                onRefreshGlobal={loadGlobal}
+              />
+            )}
+            {activeTab === 'releases' && (
+              <ReleasesView
+                spaces={spaces}
+                teams={teams}
+                onNavigate={setActiveTab}
                 onRefreshGlobal={loadGlobal}
               />
             )}

@@ -33,6 +33,7 @@ type Repository interface {
 	CreateSession(ctx context.Context, tokenHash, memberID string, expiresAt time.Time) error
 	GetMemberBySessionHash(ctx context.Context, tokenHash string) (*Member, error)
 	DeleteSession(ctx context.Context, tokenHash string) error
+	DeleteSessionsByMemberID(ctx context.Context, memberID string) error
 
 	// Clusters
 	CreateCluster(ctx context.Context, c *Cluster) error
@@ -108,4 +109,32 @@ type Repository interface {
 	// Real Metrics Time-Series Snapshots
 	RecordMetricPoint(ctx context.Context, mp *MetricPoint) error
 	ListMetricPoints(ctx context.Context, clusterID string, limit int) ([]*MetricPoint, error)
+
+	// v0.3 Module A: Release Tracks & Immutable App Releases
+	CreateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error
+	UpdateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error
+	GetReleaseTrack(ctx context.Context, id string) (*ReleaseTrack, error)
+	ListReleaseTracks(ctx context.Context, teamID string) ([]*ReleaseTrack, error)
+	DeleteReleaseTrack(ctx context.Context, id string) error
+
+	CreateAppRelease(ctx context.Context, rel *AppRelease) error
+	UpdateAppRelease(ctx context.Context, rel *AppRelease) error
+	GetAppRelease(ctx context.Context, id string) (*AppRelease, error)
+	ListAppReleases(ctx context.Context, trackID string) ([]*AppRelease, error)
+
+	// v0.3 Module B: Space Templates, Team Invites & SSO Config
+	CreateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error
+	UpdateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error
+	GetSpaceTemplate(ctx context.Context, id string) (*SpaceTemplate, error)
+	ListSpaceTemplates(ctx context.Context, teamID string) ([]*SpaceTemplate, error)
+	DeleteSpaceTemplate(ctx context.Context, id string) error
+
+	CreateTeamInvite(ctx context.Context, inv *TeamInvite) error
+	UpdateTeamInvite(ctx context.Context, inv *TeamInvite) error
+	GetTeamInviteByCode(ctx context.Context, code string) (*TeamInvite, error)
+	ListTeamInvites(ctx context.Context, teamID string) ([]*TeamInvite, error)
+	DeleteTeamInvite(ctx context.Context, id string) error
+
+	GetSSOConfig(ctx context.Context) (*SSOConfig, error)
+	SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error
 }

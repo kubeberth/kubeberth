@@ -110,13 +110,24 @@ func (s *Server) setupRoutes() {
 
 	r.Route("/api/v1", func(api chi.Router) {
 		api.Get("/health", s.handleHealth)
+		api.Get("/auth/status", s.handleAuthStatus)
+		api.Post("/auth/setup", s.handleFirstBootSetup)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
+
+		// Public Employee Self-Service Invite Preview & Onboarding (v0.3 Module B)
+		api.Get("/portal/invite/{code}", s.handlePortalPreviewInvite)
+		api.Post("/portal/join", s.handlePortalJoin)
 
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
 
 			authed.Get("/auth/me", s.handleMe)
+
+			// Employee Self-Service Portal (accessible to dev/pm/qa/lead/admin)
+			authed.Get("/portal/me", s.handlePortalMe)
+			authed.Post("/portal/spaces", s.handlePortalVendSpace)
+			authed.Post("/portal/tokens/{id}/renew", s.handlePortalRenewToken)
 
 			// Usage Dashboard & Real Metrics Time-Series
 			authed.Get("/usage", s.handleUsageSummary)
@@ -128,15 +139,43 @@ func (s *Server) setupRoutes() {
 			authed.Put("/teams/{id}", s.handleUpdateTeam)
 			authed.Delete("/teams/{id}", s.handleDeleteTeam)
 
-			// Members (Default no-login, optional console login for admins)
+			// Members (Default no-login, optional console login for admins, CSV batch import & 1-click offboard)
 			authed.Get("/members", s.handleListMembers)
 			authed.Post("/members", s.handleCreateMember)
+			authed.Post("/members/import-csv", s.handleImportMembersCSV)
 			authed.Put("/members/{id}", s.handleUpdateMember)
+			authed.Post("/members/{id}/offboard", s.handleOffboardMember)
 			authed.Delete("/members/{id}", s.handleDeleteMember)
 
-			// Multi-Cluster Registry & Pool Governance
+			// Space Templates, Team Invites & Enterprise SSO (v0.3 Module B)
+			authed.Get("/space-templates", s.handleListSpaceTemplates)
+			authed.Post("/space-templates", s.handleCreateSpaceTemplate)
+			authed.Delete("/space-templates/{id}", s.handleDeleteSpaceTemplate)
+			authed.Get("/invites", s.handleListTeamInvites)
+			authed.Post("/invites", s.handleCreateTeamInvite)
+			authed.Delete("/invites/{id}", s.handleDeleteTeamInvite)
+			authed.Get("/sso/config", s.handleGetSSOConfig)
+			authed.Put("/sso/config", s.handleSaveSSOConfig)
+
+			// Release Tracks & Immutable App Releases (v0.3 Module A: Dev -> Test -> Prod + Helm Chart Export)
+			authed.Get("/release-tracks", s.handleListReleaseTracks)
+			authed.Post("/release-tracks", s.handleCreateReleaseTrack)
+			authed.Put("/release-tracks/{id}", s.handleUpdateReleaseTrack)
+			authed.Delete("/release-tracks/{id}", s.handleDeleteReleaseTrack)
+			authed.Post("/release-tracks/{id}/cut", s.handleCutRelease)
+			authed.Get("/releases/{id}", s.handleGetAppRelease)
+			authed.Get("/releases/{id}/diff", s.handleDiffRelease)
+			authed.Post("/releases/{id}/promote-test", s.handlePromoteReleaseToTest)
+			authed.Post("/releases/{id}/verify-test", s.handleVerifyReleaseTest)
+			authed.Post("/releases/{id}/promote-prod", s.handlePromoteReleaseToProd)
+			authed.Post("/releases/{id}/rollback-prod", s.handleRollbackReleaseProd)
+			authed.Get("/releases/{id}/export-helm", s.handleExportReleaseHelm)
+
+			// Multi-Cluster Registry, Web UI Cluster Bootstrap & Pool Governance
 			authed.Get("/clusters", s.handleListClusters)
 			authed.Post("/clusters", s.handleCreateCluster)
+			authed.Post("/clusters/bootstrap-job", s.handleStartClusterBootstrap)
+			authed.Get("/clusters/bootstrap-job/{id}", s.handleGetClusterBootstrapJob)
 			authed.Delete("/clusters/{id}", s.handleDeleteCluster)
 			authed.Post("/clusters/{id}/refresh", s.handleRefreshCluster)
 			authed.Put("/clusters/{id}/pool-config", s.handleUpdateClusterPoolConfig)
@@ -441,7 +480,11 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 // --- Members (Default No-Login!) ---
 
 func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
 	teamID := r.URL.Query().Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
 	members, err := s.store.ListMembers(r.Context(), teamID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -488,6 +531,12 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TeamID == "" {
 		req.TeamID = "default"
+	}
+	if me := identityFromCtx(r.Context()); isTeamLead(me) {
+		req.TeamID = me.TeamID
+		if req.Role == "admin" || req.Role == "ops" {
+			req.Role = "dev"
+		}
 	}
 	if req.Role == "" {
 		req.Role = "dev"
@@ -803,8 +852,12 @@ func (s *Server) handlePodLogs(w http.ResponseWriter, r *http.Request) {
 // --- Project Spaces (项目空间) ---
 
 func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
 	clusterID := r.URL.Query().Get("clusterId")
 	teamID := r.URL.Query().Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
 	items, err := s.store.ListSpaces(r.Context(), clusterID, teamID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -869,6 +922,9 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TeamID == "" {
 		req.TeamID = "default"
+	}
+	if isTeamLead(me) {
+		req.TeamID = me.TeamID
 	}
 	c, err := s.store.GetCluster(r.Context(), req.ClusterID)
 	if err != nil {
@@ -1101,6 +1157,15 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if isTeamLead(me) {
+		scoped := make([]*store.KubeconfigToken, 0, len(items))
+		for _, tk := range items {
+			if tk.TeamID == me.TeamID {
+				scoped = append(scoped, tk)
+			}
+		}
+		items = scoped
+	}
 	if items == nil {
 		items = []*store.KubeconfigToken{}
 	}
@@ -1290,11 +1355,16 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 // --- Audit ---
 
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
+	teamID := q.Get("teamId")
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
 	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
 		ClusterID: q.Get("clusterId"),
-		TeamID:    q.Get("teamId"),
+		TeamID:    teamID,
 		SpaceID:   q.Get("spaceId"),
 		Namespace: q.Get("namespace"),
 		MemberID:  q.Get("memberId"),

@@ -269,13 +269,16 @@ type ResourceRequest struct {
 	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
 
 	// Requested parameters (AI-provided, infrastructure-agnostic)
-	Protocol    string            `json:"protocol,omitempty"` // http | tcp (for route requests)
-	VolumeName  string            `json:"volumeName,omitempty"`
-	Size        string            `json:"size,omitempty"` // e.g. "20Gi"
-	ServiceName string            `json:"serviceName,omitempty"`
-	ServicePort int               `json:"servicePort,omitempty"`
-	Subdomain   string            `json:"subdomain,omitempty"`
-	TargetQuota ResourceQuotaSpec `json:"targetQuota,omitempty"`
+	Protocol       string            `json:"protocol,omitempty"` // http | tcp (for route requests)
+	VolumeName     string            `json:"volumeName,omitempty"`
+	Size           string            `json:"size,omitempty"` // e.g. "20Gi"
+	ServiceName    string            `json:"serviceName,omitempty"`
+	ServicePort    int               `json:"servicePort,omitempty"`
+	Subdomain      string            `json:"subdomain,omitempty"`
+	TargetQuota    ResourceQuotaSpec `json:"targetQuota,omitempty"`
+	ReleaseID      string            `json:"releaseId,omitempty"`      // For release_prod approval requests
+	ReleaseVersion string            `json:"releaseVersion,omitempty"` // e.g. "v1.0.0"
+	TrackName      string            `json:"trackName,omitempty"`      // ReleaseTrack display name
 
 	// Live health enrichment (populated on admin list for visibility before approving)
 	TargetServiceHealth string `json:"targetServiceHealth,omitempty"` // healthy | unhealthy | missing
@@ -408,4 +411,110 @@ type MetricPoint struct {
 	CPUMilli     int64     `json:"cpuMilli"`
 	PendingCount int       `json:"pendingCount"`
 	RecordedAt   time.Time `json:"recordedAt"`
+}
+
+// --- v0.3.0 Module A: Releases (Dev -> Test -> Prod Immutable Promotion + Standard Helm Chart Export) ---
+
+// EnvOverlay defines deterministic per-environment overrides applied when promoting an immutable AppRelease.
+type EnvOverlay struct {
+	Replicas       int               `json:"replicas,omitempty"`       // Override Deployment/StatefulSet replicas (>0)
+	CPULimit       string            `json:"cpuLimit,omitempty"`       // e.g. "1000m"
+	MemoryLimit    string            `json:"memoryLimit,omitempty"`    // e.g. "1Gi"
+	GatewayHost    string            `json:"gatewayHost,omitempty"`    // e.g. "order-prod.example.com"
+	RegistryPrefix string            `json:"registryPrefix,omitempty"` // Optional private registry rewrite prefix
+	VaultSecretMap map[string]string `json:"vaultSecretMap,omitempty"` // devSecretName -> targetEnvSecretName (isolates prod secrets!)
+}
+
+// ReleaseTrack binds a single application's Dev -> Test -> Prod Project Spaces (even across different clusters).
+type ReleaseTrack struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Description     string     `json:"description"`
+	TeamID          string     `json:"teamId"`
+	TeamName        string     `json:"teamName,omitempty"`
+	DevSpaceID      string     `json:"devSpaceId"`
+	TestSpaceID     string     `json:"testSpaceId,omitempty"`
+	ProdSpaceID     string     `json:"prodSpaceId,omitempty"`
+	TestOverlay     EnvOverlay `json:"testOverlay"`
+	ProdOverlay     EnvOverlay `json:"prodOverlay"`
+	RequireTestPass bool       `json:"requireTestPass"` // Must pass QA verify before promoting to Prod
+	AutoFreezeProd  bool       `json:"autoFreezeProd"`  // Auto-enable Production Lock after Prod deploy
+	CreatedBy       string     `json:"createdBy"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+}
+
+// AppRelease is an immutable, image-locked application version cut from a Dev Space and promoted across Test & Prod.
+type AppRelease struct {
+	ID                    string     `json:"id"`
+	TrackID               string     `json:"trackId"`
+	TrackName             string     `json:"trackName,omitempty"`
+	TeamID                string     `json:"teamId,omitempty"`
+	Version               string     `json:"version"` // e.g. v1.0.0
+	Notes                 string     `json:"notes,omitempty"`
+	ManifestYAML          string     `json:"manifestYaml,omitempty"`
+	Images                []string   `json:"images,omitempty"`
+	Resources             []string   `json:"resources,omitempty"` // e.g. ["Deployment/order-web", "Service/order-web"]
+	HasMigration          bool       `json:"hasMigration"`
+	CurrentStage          string     `json:"currentStage"` // dev | test | prod
+	TestStatus            string     `json:"testStatus"`   // pending | deployed | verified | failed
+	TestVerifiedBy        string     `json:"testVerifiedBy,omitempty"`
+	TestVerifiedAt        *time.Time `json:"testVerifiedAt,omitempty"`
+	ProdStatus            string     `json:"prodStatus"` // pending | approval_pending | deployed | rolled_back | failed
+	ProdApprovalRequestID string     `json:"prodApprovalRequestId,omitempty"`
+	ProdPreSnapshotID     string     `json:"prodPreSnapshotId,omitempty"`
+	ProdDeployedBy        string     `json:"prodDeployedBy,omitempty"`
+	ProdDeployedAt        *time.Time `json:"prodDeployedAt,omitempty"`
+	CreatedBy             string     `json:"createdBy"`
+	CreatedAt             time.Time  `json:"createdAt"`
+	UpdatedAt             time.Time  `json:"updatedAt"`
+}
+
+// --- v0.3.0 Module B: 100-Person Scale Cold Start (Space Templates, Team Invites, Self-Service Portal & SSO) ---
+
+// SpaceTemplate lets admins define guarded Dev sandbox blueprints for 0-admin self-service Space Vending.
+type SpaceTemplate struct {
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Description        string            `json:"description"`
+	ClusterID          string            `json:"clusterId"`
+	ClusterName        string            `json:"clusterName,omitempty"`
+	TeamID             string            `json:"teamId,omitempty"` // Empty = available to all teams
+	RegistryID         string            `json:"registryId,omitempty"`
+	Quota              ResourceQuotaSpec `json:"quota"`
+	Guardrails         SpaceGuardrails   `json:"guardrails"`
+	TTLDays            int               `json:"ttlDays"`
+	MaxActivePerMember int               `json:"maxActivePerMember"` // Default 2
+	DefaultPreset      string            `json:"defaultPreset"`      // deploy | edit | readonly
+	DefaultTokenDays   int               `json:"defaultTokenDays"`   // Default 30
+	CreatedAt          time.Time         `json:"createdAt"`
+	UpdatedAt          time.Time         `json:"updatedAt"`
+}
+
+// TeamInvite is a shareable link/code for employees/PMs to self-onboard into /portal without manual admin account creation.
+type TeamInvite struct {
+	ID        string     `json:"id"`
+	Code      string     `json:"code"`
+	TeamID    string     `json:"teamId"`
+	TeamName  string     `json:"teamName,omitempty"`
+	Role      string     `json:"role"` // dev | pm | qa
+	MaxUses   int        `json:"maxUses"`
+	UsedCount int        `json:"usedCount"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Revoked   bool       `json:"revoked"`
+	CreatedBy string     `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+}
+
+// SSOConfig stores enterprise identity provider settings (Feishu / DingTalk / WeCom / OIDC) for self-service portal & console SSO.
+type SSOConfig struct {
+	Provider      string `json:"provider"` // disabled | oidc | feishu | dingtalk | wecom
+	Enabled       bool   `json:"enabled"`
+	IssuerURL     string `json:"issuerUrl,omitempty"`
+	ClientID      string `json:"clientId,omitempty"`
+	ClientSecret  string `json:"-"`
+	HasSecret     bool   `json:"hasSecret"`
+	DefaultTeamID string `json:"defaultTeamId,omitempty"`
+	AutoCreate    bool   `json:"autoCreate"`
+	WebhookSecret string `json:"-"`
 }

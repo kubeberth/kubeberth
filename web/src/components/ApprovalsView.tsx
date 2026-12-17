@@ -204,6 +204,7 @@ export const ApprovalsView: React.FC<Props> = ({
     if (r.type === 'storage') return t.approvals.typeStorage;
     if (r.type === 'route') return r.protocol === 'tcp' ? t.approvals.typeRouteTcp : t.approvals.typeRouteHttp;
     if (r.type === 'nodeport') return t.approvals.typeNodePort;
+    if (r.type === 'release_prod') return '🚀 生产版本发布 (Prod Release)';
     return t.approvals.typeQuota;
   };
 
@@ -308,6 +309,7 @@ export const ApprovalsView: React.FC<Props> = ({
                     <span className="font-semibold text-sm text-slate-900 dark:text-white">
                       {r.type === 'storage' && `PVC ${r.volumeName} · ${r.size}`}
                       {r.type === 'route' && `${r.serviceName}:${r.servicePort} (${r.subdomain || r.protocol})`}
+                      {r.type === 'release_prod' && `${r.trackName || 'Release'} · ${r.releaseVersion || ''} → ${r.spaceName || r.namespace}`}
                       {r.type === 'nodeport' && `${r.serviceName}:${r.servicePort}`}
                       {r.type === 'quota' && `CPU ${r.targetQuota?.cpuLimit || '-'} / Mem ${r.targetQuota?.memoryLimit || '-'}`}
                     </span>

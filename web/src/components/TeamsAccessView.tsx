@@ -3,7 +3,10 @@ import { motion } from 'framer-motion';
 import {
   Ban,
   Clock,
+  Copy,
   KeyRound,
+  Layers,
+  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -11,21 +14,27 @@ import {
   Shield,
   ShieldAlert,
   Trash2,
+  Upload,
+  UserMinus,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import {
   api,
+  Cluster,
   IssueTokenResponse,
   KubeconfigToken,
   Member,
   Permissions,
+  SSOConfig,
   Space,
+  SpaceTemplate,
   Team,
+  TeamInvite,
 } from '../api';
 import { useI18n } from '../i18n';
-import { formatTime } from '../utils';
+import { copyToClipboard, formatTime } from '../utils';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
@@ -46,12 +55,45 @@ export const TeamsAccessView: React.FC<Props> = ({
   onRefreshGlobal,
 }) => {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'access' | 'members' | 'teams'>('access');
+  const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites'>('access');
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
+  const [clusters, setClusters] = useState<Cluster[]>([]);
   const [tokens, setTokens] = useState<KubeconfigToken[]>([]);
+  const [templates, setTemplates] = useState<SpaceTemplate[]>([]);
+  const [invites, setInvites] = useState<TeamInvite[]>([]);
+  const [ssoCfg, setSsoCfg] = useState<SSOConfig>({ provider: 'disabled', enabled: false, defaultTeamId: 'default', autoCreate: true });
+  const [ssoSecretInput, setSsoSecretInput] = useState('');
   const [loading, setLoading] = useState(true);
+
+  // CSV Import Modal
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvText, setCsvText] = useState('username,displayName,team,role\nalice,Alice PM,default,pm\nbob,Bob Dev,default,dev');
+  const [csvTeamId, setCsvTeamId] = useState('default');
+  const [csvResult, setCsvResult] = useState('');
+
+  // Space Template Modal
+  const [showTplModal, setShowTplModal] = useState(false);
+  const [tplForm, setTplForm] = useState({
+    name: '',
+    description: '',
+    clusterId: '',
+    teamId: '',
+    cpuLimit: '2',
+    memoryLimit: '4Gi',
+    storageLimit: '20Gi',
+    maxPods: 20,
+    ttlDays: 14,
+    maxActivePerMember: 2,
+    defaultPreset: 'deploy',
+    defaultTokenDays: 30,
+  });
+
+  // Invite Modal
+  const [showInvModal, setShowInvModal] = useState(false);
+  const [invForm, setInvForm] = useState({ teamId: 'default', role: 'pm', maxUses: 50, expiresInDays: 14 });
+  const [copiedInvId, setCopiedInvId] = useState('');
 
   // Team modal
   const [showTeamModal, setShowTeamModal] = useState(false);
@@ -102,16 +144,23 @@ export const TeamsAccessView: React.FC<Props> = ({
   const load = async () => {
     setLoading(true);
     try {
-      const [tm, mb, sp, tk] = await Promise.all([
+      const [tm, mb, sp, tk, cl, tpls, invs] = await Promise.all([
         api.listTeams(),
         api.listMembers(),
         api.listSpaces(),
         api.listTokens(),
+        api.listClusters(),
+        api.listSpaceTemplates().catch(() => ({ items: [] })),
+        api.listTeamInvites().catch(() => ({ items: [] })),
       ]);
       setTeams(tm.items || []);
       setMembers(mb.items || []);
       setSpaces(sp.items || []);
       setTokens(tk.items || []);
+      setClusters(cl.items || []);
+      setTemplates(tpls.items || []);
+      setInvites(invs.items || []);
+      api.getSSOConfig().then((cfg) => setSsoCfg(cfg)).catch(() => {});
     } catch {
       // ignore
     } finally {
@@ -296,6 +345,98 @@ export const TeamsAccessView: React.FC<Props> = ({
     await load();
   };
 
+  const handleOffboard = async (m: Member) => {
+    if (!confirm(t.scale.offboardConfirm)) return;
+    try {
+      const res = await api.offboardMember(m.id);
+      alert(`Offboarded @${res.username}: account disabled & ${res.revokedTokens} kubeconfig token(s) revoked immediately.`);
+      await load();
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const handleImportCSV = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setCsvResult('');
+    try {
+      const res = await api.importMembersCSV({ csvText, defaultTeamId: csvTeamId });
+      setCsvResult(`Imported ${res.created} member(s), skipped ${res.skipped} duplicate(s).`);
+      await load();
+    } catch (err: any) {
+      setCsvResult('Error: ' + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrMsg('');
+    try {
+      await api.createSpaceTemplate({
+        name: tplForm.name,
+        description: tplForm.description,
+        clusterId: tplForm.clusterId || clusters[0]?.id || '',
+        teamId: tplForm.teamId || undefined,
+        quota: {
+          cpuLimit: tplForm.cpuLimit,
+          memoryLimit: tplForm.memoryLimit,
+          storageLimit: tplForm.storageLimit,
+          maxPods: Number(tplForm.maxPods) || 20,
+        },
+        guardrails: {
+          blockDirectPvc: true,
+          blockDirectExposure: true,
+          blockHostPath: true,
+          blockStatefulDelete: true,
+        },
+        ttlDays: Number(tplForm.ttlDays) || 14,
+        maxActivePerMember: Number(tplForm.maxActivePerMember) || 2,
+        defaultPreset: tplForm.defaultPreset,
+        defaultTokenDays: Number(tplForm.defaultTokenDays) || 30,
+      });
+      setShowTplModal(false);
+      await load();
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrMsg('');
+    try {
+      await api.createTeamInvite(invForm);
+      setShowInvModal(false);
+      await load();
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveSSO = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const saved = await api.saveSSOConfig({ ...ssoCfg, clientSecret: ssoSecretInput || undefined });
+      setSsoCfg(saved);
+      setSsoSecretInput('');
+      alert('SSO configuration saved.');
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const PermCheckboxes = ({ value, onChange }: { value: Permissions; onChange: (p: Permissions) => void }) => (
     <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2 text-xs text-slate-700 dark:text-zinc-300 bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/80 dark:border-white/10 rounded-xl p-3">
@@ -353,6 +494,8 @@ export const TeamsAccessView: React.FC<Props> = ({
     { id: 'access', label: `${t.teams.tabAccess} (${tokens.filter((x) => !x.revoked).length})` },
     { id: 'members', label: `${t.teams.tabMembers} (${members.length})` },
     { id: 'teams', label: `${t.teams.tabTeams} (${teams.length})` },
+    { id: 'templates', label: `${t.scale.tabTemplates} (${templates.length})` },
+    { id: 'invites', label: `${t.scale.tabInvites} (${invites.length})` },
   ] as const;
 
   return (
@@ -374,17 +517,56 @@ export const TeamsAccessView: React.FC<Props> = ({
             </button>
           )}
           {tab === 'members' && (
+            <>
+              <button
+                onClick={() => {
+                  setCsvResult('');
+                  setCsvTeamId(teams[0]?.id || 'default');
+                  setShowCsvModal(true);
+                }}
+                className="kb-btn-secondary"
+              >
+                <Upload className="w-4 h-4 text-indigo-500" />
+                {t.scale.importCsv}
+              </button>
+              <button
+                onClick={() => {
+                  setErrMsg('');
+                  setEditMemberId(null);
+                  setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
+                  setShowMemberModal(true);
+                }}
+                className="kb-btn-primary"
+              >
+                <UserPlus className="w-4 h-4" />
+                {t.teams.createMember}
+              </button>
+            </>
+          )}
+          {tab === 'templates' && (
             <button
               onClick={() => {
                 setErrMsg('');
-                setEditMemberId(null);
-                setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
-                setShowMemberModal(true);
+                setTplForm((f) => ({ ...f, clusterId: f.clusterId || clusters[0]?.id || '' }));
+                setShowTplModal(true);
               }}
               className="kb-btn-primary"
             >
-              <UserPlus className="w-4 h-4" />
-              {t.teams.createMember}
+              <Plus className="w-4 h-4" />
+              {t.scale.newTemplate}
+            </button>
+          )}
+          {tab === 'invites' && (
+            <button
+              onClick={() => {
+                setErrMsg('');
+                setInvForm({ teamId: teams[0]?.id || 'default', role: 'pm', maxUses: 50, expiresInDays: 14 });
+                setShowInvModal(true);
+              }}
+              className="kb-btn-primary"
+            >
+              <Link2 className="w-4 h-4" />
+              {t.scale.newInvite}
             </button>
           )}
           {tab === 'access' && (
@@ -591,11 +773,21 @@ export const TeamsAccessView: React.FC<Props> = ({
                         {m.canLogin ? t.teams.adminLoginBadge : t.teams.noLoginBadge}
                       </span>
                     </td>
-                    <td className="py-3 text-right whitespace-nowrap">
-                      {m.username !== 'admin' && (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            aria-label={t.common.edit}
+                      <td className="py-3 text-right whitespace-nowrap">
+                        {m.username !== 'admin' && (
+                          <div className="inline-flex items-center gap-1">
+                            {!m.disabled && (
+                              <button
+                                onClick={() => handleOffboard(m)}
+                                title={t.scale.offboard}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <UserMinus className="w-3.5 h-3.5" />
+                                {t.scale.offboard}
+                              </button>
+                            )}
+                            <button
+                              aria-label={t.common.edit}
                             onClick={() => {
                               setErrMsg('');
                               setEditMemberId(m.id);
@@ -686,6 +878,330 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
             </SpotlightCard>
           ))}
+        </div>
+      )}
+
+      {/* Tab 4: Self-Service Space Templates (v0.3 Module B) */}
+      {tab === 'templates' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {templates.length === 0 ? (
+            <div className="kb-card p-8 col-span-full text-center text-xs text-slate-400">
+              No Space Templates yet. Create a guarded Dev Sandbox blueprint so PMs & Devs can self-vend in /#/portal.
+            </div>
+          ) : (
+            templates.map((tpl) => (
+              <SpotlightCard key={tpl.id} className="p-4">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <Layers className="w-4 h-4 text-indigo-500" />
+                        <h3 className="font-semibold text-sm text-slate-900 dark:text-white">{tpl.name}</h3>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{tpl.description || tpl.clusterName}</p>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        if (confirm(t.common.confirmDelete)) {
+                          await api.deleteSpaceTemplate(tpl.id);
+                          load();
+                        }
+                      }}
+                      className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px] kb-mono">
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                      CPU {tpl.quota.cpuLimit} / Mem {tpl.quota.memoryLimit}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                      TTL {tpl.ttlDays}d
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      Max {tpl.maxActivePerMember}/member
+                    </span>
+                  </div>
+                </div>
+              </SpotlightCard>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Tab 5: Team Invites & Enterprise SSO (v0.3 Module B) */}
+      {tab === 'invites' && (
+        <div className="space-y-5">
+          <div className="kb-card p-4 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-indigo-500" />
+              Team Self-Service Invite Links ({invites.length})
+            </h3>
+            {invites.length === 0 ? (
+              <div className="text-xs text-slate-400 py-6 text-center">
+                No active invite codes. Generate one and share in Feishu/DingTalk/Slack so members self-onboard via /#/portal!
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-slate-500 border-b border-slate-200/70 dark:border-white/10">
+                      <th className="pb-2">Code</th>
+                      <th className="pb-2">{t.common.team}</th>
+                      <th className="pb-2">Role</th>
+                      <th className="pb-2">Usage</th>
+                      <th className="pb-2">Expires</th>
+                      <th className="pb-2 text-right">{t.common.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {invites.map((inv) => (
+                      <tr key={inv.id}>
+                        <td className="py-2.5 kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</td>
+                        <td className="py-2.5">{inv.teamName || inv.teamId}</td>
+                        <td className="py-2.5 uppercase kb-mono">{inv.role}</td>
+                        <td className="py-2.5 kb-mono">
+                          {inv.usedCount} / {inv.maxUses || '∞'}
+                        </td>
+                        <td className="py-2.5 kb-mono text-slate-500">{inv.expiresAt ? formatTime(inv.expiresAt) : 'Never'}</td>
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              onClick={async () => {
+                                await copyToClipboard(inv.portalUrl || `${window.location.origin}/#/portal?invite=${inv.code}`);
+                                setCopiedInvId(inv.id);
+                                setTimeout(() => setCopiedInvId(''), 1800);
+                              }}
+                              className="kb-btn-secondary py-1 px-2 text-[11px]"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedInvId === inv.id ? t.common.copied : t.scale.copyPortalLink}
+                            </button>
+                            <button
+                              onClick={async () => {
+                                await api.deleteTeamInvite(inv.id);
+                                load();
+                              }}
+                              className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveSSO} className="kb-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t.scale.ssoTitle}</h3>
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ssoCfg.enabled}
+                  onChange={(e) => setSsoCfg({ ...ssoCfg, enabled: e.target.checked })}
+                />
+                {t.common.enabled}
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="kb-label">Provider</label>
+                <select
+                  value={ssoCfg.provider}
+                  onChange={(e) => setSsoCfg({ ...ssoCfg, provider: e.target.value })}
+                  className="kb-input"
+                >
+                  <option value="disabled">Disabled</option>
+                  <option value="feishu">Feishu / Lark (飞书)</option>
+                  <option value="dingtalk">DingTalk (钉钉)</option>
+                  <option value="wecom">WeCom (企业微信)</option>
+                  <option value="oidc">Generic OIDC (Keycloak / Okta / GitLab)</option>
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">Issuer / Auth URL</label>
+                <input
+                  value={ssoCfg.issuerUrl || ''}
+                  onChange={(e) => setSsoCfg({ ...ssoCfg, issuerUrl: e.target.value })}
+                  placeholder="https://open.feishu.cn/open-apis/authen/v1"
+                  className="kb-input kb-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="kb-label">Client ID / App ID</label>
+                <input
+                  value={ssoCfg.clientId || ''}
+                  onChange={(e) => setSsoCfg({ ...ssoCfg, clientId: e.target.value })}
+                  className="kb-input kb-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="kb-label">Client Secret {ssoCfg.hasSecret ? '(Saved)' : ''}</label>
+                <input
+                  type="password"
+                  value={ssoSecretInput}
+                  onChange={(e) => setSsoSecretInput(e.target.value)}
+                  placeholder="Leave blank to keep existing secret"
+                  className="kb-input"
+                />
+              </div>
+              <div>
+                <label className="kb-label">Default Team</label>
+                <select
+                  value={ssoCfg.defaultTeamId || 'default'}
+                  onChange={(e) => setSsoCfg({ ...ssoCfg, defaultTeamId: e.target.value })}
+                  className="kb-input"
+                >
+                  {teams.map((tm) => (
+                    <option key={tm.id} value={tm.id}>{tm.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button type="submit" disabled={saving} className="kb-btn-primary w-full">
+                  {t.common.save} SSO
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CSV Batch Member Import Modal */}
+      {showCsvModal && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleImportCSV} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.scale.importCsv}</h3>
+              <button type="button" onClick={() => setShowCsvModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="kb-label">Default Team (when column 3 is blank)</label>
+              <select value={csvTeamId} onChange={(e) => setCsvTeamId(e.target.value)} className="kb-input">
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="kb-label">CSV Lines (username,displayName,team,role)</label>
+              <textarea rows={7} required value={csvText} onChange={(e) => setCsvText(e.target.value)} className="kb-input kb-mono text-xs" />
+            </div>
+            {csvResult && <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 p-2.5 rounded-xl">{csvResult}</div>}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowCsvModal(false)} className="kb-btn-secondary">{t.common.close}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{t.scale.importCsv}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Space Template Modal */}
+      {showTplModal && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateTemplate} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.scale.newTemplate}</h3>
+              <button type="button" onClick={() => setShowTplModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 p-2 rounded-xl">{errMsg}</div>}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">Template Name *</label>
+                <input required placeholder="PM 原型沙箱" value={tplForm.name} onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })} className="kb-input" />
+              </div>
+              <div>
+                <label className="kb-label">Target Cluster *</label>
+                <select required value={tplForm.clusterId} onChange={(e) => setTplForm({ ...tplForm, clusterId: e.target.value })} className="kb-input">
+                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="kb-label">Description</label>
+              <input value={tplForm.description} onChange={(e) => setTplForm({ ...tplForm, description: e.target.value })} className="kb-input" />
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="kb-label">CPU Limit</label>
+                <input value={tplForm.cpuLimit} onChange={(e) => setTplForm({ ...tplForm, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">Memory Limit</label>
+                <input value={tplForm.memoryLimit} onChange={(e) => setTplForm({ ...tplForm, memoryLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">Storage Limit</label>
+                <input value={tplForm.storageLimit} onChange={(e) => setTplForm({ ...tplForm, storageLimit: e.target.value })} className="kb-input kb-mono" />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="kb-label">TTL (Days)</label>
+                <input type="number" min={1} value={tplForm.ttlDays} onChange={(e) => setTplForm({ ...tplForm, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">Max / Member</label>
+                <input type="number" min={1} value={tplForm.maxActivePerMember} onChange={(e) => setTplForm({ ...tplForm, maxActivePerMember: Number(e.target.value) })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">Token Preset</label>
+                <select value={tplForm.defaultPreset} onChange={(e) => setTplForm({ ...tplForm, defaultPreset: e.target.value })} className="kb-input">
+                  <option value="deploy">deploy</option>
+                  <option value="edit">edit</option>
+                  <option value="readonly">readonly</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowTplModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Team Invite Modal */}
+      {showInvModal && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateInvite} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.scale.newInvite}</h3>
+              <button type="button" onClick={() => setShowInvModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="kb-label">{t.common.team}</label>
+              <select value={invForm.teamId} onChange={(e) => setInvForm({ ...invForm, teamId: e.target.value })} className="kb-input">
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="kb-label">Role</label>
+                <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
+                  <option value="pm">pm</option>
+                  <option value="dev">dev</option>
+                  <option value="qa">qa</option>
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">Max Uses</label>
+                <input type="number" min={1} value={invForm.maxUses} onChange={(e) => setInvForm({ ...invForm, maxUses: Number(e.target.value) })} className="kb-input" />
+              </div>
+              <div>
+                <label className="kb-label">Valid Days</label>
+                <input type="number" min={1} value={invForm.expiresInDays} onChange={(e) => setInvForm({ ...invForm, expiresInDays: Number(e.target.value) })} className="kb-input" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowInvModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
+            </div>
+          </form>
         </div>
       )}
 

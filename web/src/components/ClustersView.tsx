@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Plus,
   RefreshCw,
+  Rocket,
   Server,
   Settings,
   ShieldCheck,
@@ -11,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, Cluster, ClusterPoolConfig } from '../api';
+import { api, BootstrapJobStatus, Cluster, ClusterPoolConfig } from '../api';
 import { useI18n } from '../i18n';
 import { copyToClipboard } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
@@ -26,6 +27,55 @@ export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => 
 
   const [showAddCluster, setShowAddCluster] = useState(false);
   const [clForm, setClForm] = useState({ name: '', env: 'dev', description: '', kubeconfig: '' });
+
+  // v0.3.0 Web UI Cluster Bootstrap Wizard
+  const [showBootstrap, setShowBootstrap] = useState(false);
+  const [bootForm, setBootForm] = useState({
+    mode: 'ssh' as 'local' | 'ssh',
+    clusterName: 'prod-k3s',
+    env: 'dev',
+    sshHost: '',
+    sshPort: 22,
+    sshUser: 'root',
+    sshPassword: '',
+    chinaMirror: true,
+    withEnvoyGateway: true,
+    publicHost: '',
+  });
+  const [bootJob, setBootJob] = useState<BootstrapJobStatus | null>(null);
+
+  useEffect(() => {
+    if (!bootJob || bootJob.status !== 'running') return;
+    const timer = setInterval(async () => {
+      try {
+        const next = await api.getClusterBootstrapJob(bootJob.id);
+        setBootJob(next);
+        if (next.status === 'succeeded') {
+          onRefreshGlobal();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [bootJob?.id, bootJob?.status]);
+
+  const handleStartBootstrap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErrMsg('');
+    try {
+      const job = await api.startClusterBootstrap({
+        ...bootForm,
+        publicHost: bootForm.publicHost || bootForm.sshHost,
+      });
+      setBootJob(job);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const [editingCluster, setEditingCluster] = useState<Cluster | null>(null);
   const [poolForm, setPoolForm] = useState<ClusterPoolConfig | null>(null);
@@ -91,10 +141,23 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.clusters.title}</h1>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.subtitle}</p>
         </div>
-        <button onClick={() => { setErrMsg(''); setShowAddCluster(true); }} className="kb-btn-primary">
-          <Plus className="w-4 h-4" />
-          {t.clusters.addCluster}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              setErrMsg('');
+              setBootJob(null);
+              setShowBootstrap(true);
+            }}
+            className="kb-btn-secondary"
+          >
+            <Rocket className="w-4 h-4 text-indigo-500" />
+            {t.clusters.bootstrapCluster}
+          </button>
+          <button onClick={() => { setErrMsg(''); setShowAddCluster(true); }} className="kb-btn-primary">
+            <Plus className="w-4 h-4" />
+            {t.clusters.addCluster}
+          </button>
+        </div>
       </div>
 
       {/* Multi-Cluster Cards */}
@@ -375,6 +438,123 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
               <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.save}</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Web UI Cluster Bootstrap Wizard Modal (v0.3.0) */}
+      {showBootstrap && (
+        <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-2xl p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Rocket className="w-4 h-4 text-indigo-500" />
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.clusters.bootstrapCluster}</h3>
+              </div>
+              <button type="button" onClick={() => setShowBootstrap(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
+
+            {!bootJob ? (
+              <form onSubmit={handleStartBootstrap} className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="kb-label">部署方式 / Mode</label>
+                    <select
+                      value={bootForm.mode}
+                      onChange={(e) => setBootForm({ ...bootForm, mode: e.target.value as 'local' | 'ssh' })}
+                      className="kb-input"
+                    >
+                      <option value="ssh">远程 Linux 裸机 (SSH)</option>
+                      <option value="local">本机初始化 (Local Linux Host)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="kb-label">环境 / Env</label>
+                    <select value={bootForm.env} onChange={(e) => setBootForm({ ...bootForm, env: e.target.value })} className="kb-input">
+                      <option value="dev">dev</option>
+                      <option value="test">test</option>
+                      <option value="staging">staging</option>
+                      <option value="prod">prod</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="kb-label">集群名称 / Cluster Name *</label>
+                    <input required value={bootForm.clusterName} onChange={(e) => setBootForm({ ...bootForm, clusterName: e.target.value })} className="kb-input" />
+                  </div>
+                  <div>
+                    <label className="kb-label">公网 IP / 域名 (生成 nip.io 路由)</label>
+                    <input placeholder="14.103.236.225" value={bootForm.publicHost} onChange={(e) => setBootForm({ ...bootForm, publicHost: e.target.value })} className="kb-input kb-mono" />
+                  </div>
+                </div>
+                {bootForm.mode === 'ssh' && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-white/10">
+                    <div className="sm:col-span-2">
+                      <label className="kb-label">SSH Host *</label>
+                      <input required placeholder="14.103.236.225" value={bootForm.sshHost} onChange={(e) => setBootForm({ ...bootForm, sshHost: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">Port</label>
+                      <input type="number" value={bootForm.sshPort} onChange={(e) => setBootForm({ ...bootForm, sshPort: Number(e.target.value) })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">User</label>
+                      <input value={bootForm.sshUser} onChange={(e) => setBootForm({ ...bootForm, sshUser: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div className="col-span-2 sm:col-span-4">
+                      <label className="kb-label">SSH Password</label>
+                      <input type="password" required value={bootForm.sshPassword} onChange={(e) => setBootForm({ ...bootForm, sshPassword: e.target.value })} className="kb-input" />
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={bootForm.chinaMirror} onChange={(e) => setBootForm({ ...bootForm, chinaMirror: e.target.checked })} />
+                    国内镜像加速 (docker.m.daocloud.io + Rancher CN)
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={bootForm.withEnvoyGateway} onChange={(e) => setBootForm({ ...bootForm, withEnvoyGateway: e.target.checked })} />
+                    自动安装 Gateway API CRDs + Envoy Gateway (eg)
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowBootstrap(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                  <button type="submit" disabled={saving} className="kb-btn-primary">
+                    <Rocket className="w-4 h-4" />
+                    开始一键初始化并自动纳管
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900 dark:text-white">{bootJob.step}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-semibold uppercase ${
+                      bootJob.status === 'succeeded'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : bootJob.status === 'failed'
+                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
+                        : 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300'
+                    }`}
+                  >
+                    {bootJob.status}
+                  </span>
+                </div>
+                <pre className="text-[11px] kb-mono bg-slate-950 text-emerald-300 p-3.5 rounded-xl overflow-auto max-h-80 leading-relaxed">
+                  {(bootJob.logs || []).join('\n')}
+                </pre>
+                <div className="flex justify-end">
+                  <button type="button" onClick={() => setShowBootstrap(false)} className="kb-btn-primary">
+                    {t.common.close}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

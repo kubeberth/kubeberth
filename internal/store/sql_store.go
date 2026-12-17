@@ -268,6 +268,41 @@ func (s *SQLStore) migrate() error {
 			pending_count INT NOT NULL,
 			recorded_at VARCHAR(64) NOT NULL
 		)`, autoInc),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_release_tracks (
+			id VARCHAR(128) PRIMARY KEY,
+			team_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_app_releases (
+			id VARCHAR(128) PRIMARY KEY,
+			track_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			manifest_yaml %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_space_templates (
+			id VARCHAR(128) PRIMARY KEY,
+			team_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_team_invites (
+			id VARCHAR(128) PRIMARY KEY,
+			code VARCHAR(128) NOT NULL UNIQUE,
+			team_id VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_sso_config (
+			id VARCHAR(64) PRIMARY KEY,
+			secret %s NOT NULL,
+			payload %s NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType, textType),
 	}
 
 	for _, stmt := range stmts {
@@ -1371,4 +1406,335 @@ func (s *SQLStore) ListMetricPoints(ctx context.Context, clusterID string, limit
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
+}
+
+func (s *SQLStore) DeleteSessionsByMemberID(ctx context.Context, memberID string) error {
+	_, err := s.exec(ctx, `DELETE FROM kb_sessions WHERE member_id=?`, memberID)
+	return err
+}
+
+// --- v0.3 Release Tracks & App Releases ---
+
+func (s *SQLStore) CreateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error {
+	now := time.Now().UTC()
+	if tr.CreatedAt.IsZero() {
+		tr.CreatedAt = now
+	}
+	tr.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_release_tracks (id, team_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		tr.ID, tr.TeamID, mustJSON(tr), tr.CreatedAt.Format(time.RFC3339Nano), tr.UpdatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error {
+	tr.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_release_tracks SET team_id=?, payload=?, updated_at=? WHERE id=?`,
+		tr.TeamID, mustJSON(tr), tr.UpdatedAt.Format(time.RFC3339Nano), tr.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetReleaseTrack(ctx context.Context, id string) (*ReleaseTrack, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_release_tracks WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var tr ReleaseTrack
+	_ = json.Unmarshal([]byte(raw), &tr)
+	return &tr, nil
+}
+
+func (s *SQLStore) ListReleaseTracks(ctx context.Context, teamID string) ([]*ReleaseTrack, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if teamID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks WHERE team_id=? ORDER BY created_at DESC`, teamID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*ReleaseTrack, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var tr ReleaseTrack
+			_ = json.Unmarshal([]byte(raw), &tr)
+			out = append(out, &tr)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteReleaseTrack(ctx context.Context, id string) error {
+	_, _ = s.exec(ctx, `DELETE FROM kb_app_releases WHERE track_id=?`, id)
+	res, err := s.exec(ctx, `DELETE FROM kb_release_tracks WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) CreateAppRelease(ctx context.Context, rel *AppRelease) error {
+	now := time.Now().UTC()
+	if rel.CreatedAt.IsZero() {
+		rel.CreatedAt = now
+	}
+	rel.UpdatedAt = now
+	cp := *rel
+	cp.ManifestYAML = ""
+	_, err := s.exec(ctx, `INSERT INTO kb_app_releases (id, track_id, payload, manifest_yaml, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		rel.ID, rel.TrackID, mustJSON(&cp), rel.ManifestYAML, rel.CreatedAt.Format(time.RFC3339Nano), rel.UpdatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateAppRelease(ctx context.Context, rel *AppRelease) error {
+	rel.UpdatedAt = time.Now().UTC()
+	cp := *rel
+	cp.ManifestYAML = ""
+	res, err := s.exec(ctx, `UPDATE kb_app_releases SET payload=?, updated_at=? WHERE id=?`,
+		mustJSON(&cp), rel.UpdatedAt.Format(time.RFC3339Nano), rel.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetAppRelease(ctx context.Context, id string) (*AppRelease, error) {
+	var raw, yml string
+	if err := s.queryRow(ctx, `SELECT payload, manifest_yaml FROM kb_app_releases WHERE id=?`, id).Scan(&raw, &yml); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var rel AppRelease
+	_ = json.Unmarshal([]byte(raw), &rel)
+	rel.ManifestYAML = yml
+	return &rel, nil
+}
+
+func (s *SQLStore) ListAppReleases(ctx context.Context, trackID string) ([]*AppRelease, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if trackID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases WHERE track_id=? ORDER BY created_at DESC`, trackID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*AppRelease, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var rel AppRelease
+			_ = json.Unmarshal([]byte(raw), &rel)
+			out = append(out, &rel)
+		}
+	}
+	return out, nil
+}
+
+// --- v0.3 Space Templates, Team Invites & SSO Config ---
+
+func (s *SQLStore) CreateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error {
+	now := time.Now().UTC()
+	if tpl.CreatedAt.IsZero() {
+		tpl.CreatedAt = now
+	}
+	tpl.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_space_templates (id, team_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		tpl.ID, tpl.TeamID, mustJSON(tpl), tpl.CreatedAt.Format(time.RFC3339Nano), tpl.UpdatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error {
+	tpl.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_space_templates SET team_id=?, payload=?, updated_at=? WHERE id=?`,
+		tpl.TeamID, mustJSON(tpl), tpl.UpdatedAt.Format(time.RFC3339Nano), tpl.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetSpaceTemplate(ctx context.Context, id string) (*SpaceTemplate, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_space_templates WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var tpl SpaceTemplate
+	_ = json.Unmarshal([]byte(raw), &tpl)
+	return &tpl, nil
+}
+
+func (s *SQLStore) ListSpaceTemplates(ctx context.Context, teamID string) ([]*SpaceTemplate, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if teamID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_space_templates WHERE team_id='' OR team_id=? ORDER BY created_at DESC`, teamID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_space_templates ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*SpaceTemplate, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var tpl SpaceTemplate
+			_ = json.Unmarshal([]byte(raw), &tpl)
+			out = append(out, &tpl)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteSpaceTemplate(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_space_templates WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) CreateTeamInvite(ctx context.Context, inv *TeamInvite) error {
+	if inv.CreatedAt.IsZero() {
+		inv.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.exec(ctx, `INSERT INTO kb_team_invites (id, code, team_id, payload, created_at) VALUES (?, ?, ?, ?, ?)`,
+		inv.ID, inv.Code, inv.TeamID, mustJSON(inv), inv.CreatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLStore) UpdateTeamInvite(ctx context.Context, inv *TeamInvite) error {
+	res, err := s.exec(ctx, `UPDATE kb_team_invites SET payload=? WHERE id=?`, mustJSON(inv), inv.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetTeamInviteByCode(ctx context.Context, code string) (*TeamInvite, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_team_invites WHERE code=?`, code).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var inv TeamInvite
+	_ = json.Unmarshal([]byte(raw), &inv)
+	return &inv, nil
+}
+
+func (s *SQLStore) ListTeamInvites(ctx context.Context, teamID string) ([]*TeamInvite, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if teamID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites WHERE team_id=? ORDER BY created_at DESC`, teamID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites ORDER BY created_at DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*TeamInvite, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var inv TeamInvite
+			_ = json.Unmarshal([]byte(raw), &inv)
+			out = append(out, &inv)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteTeamInvite(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_team_invites WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetSSOConfig(ctx context.Context) (*SSOConfig, error) {
+	var raw, sec string
+	err := s.queryRow(ctx, `SELECT payload, secret FROM kb_sso_config WHERE id='default'`).Scan(&raw, &sec)
+	if err == sql.ErrNoRows {
+		return &SSOConfig{Provider: "disabled", Enabled: false, DefaultTeamID: "default", AutoCreate: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cfg SSOConfig
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	cfg.ClientSecret = sec
+	cfg.HasSecret = sec != ""
+	return &cfg, nil
+}
+
+func (s *SQLStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
+	prev, _ := s.GetSSOConfig(ctx)
+	sec := cfg.ClientSecret
+	if sec == "" && prev != nil {
+		sec = prev.ClientSecret
+	}
+	cfg.HasSecret = sec != ""
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.exec(ctx, `UPDATE kb_sso_config SET secret=?, payload=?, updated_at=? WHERE id='default'`, sec, mustJSON(cfg), now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, err = s.exec(ctx, `INSERT INTO kb_sso_config (id, secret, payload, updated_at) VALUES ('default', ?, ?, ?)`, sec, mustJSON(cfg), now)
+		return err
+	}
+	return nil
 }

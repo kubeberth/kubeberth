@@ -227,11 +227,21 @@ func (s *Server) enrichSpaceNames(r *http.Request, spaces []*store.Space) {
 // --- Resource Requests & Approval Workflow (AI OpenAPI -> Admin Console) ---
 
 func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
 	q := r.URL.Query()
 	items, err := s.store.ListResourceRequests(r.Context(), q.Get("clusterId"), q.Get("spaceId"), q.Get("status"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if isTeamLead(me) {
+		scoped := make([]*store.ResourceRequest, 0, len(items))
+		for _, it := range items {
+			if it.TeamID == me.TeamID {
+				scoped = append(scoped, it)
+			}
+		}
+		items = scoped
 	}
 	if items == nil {
 		items = []*store.ResourceRequest{}
@@ -337,6 +347,10 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "request is already "+reqObj.Status)
 		return
 	}
+	if isTeamLead(me) && reqObj.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only approve requests in their own team")
+		return
+	}
 
 	var opts struct {
 		// Storage options
@@ -367,7 +381,7 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cc, err := s.k8sMgr.GetClient(c)
-	if err != nil && reqObj.Type != "quota" {
+	if err != nil && reqObj.Type != "quota" && reqObj.Type != "release_prod" {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -552,6 +566,12 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		reqObj.TargetQuota = sp.Quota
 		reqObj.ResourceName = "kubeberth-quota"
 
+	case "release_prod":
+		if err := s.executeApprovedProdRelease(r.Context(), reqObj, me.Username); err != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("deploy prod release: %v", err))
+			return
+		}
+
 	default:
 		writeErr(w, http.StatusBadRequest, "unsupported request type: "+reqObj.Type)
 		return
@@ -588,6 +608,10 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "request is already "+reqObj.Status)
 		return
 	}
+	if isTeamLead(me) && reqObj.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only reject requests in their own team")
+		return
+	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
@@ -603,6 +627,13 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateResourceRequest(r.Context(), reqObj); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if reqObj.Type == "release_prod" && reqObj.ReleaseID != "" {
+		if rel, err := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID); err == nil {
+			rel.ProdStatus = "pending"
+			rel.ProdApprovalRequestID = ""
+			_ = s.store.UpdateAppRelease(r.Context(), rel)
+		}
 	}
 	if s.eventBus != nil {
 		s.eventBus.Publish(r.Context(), events.EventRequestRejected, reqObj)
