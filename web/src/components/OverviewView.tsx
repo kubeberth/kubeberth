@@ -101,7 +101,7 @@ export const OverviewView: React.FC<Props> = ({
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.25 }}
-      className="space-y-5"
+      className="space-y-4"
     >
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -269,8 +269,8 @@ export const OverviewView: React.FC<Props> = ({
         </SpotlightCard>
       </div>
 
-      {/* Middle Asymmetric Bento Row: Live-Polled AI Telemetry Pulse + Multi-Cluster Health */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      {/* Middle Asymmetric Bento Row: Live-Polled AI Telemetry Pulse + Multi-Cluster Health (items-start prevents empty vertical stretch) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
         <BorderBeamCard className="lg:col-span-7">
           <div className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">

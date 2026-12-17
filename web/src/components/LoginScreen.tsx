@@ -259,9 +259,16 @@ export const LoginScreen: React.FC<Props> = ({ onSuccess, onGoPortal }) => {
               </form>
 
               {!isSetup && ssoInfo.enabled && (
-                <div className="text-center text-[11px] text-slate-500 dark:text-zinc-400 pt-1">
-                  <ShieldCheck className="w-3.5 h-3.5 inline mr-1 text-indigo-500" />
-                  SSO Configured: <span className="kb-mono uppercase">{ssoInfo.provider}</span>
+                <div className="pt-2">
+                  <a
+                    href="/api/v1/auth/sso/login"
+                    className="kb-btn-secondary w-full py-2.5 flex items-center justify-center gap-2 text-xs font-semibold"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-indigo-500" />
+                    {lang === 'zh'
+                      ? `使用 ${ssoInfo.provider.toUpperCase()} 企业统一登录`
+                      : `Sign in with ${ssoInfo.provider.toUpperCase()} SSO`}
+                  </a>
                 </div>
               )}
 

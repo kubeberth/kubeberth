@@ -572,7 +572,16 @@ func (s *Server) handleCreateSpaceBuild(w http.ResponseWriter, r *http.Request) 
 		Status:         "running",
 		TriggeredBy:    me.Username,
 	}
-	if err := s.k8sMgr.StartKanikoBuild(r.Context(), c, sp, reg, rec); err != nil {
+	kanikoImgOverride := ""
+	if pls, err := s.store.ListPlugins(r.Context(), "builder-provider"); err == nil {
+		for _, pl := range pls {
+			if pl.Enabled && pl.Config != nil && strings.TrimSpace(pl.Config["executorImage"]) != "" {
+				kanikoImgOverride = strings.TrimSpace(pl.Config["executorImage"])
+				break
+			}
+		}
+	}
+	if err := s.k8sMgr.StartKanikoBuild(r.Context(), c, sp, reg, rec, kanikoImgOverride); err != nil {
 		rec.Status = "failed"
 		rec.ErrorMsg = err.Error()
 		_ = s.store.CreateBuild(r.Context(), rec)

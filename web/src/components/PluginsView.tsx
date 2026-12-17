@@ -72,6 +72,11 @@ export const PluginsView: React.FC<Props> = ({
   const [tgzMirror, setTgzMirror] = useState(true);
   const [tgzStorage, setTgzStorage] = useState('20Gi');
 
+  // v1.0 Real Plugin Uninstall Modal
+  const [uninstallTarget, setUninstallTarget] = useState<Plugin | null>(null);
+  const [uninstallCleanupK8s, setUninstallCleanupK8s] = useState(true);
+  const [uninstallDeletePvc, setUninstallDeletePvc] = useState(false);
+
   const [showAddPlugin, setShowAddPlugin] = useState(false);
   const [plForm, setPlForm] = useState({
     name: '',
@@ -593,11 +598,10 @@ export const PluginsView: React.FC<Props> = ({
                   </button>
                   <button
                     aria-label={t.common.delete}
-                    onClick={async () => {
-                      if (confirm(t.common.confirmDelete)) {
-                        await api.deletePlugin(pl.id);
-                        onRefreshGlobal();
-                      }
+                    onClick={() => {
+                      setUninstallTarget(pl);
+                      setUninstallCleanupK8s(pl.config?.installMode === 'k8s-manifest');
+                      setUninstallDeletePvc(false);
                     }}
                     className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
                   >
@@ -744,6 +748,66 @@ export const PluginsView: React.FC<Props> = ({
               <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.save}</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Real Plugin Uninstall Modal (v1.0) */}
+      {uninstallTarget && (
+        <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {lang === 'zh' ? `卸载插件 · ${uninstallTarget.displayName}` : `Uninstall Plugin · ${uninstallTarget.displayName}`}
+              </h3>
+              <button type="button" onClick={() => setUninstallTarget(null)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="space-y-2.5 text-xs text-slate-700 dark:text-zinc-300">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={uninstallCleanupK8s} onChange={(e) => setUninstallCleanupK8s(e.target.checked)} />
+                {lang === 'zh'
+                  ? '同步清理集群中该插件部署的 K8s 工作负载与 Service（按 kubeberth.io/plugin-id 标签）'
+                  : 'Also delete K8s Deployments/Services/ConfigMaps installed by this plugin'}
+              </label>
+              {uninstallCleanupK8s && (
+                <label className="flex items-center gap-2 cursor-pointer text-rose-600 dark:text-rose-400">
+                  <input type="checkbox" checked={uninstallDeletePvc} onChange={(e) => setUninstallDeletePvc(e.target.checked)} />
+                  {lang === 'zh'
+                    ? '同时删除持久化存储卷 PVC（危险：镜像/数据将清空）'
+                    : 'Also delete PersistentVolumeClaims (DANGER: wipes stored data)'}
+                </label>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setUninstallTarget(null)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  try {
+                    const res = await api.deletePlugin(uninstallTarget.id, {
+                      cleanupK8s: uninstallCleanupK8s,
+                      deletePvc: uninstallDeletePvc,
+                    });
+                    setUninstallTarget(null);
+                    setFlashMsg(
+                      res.cleanedResources?.length
+                        ? `Uninstalled & cleaned: ${res.cleanedResources.join(', ')}`
+                        : 'Plugin removed cleanly.'
+                    );
+                    setTimeout(() => setFlashMsg(''), 5000);
+                    await onRefreshGlobal();
+                    await loadCatalog();
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="kb-btn-danger"
+              >
+                {lang === 'zh' ? '确认卸载' : 'Confirm Uninstall'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

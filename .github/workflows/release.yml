@@ -1,0 +1,69 @@
+name: Build, Test & Release KubeBerth
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build Embedded Web UI
+        run: |
+          cd web && npm ci && npm run build
+          cd ..
+          rm -rf internal/server/ui/dist
+          mkdir -p internal/server/ui/dist
+          cp -R web/dist/* internal/server/ui/dist/
+
+      - name: Run Go Tests (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go test -v ./...
+
+      - name: Cross-Compile Static Binaries (Tag Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release-dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            OUT="release-dist/kubeberth-${GOOS}-${GOARCH}"
+            echo "Building ${OUT} (${VERSION})..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
+              -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=${VERSION}" \
+              -o "${OUT}" ./cmd/kubeberth
+          done
+          (cd release-dist && sha256sum kubeberth-* > sha256sums.txt)
+          ls -lh release-dist/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-dist/kubeberth-*
+            release-dist/sha256sums.txt
+            install.sh

@@ -107,6 +107,7 @@ export const SpacesView: React.FC<Props> = ({
     description: '',
     registryId: '',
     ttlDays: 0,
+    autoSleepSchedule: '',
     cpuLimit: '4',
     memoryLimit: '8Gi',
     storageLimit: '50Gi',
@@ -416,6 +417,7 @@ export const SpacesView: React.FC<Props> = ({
         description: form.description,
         registryId: form.registryId || undefined,
         ttlDays: Number(form.ttlDays) || 0,
+        autoSleepSchedule: form.autoSleepSchedule.trim() || undefined,
         quota: {
           cpuLimit: form.cpuLimit,
           memoryLimit: form.memoryLimit,
@@ -1468,6 +1470,10 @@ export const SpacesView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{t.spaces.fieldTtlDays}</label>
                 <input type="number" value={form.ttlDays} onChange={(e) => setForm({ ...form, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
+              </div>
+              <div>
+                <label className="kb-label">定时休眠 / Auto-Sleep (HH:MM)</label>
+                <input placeholder="22:00 (可选)" value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
             <div className="grid grid-cols-4 gap-2">

@@ -114,6 +114,8 @@ func (s *Server) setupRoutes() {
 		api.Post("/auth/setup", s.handleFirstBootSetup)
 		api.Post("/auth/login", s.handleLogin)
 		api.Post("/auth/logout", s.handleLogout)
+		api.Get("/auth/sso/login", s.handleSSOLogin)
+		api.Get("/auth/sso/callback", s.handleSSOCallback)
 
 		// Public Employee Self-Service Invite Preview & Onboarding (v0.3 Module B)
 		api.Get("/portal/invite/{code}", s.handlePortalPreviewInvite)
@@ -123,6 +125,7 @@ func (s *Server) setupRoutes() {
 			authed.Use(s.requireAuth)
 
 			authed.Get("/auth/me", s.handleMe)
+			authed.Post("/auth/change-password", s.handleChangePassword)
 
 			// Employee Self-Service Portal (accessible to dev/pm/qa/lead/admin)
 			authed.Get("/portal/me", s.handlePortalMe)
@@ -247,8 +250,9 @@ func (s *Server) setupRoutes() {
 			authed.Post("/tokens/{id}/rotate", s.handleRotateToken)
 			authed.Post("/tokens/{id}/revoke", s.handleRevokeToken)
 
-			// Audit Timeline
+			// Audit Timeline & CSV Compliance Export
 			authed.Get("/audit", s.handleListAudit)
+			authed.Get("/audit/export", s.handleExportAuditCSV)
 
 			// Helm v3 Delivery & Release Center
 			authed.Post("/helm/parse", s.handleHelmParse)
@@ -1542,16 +1546,22 @@ func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePlugin(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "global platform admin permission required")
 		return
 	}
 	id := chi.URLParam(r, "id")
+	pl, _ := s.store.GetPlugin(r.Context(), id)
+	var cleaned []string
+	if pl != nil && r.URL.Query().Get("cleanupK8s") == "true" {
+		deletePVC := r.URL.Query().Get("deletePvc") == "true"
+		cleaned = s.cleanupPluginK8sResources(r.Context(), pl, deletePVC)
+	}
 	if err := s.store.DeletePlugin(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "plugin not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "cleanedResources": cleaned})
 }
 
 // --- Embedded SPA ---

@@ -612,6 +612,21 @@ export interface SSOConfig {
   autoCreate?: boolean;
 }
 
+export interface ChartRecord {
+  id: string;
+  name: string;
+  version: string;
+  appVersion?: string;
+  description?: string;
+  sourceClusterId?: string;
+  sourceSpaceId?: string;
+  sourceNamespace?: string;
+  images?: string[];
+  archiveSize?: number;
+  createdBy?: string;
+  createdAt: string;
+}
+
 export interface PluginConfigField {
   key: string;
   label: string;
@@ -707,6 +722,11 @@ export const api = {
     }),
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<{ user: Identity; mode: string; version: string }>('/auth/me'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    req<{ updated: boolean }>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
 
   usage: (clusterId?: string) =>
     req<UsageSummary>(`/usage${clusterId ? `?clusterId=${encodeURIComponent(clusterId)}` : ''}`),
@@ -795,6 +815,7 @@ export const api = {
     registryId?: string;
     registryUrl?: string;
     ttlDays?: number;
+    autoSleepSchedule?: string;
     quota: ResourceQuotaSpec;
     guardrails: SpaceGuardrails;
     createNamespace: boolean;
@@ -808,6 +829,7 @@ export const api = {
       registryId?: string;
       registryUrl?: string;
       ttlDays?: number;
+      autoSleepSchedule?: string;
       quota?: ResourceQuotaSpec;
       guardrails?: SpaceGuardrails;
     }
@@ -863,14 +885,78 @@ export const api = {
     req<IssueTokenResponse>(`/tokens/${id}/rotate`, { method: 'POST', body: JSON.stringify({ expiresInDays }) }),
   revokeToken: (id: string) => req(`/tokens/${id}/revoke`, { method: 'POST' }),
 
-  listAudit: (opts?: { clusterId?: string; spaceId?: string; limit?: number }) => {
+  listAudit: (opts?: { clusterId?: string; spaceId?: string; username?: string; verb?: string; onlyExec?: boolean; limit?: number }) => {
     const p = new URLSearchParams();
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
+    if (opts?.username) p.set('username', opts.username);
+    if (opts?.verb) p.set('verb', opts.verb);
+    if (opts?.onlyExec) p.set('onlyExec', 'true');
     if (opts?.limit) p.set('limit', String(opts.limit));
     const qs = p.toString();
     return req<{ items: AuditEvent[] }>(`/audit${qs ? `?${qs}` : ''}`);
   },
+  exportAuditCSV: async (opts?: { clusterId?: string; username?: string; verb?: string; onlyExec?: boolean; onlyDenied?: boolean }) => {
+    const p = new URLSearchParams();
+    if (opts?.clusterId) p.set('clusterId', opts.clusterId);
+    if (opts?.username) p.set('username', opts.username);
+    if (opts?.verb) p.set('verb', opts.verb);
+    if (opts?.onlyExec) p.set('onlyExec', 'true');
+    if (opts?.onlyDenied) p.set('onlyDenied', 'true');
+    const qs = p.toString();
+    const token = localStorage.getItem('kb_token');
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const resp = await fetch(`/api/v1/audit/export${qs ? `?${qs}` : ''}`, { headers, credentials: 'include' });
+    if (!resp.ok) throw new Error(`Export CSV failed: HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kubeberth-audit.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  // White-Box Helm Capture & Chart Catalog (used by builtin://helm-delivery)
+  capturePlan: (spaceId: string) => req<any>(`/spaces/${spaceId}/capture/plan`),
+  captureExportChart: async (spaceId: string, body: { chartName: string; chartVersion: string; appVersion: string; description: string }, filename: string) => {
+    const token = localStorage.getItem('kb_token');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const resp = await fetch(`/api/v1/spaces/${spaceId}/capture/export`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      credentials: 'include',
+    });
+    if (!resp.ok) throw new Error(`Export Helm Chart failed: HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  capturePublishChart: (spaceId: string, body: { chartName: string; chartVersion: string; appVersion: string; description: string }) =>
+    req<ChartRecord>(`/spaces/${spaceId}/capture/publish`, { method: 'POST', body: JSON.stringify(body) }),
+  listCharts: () => req<{ items: ChartRecord[] }>('/charts'),
+  downloadChart: async (id: string, filename: string) => {
+    const token = localStorage.getItem('kb_token');
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const resp = await fetch(`/api/v1/charts/${id}/download`, { headers, credentials: 'include' });
+    if (!resp.ok) throw new Error(`Download chart failed: HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  deleteChart: (id: string) => req(`/charts/${id}`, { method: 'DELETE' }),
 
   listPlugins: () => req<{ items: Plugin[] }>('/plugins'),
   createPlugin: (body: {
@@ -889,7 +975,13 @@ export const api = {
     req<Plugin>(`/plugins/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   testPlugin: (id: string) =>
     req<{ ok: boolean; statusCode?: number; response?: string; error?: string }>(`/plugins/${id}/test`, { method: 'POST' }),
-  deletePlugin: (id: string) => req(`/plugins/${id}`, { method: 'DELETE' }),
+  deletePlugin: (id: string, opts?: { cleanupK8s?: boolean; deletePvc?: boolean }) => {
+    const p = new URLSearchParams();
+    if (opts?.cleanupK8s) p.set('cleanupK8s', 'true');
+    if (opts?.deletePvc) p.set('deletePvc', 'true');
+    const qs = p.toString();
+    return req<{ deleted: boolean; cleanedResources?: string[] }>(`/plugins/${id}${qs ? `?${qs}` : ''}`, { method: 'DELETE' });
+  },
 
   // v0.3.0 Web UI Cluster Bootstrap Wizard
   startClusterBootstrap: (body: {

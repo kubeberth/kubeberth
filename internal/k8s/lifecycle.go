@@ -252,8 +252,8 @@ func (m *Manager) WakeSpace(ctx context.Context, c *store.Cluster, namespace str
 }
 
 // StartKanikoBuild creates a cluster-native Kaniko batch/v1 Job inside the Space so users/PMs
-// can build amd64/arm64 images straight from Git without installing local Docker.
-func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *store.Space, reg *store.RegistryConfig, b *store.BuildRecord) error {
+// can build amd64/arm64 images straight from Git or HTTP tarball without installing local Docker.
+func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *store.Space, reg *store.RegistryConfig, b *store.BuildRecord, executorImageOverride ...string) error {
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return err
@@ -266,11 +266,12 @@ func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *st
 		}
 	}
 
-	gitCtx := b.GitURL
-	if !strings.HasPrefix(gitCtx, "git://") {
+	gitCtx := strings.TrimSpace(b.GitURL)
+	isTarball := strings.HasSuffix(gitCtx, ".tar.gz") || strings.HasSuffix(gitCtx, ".tgz") || strings.HasSuffix(gitCtx, ".tar")
+	if !isTarball && !strings.HasPrefix(gitCtx, "git://") && !strings.HasPrefix(gitCtx, "dir://") {
 		gitCtx = "git://" + strings.TrimPrefix(strings.TrimPrefix(gitCtx, "https://"), "http://")
 	}
-	if b.GitRef != "" && b.GitRef != "main" {
+	if !isTarball && b.GitRef != "" && b.GitRef != "main" {
 		if strings.HasPrefix(b.GitRef, "refs/") {
 			gitCtx += "#" + b.GitRef
 		} else {
@@ -288,16 +289,28 @@ func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *st
 		"--destination=" + b.TargetImage,
 		"--cache=false",
 	}
+	if mirror := strings.TrimSpace(os.Getenv("KUBEBERTH_KANIKO_REGISTRY_MIRROR")); mirror != "none" {
+		if mirror == "" {
+			mirror = "docker.m.daocloud.io"
+		}
+		args = append(args, "--registry-mirror="+mirror)
+	}
 	if b.ContextDir != "" && b.ContextDir != "." {
 		args = append(args, "--context-sub-path="+strings.TrimPrefix(b.ContextDir, "/"))
 	}
 	if reg != nil && reg.Insecure {
-		args = append(args, "--insecure", "--skip-tls-verify")
+		args = append(args, "--insecure", "--skip-tls-verify", "--insecure-pull", "--skip-tls-verify-pull")
 	}
 
-	kanikoImg := strings.TrimSpace(os.Getenv("KUBEBERTH_KANIKO_IMAGE"))
+	kanikoImg := ""
+	if len(executorImageOverride) > 0 {
+		kanikoImg = strings.TrimSpace(executorImageOverride[0])
+	}
 	if kanikoImg == "" {
-		kanikoImg = "gcr.io/kaniko-project/executor:v1.23.2"
+		kanikoImg = strings.TrimSpace(os.Getenv("KUBEBERTH_KANIKO_IMAGE"))
+	}
+	if kanikoImg == "" {
+		kanikoImg = "m.daocloud.io/gcr.io/kaniko-project/executor:v1.23.2"
 	}
 
 	var volumes []corev1.Volume
@@ -348,12 +361,12 @@ func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *st
 							VolumeMounts: mounts,
 							Resources: corev1.ResourceRequirements{
 								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("500m"),
-									corev1.ResourceMemory: resource.MustParse("512Mi"),
+									corev1.ResourceCPU:    resource.MustParse("250m"),
+									corev1.ResourceMemory: resource.MustParse("256Mi"),
 								},
 								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("2"),
-									corev1.ResourceMemory: resource.MustParse("2Gi"),
+									corev1.ResourceCPU:    resource.MustParse("1"),
+									corev1.ResourceMemory: resource.MustParse("1Gi"),
 								},
 							},
 						},
