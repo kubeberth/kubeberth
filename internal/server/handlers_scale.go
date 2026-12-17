@@ -603,6 +603,7 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		MaxActivePerMember int                     `json:"maxActivePerMember"`
 		DefaultPreset      string                  `json:"defaultPreset"`
 		DefaultTokenDays   int                     `json:"defaultTokenDays"`
+		AutoSleepSchedule  string                  `json:"autoSleepSchedule"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -658,6 +659,7 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		MaxActivePerMember: req.MaxActivePerMember,
 		DefaultPreset:      req.DefaultPreset,
 		DefaultTokenDays:   req.DefaultTokenDays,
+		AutoSleepSchedule:  strings.TrimSpace(req.AutoSleepSchedule),
 	}
 	if err := s.store.CreateSpaceTemplate(r.Context(), tpl); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -1049,40 +1051,36 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	regURL := ""
-	regSecret := ""
+	var regObj *store.RegistryConfig
 	if tpl.RegistryID != "" {
-		if regObj, err := s.store.GetRegistry(r.Context(), tpl.RegistryID); err == nil {
+		if rObj, err := s.store.GetRegistry(r.Context(), tpl.RegistryID); err == nil {
+			regObj = rObj
 			regURL = strings.TrimRight(regObj.URL, "/")
 			if regObj.NamespacePrefix != "" {
 				regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
-			}
-			if regObj.Username != "" && regObj.Password != "" {
-				if sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), cluster, nsName, regURL, regObj.Username, regObj.Password); err == nil {
-					regSecret = sn
-				}
 			}
 		}
 	}
 
 	sp := &store.Space{
-		ID:               uuid.NewString(),
-		ClusterID:        cluster.ID,
-		ClusterName:      cluster.Name,
-		ClusterEnv:       cluster.Env,
-		TeamID:           me.TeamID,
-		TeamName:         teamName,
-		Name:             req.Name,
-		Namespace:        nsName,
-		Description:      strings.TrimSpace(req.Description),
-		RegistryID:       tpl.RegistryID,
-		RegistryURL:      regURL,
-		RegistrySecret:   regSecret,
-		Quota:            tpl.Quota,
-		Guardrails:       tpl.Guardrails,
-		StrictGuardrails: tpl.Guardrails.BlockDirectPVC || tpl.Guardrails.BlockDirectExposure || tpl.Guardrails.BlockHostPath,
-		TTLExpiresAt:     ttlExp,
-		OwnerMemberID:    member.ID,
-		OwnerUsername:    member.Username,
+		ID:                uuid.NewString(),
+		ClusterID:         cluster.ID,
+		ClusterName:       cluster.Name,
+		ClusterEnv:        cluster.Env,
+		TeamID:            me.TeamID,
+		TeamName:          teamName,
+		Name:              req.Name,
+		Namespace:         nsName,
+		Description:       strings.TrimSpace(req.Description),
+		RegistryID:        tpl.RegistryID,
+		RegistryURL:       regURL,
+		Quota:             tpl.Quota,
+		Guardrails:        tpl.Guardrails,
+		StrictGuardrails:  tpl.Guardrails.BlockDirectPVC || tpl.Guardrails.BlockDirectExposure || tpl.Guardrails.BlockHostPath,
+		AutoSleepSchedule: tpl.AutoSleepSchedule,
+		TTLExpiresAt:      ttlExp,
+		OwnerMemberID:     member.ID,
+		OwnerUsername:     member.Username,
 		Annotations: map[string]string{
 			"kubeberth.io/template-id":   tpl.ID,
 			"kubeberth.io/template-name": tpl.Name,
@@ -1101,6 +1099,13 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		if err2 := s.store.CreateSpace(r.Context(), sp); err2 != nil {
 			writeErr(w, http.StatusConflict, fmt.Sprintf("create sandbox space failed: %v", err2))
 			return
+		}
+	}
+	// Sync imagePullSecret AFTER namespace is guaranteed to exist!
+	if regObj != nil && regObj.Username != "" && regObj.Password != "" {
+		if sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), cluster, sp.Namespace, regURL, regObj.Username, regObj.Password); err == nil {
+			sp.RegistrySecret = sn
+			_ = s.store.UpdateSpace(r.Context(), sp)
 		}
 	}
 

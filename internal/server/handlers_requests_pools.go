@@ -44,6 +44,12 @@ func (s *Server) handleUpdateClusterPoolConfig(w http.ResponseWriter, r *http.Re
 			_ = s.k8sMgr.SyncSpaceLimitRange(r.Context(), c, sp.Namespace, c.PoolConfig)
 		}
 	}
+	// If Gateway plugin is active and HTTP port changed, sync the Gateway's HTTP listener port best-effort.
+	if c.PoolConfig.GatewayPlugin != "" && c.PoolConfig.GatewayHTTPPort > 0 {
+		if cc, err := s.k8sMgr.GetClient(c); err == nil {
+			_ = provider.EnsureGateway(r.Context(), cc.RestConfig, cc.Clientset, c.PoolConfig.GatewayNamespace, c.PoolConfig.GatewayName, "", 0, int32(c.PoolConfig.GatewayHTTPPort))
+		}
+	}
 	writeJSON(w, http.StatusOK, c)
 }
 
@@ -517,8 +523,9 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 			Namespace:        sp.Namespace,
 			Name:             routeName,
 			Host:             host,
+			HTTPPort:         int32(c.PoolConfig.GatewayHTTPPort),
 			TCPPort:          int32(tcpPort),
-			PublicHost:       c.PoolConfig.PublicHost,
+			PublicHost:       k8s.ResolveClusterPublicHost(c, s.cfg.PublicURL),
 			ServiceName:      reqObj.ServiceName,
 			ServicePort:      int32(reqObj.ServicePort),
 			GatewayName:      c.PoolConfig.GatewayName,

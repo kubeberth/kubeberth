@@ -639,6 +639,9 @@ func rbacRulesForPermissions(p store.Permissions) []rbacv1.PolicyRule {
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "deployments/scale", "statefulsets", "statefulsets/scale", "daemonsets", "replicasets"}, Verbs: verbs},
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: verbs},
 		{APIGroups: []string{"networking.k8s.io", "autoscaling"}, Resources: []string{"ingresses", "networkpolicies", "horizontalpodautoscalers"}, Verbs: verbs},
+		// Allow read-only inspection of Gateway API routes so `kubectl apply` passes initial GET
+		// and hits KubeBerth's structured 403 self-healing guardrail on write (instead of raw RBAC error).
+		{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes", "tcproutes", "tlsroutes", "gateways"}, Verbs: []string{"get", "list", "watch"}},
 	}
 	if p.AllowExec {
 		rules = append(rules, rbacv1.PolicyRule{

@@ -152,6 +152,13 @@ function Shell() {
 
   useEffect(() => {
     if (!user) return;
+    if (user.role === 'admin' || user.role === 'ops' || user.role === 'lead') {
+      loadGlobal();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!user) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -280,7 +287,7 @@ function Shell() {
   return (
     <div className="h-screen overflow-hidden flex kb-canvas-bg text-slate-900 dark:text-zinc-100">
       {/* Left Fixed Frosted Sidebar */}
-      <aside className="w-60 shrink-0 bg-white/85 dark:bg-zinc-950/85 backdrop-blur-xl border-r border-slate-200/80 dark:border-white/10 flex flex-col justify-between">
+      <aside className="relative z-20 w-60 shrink-0 bg-white/85 dark:bg-zinc-950/85 backdrop-blur-xl border-r border-slate-200/80 dark:border-white/10 flex flex-col justify-between">
         <div className="flex flex-col min-h-0 flex-1">
           {/* Brand Header with Custom Logo */}
           <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/10 flex items-center gap-2.5 shrink-0">
@@ -413,7 +420,7 @@ function Shell() {
       </aside>
 
       {/* Right Main Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
         {/* Top Frosted Utility Header (responsive, zero horizontal overflow) */}
         <header className="min-h-14 py-2 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-3">
@@ -496,8 +503,8 @@ function Shell() {
         </header>
 
         {/* Scrollable Content Canvas — crisp full-width adaptive console */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-5">
-          <div className="w-full max-w-[1680px] mx-auto">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-5">
+          <div className="w-full min-w-0 max-w-[1680px] mx-auto">
             {activeTab === 'overview' && (
               <OverviewView
                 selectedClusterId={selectedClusterId}
@@ -557,6 +564,7 @@ function Shell() {
             )}
             {activeTab === 'teams' && (
               <TeamsAccessView
+                registries={registries}
                 preselectedSpaceId={preselectSpaceForPack}
                 onClearPreselect={() => setPreselectSpaceForPack(undefined)}
                 onRefreshGlobal={loadGlobal}

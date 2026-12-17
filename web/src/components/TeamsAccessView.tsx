@@ -27,6 +27,7 @@ import {
   KubeconfigToken,
   Member,
   Permissions,
+  RegistryConfig,
   SSOConfig,
   Space,
   SpaceTemplate,
@@ -38,6 +39,7 @@ import { copyToClipboard, formatTime } from '../utils';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
+  registries?: RegistryConfig[];
   preselectedSpaceId?: string;
   onClearPreselect?: () => void;
   onRefreshGlobal: () => void;
@@ -50,11 +52,12 @@ const PRESETS: Record<string, Permissions> = {
 };
 
 export const TeamsAccessView: React.FC<Props> = ({
+  registries = [],
   preselectedSpaceId,
   onClearPreselect,
   onRefreshGlobal,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites'>('access');
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -80,6 +83,7 @@ export const TeamsAccessView: React.FC<Props> = ({
     description: '',
     clusterId: '',
     teamId: '',
+    registryId: '',
     cpuLimit: '2',
     memoryLimit: '4Gi',
     storageLimit: '20Gi',
@@ -88,6 +92,11 @@ export const TeamsAccessView: React.FC<Props> = ({
     maxActivePerMember: 2,
     defaultPreset: 'deploy',
     defaultTokenDays: 30,
+    autoSleepSchedule: '',
+    blockDirectPvc: true,
+    blockDirectExposure: true,
+    blockHostPath: true,
+    blockStatefulDelete: true,
   });
 
   // Invite Modal
@@ -381,6 +390,7 @@ export const TeamsAccessView: React.FC<Props> = ({
         description: tplForm.description,
         clusterId: tplForm.clusterId || clusters[0]?.id || '',
         teamId: tplForm.teamId || undefined,
+        registryId: tplForm.registryId || undefined,
         quota: {
           cpuLimit: tplForm.cpuLimit,
           memoryLimit: tplForm.memoryLimit,
@@ -388,15 +398,16 @@ export const TeamsAccessView: React.FC<Props> = ({
           maxPods: Number(tplForm.maxPods) || 20,
         },
         guardrails: {
-          blockDirectPvc: true,
-          blockDirectExposure: true,
-          blockHostPath: true,
-          blockStatefulDelete: true,
+          blockDirectPvc: tplForm.blockDirectPvc,
+          blockDirectExposure: tplForm.blockDirectExposure,
+          blockHostPath: tplForm.blockHostPath,
+          blockStatefulDelete: tplForm.blockStatefulDelete,
         },
         ttlDays: Number(tplForm.ttlDays) || 14,
         maxActivePerMember: Number(tplForm.maxActivePerMember) || 2,
         defaultPreset: tplForm.defaultPreset,
         defaultTokenDays: Number(tplForm.defaultTokenDays) || 30,
+        autoSleepSchedule: tplForm.autoSleepSchedule.trim() || undefined,
       });
       setShowTplModal(false);
       await load();
@@ -499,7 +510,7 @@ export const TeamsAccessView: React.FC<Props> = ({
   ] as const;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 max-w-full">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.teams.title}</h1>
@@ -578,8 +589,8 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Magnetic Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
+      {/* Magnetic Tabs (wraps cleanly on 1440px viewports) */}
+      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10 w-fit max-w-full">
         {tabs.map((tb) => {
           const active = tab === tb.id;
           return (
@@ -763,15 +774,25 @@ export const TeamsAccessView: React.FC<Props> = ({
                     <td className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{m.teamName || m.teamId}</td>
                     <td className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{m.role}</td>
                     <td className="py-3 whitespace-nowrap">
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${
-                          m.canLogin
-                            ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-                        }`}
-                      >
-                        {m.canLogin ? t.teams.adminLoginBadge : t.teams.noLoginBadge}
-                      </span>
+                      {m.disabled ? (
+                        <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-400/20">
+                          {lang === 'zh' ? '已离职 / 已禁用' : 'Offboarded / Disabled'}
+                        </span>
+                      ) : m.canLogin ? (
+                        m.role === 'admin' || m.role === 'ops' || m.role === 'lead' ? (
+                          <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                            {t.teams.adminLoginBadge}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            {lang === 'zh' ? '员工自助门户' : 'Self-Service Portal'}
+                          </span>
+                        )
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400">
+                          {t.teams.noLoginBadge}
+                        </span>
+                      )}
                     </td>
                       <td className="py-3 text-right whitespace-nowrap">
                         {m.username !== 'admin' && (
@@ -947,11 +968,11 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-left text-slate-500 border-b border-slate-200/70 dark:border-white/10">
-                      <th className="pb-2">Code</th>
+                      <th className="pb-2">{lang === 'zh' ? '邀请码' : 'Code'}</th>
                       <th className="pb-2">{t.common.team}</th>
-                      <th className="pb-2">Role</th>
-                      <th className="pb-2">Usage</th>
-                      <th className="pb-2">Expires</th>
+                      <th className="pb-2">{lang === 'zh' ? '角色' : 'Role'}</th>
+                      <th className="pb-2">{lang === 'zh' ? '使用次数' : 'Usage'}</th>
+                      <th className="pb-2">{lang === 'zh' ? '过期时间' : 'Expires'}</th>
                       <th className="pb-2 text-right">{t.common.actions}</th>
                     </tr>
                   </thead>
@@ -1103,7 +1124,7 @@ export const TeamsAccessView: React.FC<Props> = ({
       {/* Create Space Template Modal */}
       {showTplModal && (
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleCreateTemplate} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-3.5 shadow-2xl">
+          <form onSubmit={handleCreateTemplate} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.scale.newTemplate}</h3>
               <button type="button" onClick={() => setShowTplModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
@@ -1111,50 +1132,95 @@ export const TeamsAccessView: React.FC<Props> = ({
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 p-2 rounded-xl">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">Template Name *</label>
+                <label className="kb-label">{lang === 'zh' ? '模板名称 *' : 'Template Name *'}</label>
                 <input required placeholder="PM 原型沙箱" value={tplForm.name} onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })} className="kb-input" />
               </div>
               <div>
-                <label className="kb-label">Target Cluster *</label>
+                <label className="kb-label">{lang === 'zh' ? '目标集群 *' : 'Target Cluster *'}</label>
                 <select required value={tplForm.clusterId} onChange={(e) => setTplForm({ ...tplForm, clusterId: e.target.value })} className="kb-input">
                   {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
                 </select>
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{lang === 'zh' ? '默认绑定镜像仓库' : 'Default Container Registry'}</label>
+                <select value={tplForm.registryId} onChange={(e) => setTplForm({ ...tplForm, registryId: e.target.value })} className="kb-input">
+                  <option value="">{lang === 'zh' ? '暂不绑定' : 'None'}</option>
+                  {registries.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.url})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="kb-label">{lang === 'zh' ? '每日自动休眠 (HH:MM)' : 'Daily Auto-Sleep (HH:MM)'}</label>
+                <input
+                  value={tplForm.autoSleepSchedule}
+                  onChange={(e) => setTplForm({ ...tplForm, autoSleepSchedule: e.target.value })}
+                  className="kb-input kb-mono"
+                  placeholder="22:00"
+                />
+              </div>
+            </div>
             <div>
-              <label className="kb-label">Description</label>
+              <label className="kb-label">{lang === 'zh' ? '模板说明' : 'Description'}</label>
               <input value={tplForm.description} onChange={(e) => setTplForm({ ...tplForm, description: e.target.value })} className="kb-input" />
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
-                <label className="kb-label">CPU Limit</label>
+                <label className="kb-label">{lang === 'zh' ? 'CPU 配额' : 'CPU Limit'}</label>
                 <input value={tplForm.cpuLimit} onChange={(e) => setTplForm({ ...tplForm, cpuLimit: e.target.value })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">Memory Limit</label>
+                <label className="kb-label">{lang === 'zh' ? '内存配额' : 'Memory Limit'}</label>
                 <input value={tplForm.memoryLimit} onChange={(e) => setTplForm({ ...tplForm, memoryLimit: e.target.value })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">Storage Limit</label>
+                <label className="kb-label">{lang === 'zh' ? '存储上限' : 'Storage Limit'}</label>
                 <input value={tplForm.storageLimit} onChange={(e) => setTplForm({ ...tplForm, storageLimit: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
-                <label className="kb-label">TTL (Days)</label>
+                <label className="kb-label">{lang === 'zh' ? '有效期 (天)' : 'TTL (Days)'}</label>
                 <input type="number" min={1} value={tplForm.ttlDays} onChange={(e) => setTplForm({ ...tplForm, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">Max / Member</label>
+                <label className="kb-label">{lang === 'zh' ? '每人活跃上限' : 'Max / Member'}</label>
                 <input type="number" min={1} value={tplForm.maxActivePerMember} onChange={(e) => setTplForm({ ...tplForm, maxActivePerMember: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">Token Preset</label>
+                <label className="kb-label">{lang === 'zh' ? 'Token 权限预设' : 'Token Preset'}</label>
                 <select value={tplForm.defaultPreset} onChange={(e) => setTplForm({ ...tplForm, defaultPreset: e.target.value })} className="kb-input">
                   <option value="deploy">deploy</option>
                   <option value="edit">edit</option>
                   <option value="readonly">readonly</option>
                 </select>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-white/10 space-y-2">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                {lang === 'zh' ? '默认安全护栏（4 项拦截规则）' : 'Default Security Guardrails'}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs text-slate-700 dark:text-zinc-300">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={tplForm.blockDirectPvc} onChange={(e) => setTplForm({ ...tplForm, blockDirectPvc: e.target.checked })} />
+                  <span>{lang === 'zh' ? '禁止直建 PVC（走审批）' : 'Block Direct PVC'}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={tplForm.blockDirectExposure} onChange={(e) => setTplForm({ ...tplForm, blockDirectExposure: e.target.checked })} />
+                  <span>{lang === 'zh' ? '禁止直建路由 / NodePort' : 'Block Direct Exposure'}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={tplForm.blockHostPath} onChange={(e) => setTplForm({ ...tplForm, blockHostPath: e.target.checked })} />
+                  <span>{lang === 'zh' ? '禁止挂载宿主机 hostPath' : 'Block hostPath'}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={tplForm.blockStatefulDelete} onChange={(e) => setTplForm({ ...tplForm, blockStatefulDelete: e.target.checked })} />
+                  <span>{lang === 'zh' ? '禁止删除 PVC / StatefulSet' : 'Block Stateful Delete'}</span>
+                </label>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">

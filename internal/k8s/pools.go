@@ -759,17 +759,47 @@ func (m *Manager) CheckServiceHealth(ctx context.Context, c *store.Cluster, name
 	return "unhealthy"
 }
 
-func resolvePublicHost(c *store.Cluster) string {
-	if strings.TrimSpace(c.PoolConfig.PublicHost) != "" {
-		return strings.TrimSpace(c.PoolConfig.PublicHost)
-	}
-	if u, err := url.Parse(c.APIServerURL); err == nil {
-		h := u.Hostname()
-		if h != "" && h != "127.0.0.1" && h != "localhost" {
+// ResolveClusterPublicHost derives the best reachable external IP/hostname for TCP/NodePort
+// access URLs: explicit PoolConfig.PublicHost -> nip.io/sslip.io embedded IP -> fallbackPublicURL
+// host -> non-loopback APIServerURL host -> custom BaseDomain.
+func ResolveClusterPublicHost(c *store.Cluster, fallbackPublicURL string) string {
+	if c != nil {
+		if h := strings.TrimSpace(c.PoolConfig.PublicHost); h != "" {
 			return h
+		}
+		bd := strings.ToLower(strings.TrimSpace(c.PoolConfig.BaseDomain))
+		for _, suffix := range []string{".nip.io", ".sslip.io", ".xip.io"} {
+			if strings.HasSuffix(bd, suffix) {
+				candidate := strings.TrimSuffix(bd, suffix)
+				if candidate != "" {
+					return candidate
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(fallbackPublicURL) != "" {
+		if u, err := url.Parse(strings.TrimSpace(fallbackPublicURL)); err == nil {
+			if h := u.Hostname(); h != "" && h != "127.0.0.1" && h != "localhost" {
+				return h
+			}
+		}
+	}
+	if c != nil {
+		if u, err := url.Parse(c.APIServerURL); err == nil {
+			h := u.Hostname()
+			if h != "" && h != "127.0.0.1" && h != "localhost" {
+				return h
+			}
+		}
+		if bd := strings.TrimSpace(c.PoolConfig.BaseDomain); bd != "" && bd != "dev.local" {
+			return bd
 		}
 	}
 	return ""
+}
+
+func resolvePublicHost(c *store.Cluster) string {
+	return ResolveClusterPublicHost(c, "")
 }
 
 func boolStr(ok bool, s string) string {

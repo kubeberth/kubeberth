@@ -31,6 +31,7 @@ export interface ClusterPoolConfig {
   gatewayPlugin: string;
   gatewayName: string;
   gatewayNamespace: string;
+  gatewayHttpPort?: number;
   allowEmergencyNodePort: boolean;
   nodePortStart: number;
   nodePortEnd: number;
@@ -584,6 +585,7 @@ export interface SpaceTemplate {
   maxActivePerMember: number;
   defaultPreset: string;
   defaultTokenDays: number;
+  autoSleepSchedule?: string;
   createdAt: string;
 }
 
@@ -765,7 +767,7 @@ export const api = {
       gateways: string[];
       adapters: GatewayAdapterStatus[];
     }>(`/clusters/${id}/gateways`),
-  bootstrapGateway: (id: string, body: { gatewayPlugin?: string; gatewayClassName?: string; gatewayName?: string; gatewayNamespace?: string }) =>
+  bootstrapGateway: (id: string, body: { gatewayPlugin?: string; gatewayClassName?: string; gatewayName?: string; gatewayNamespace?: string; gatewayHttpPort?: number }) =>
     req(`/clusters/${id}/gateways/bootstrap`, { method: 'POST', body: JSON.stringify(body) }),
   clusterStoragePool: (id: string) =>
     req<{
@@ -1071,6 +1073,7 @@ export const api = {
     maxActivePerMember: number;
     defaultPreset: string;
     defaultTokenDays: number;
+    autoSleepSchedule?: string;
   }) => req<SpaceTemplate>('/space-templates', { method: 'POST', body: JSON.stringify(body) }),
   deleteSpaceTemplate: (id: string) => req(`/space-templates/${id}`, { method: 'DELETE' }),
 

@@ -767,7 +767,7 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
                   <div>
                     <label className="kb-label">Test Gateway Host</label>
                     <input
-                      placeholder="order-test.14.103.236.225.nip.io"
+                      placeholder="order-test.203.0.113.10.nip.io"
                       value={trackForm.testGatewayHost}
                       onChange={(e) => setTrackForm({ ...trackForm, testGatewayHost: e.target.value })}
                       className="kb-input"
@@ -821,7 +821,7 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
                   <div>
                     <label className="kb-label">Prod Gateway Host</label>
                     <input
-                      placeholder="order-prod.14.103.236.225.nip.io"
+                      placeholder="order-prod.203.0.113.10.nip.io"
                       value={trackForm.prodGatewayHost}
                       onChange={(e) => setTrackForm({ ...trackForm, prodGatewayHost: e.target.value })}
                       className="kb-input"

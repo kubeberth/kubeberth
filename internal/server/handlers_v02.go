@@ -82,6 +82,7 @@ func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) 
 		GatewayClassName string `json:"gatewayClassName"`
 		GatewayName      string `json:"gatewayName"`
 		GatewayNamespace string `json:"gatewayNamespace"`
+		GatewayHTTPPort  int    `json:"gatewayHttpPort"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	gwName := strings.TrimSpace(req.GatewayName)
@@ -92,12 +93,19 @@ func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) 
 	if gwNS == "" {
 		gwNS = c.PoolConfig.GatewayNamespace
 	}
+	httpPort := req.GatewayHTTPPort
+	if httpPort <= 0 {
+		httpPort = c.PoolConfig.GatewayHTTPPort
+	}
+	if httpPort <= 0 {
+		httpPort = 80
+	}
 	cc, err := s.k8sMgr.GetClient(c)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if err := provider.EnsureGateway(r.Context(), cc.RestConfig, cc.Clientset, gwNS, gwName, req.GatewayClassName, 0); err != nil {
+	if err := provider.EnsureGateway(r.Context(), cc.RestConfig, cc.Clientset, gwNS, gwName, req.GatewayClassName, 0, int32(httpPort)); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -107,6 +115,7 @@ func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) 
 	}
 	c.PoolConfig.GatewayName = gwName
 	c.PoolConfig.GatewayNamespace = gwNS
+	c.PoolConfig.GatewayHTTPPort = httpPort
 	_ = s.store.UpdateClusterMeta(r.Context(), c)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gateway":     gwNS + "/" + gwName,

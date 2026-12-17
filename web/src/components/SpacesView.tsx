@@ -71,7 +71,7 @@ export const SpacesView: React.FC<Props> = ({
   onGoIssuePack,
   onRefreshGlobal,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [teamFilter, setTeamFilter] = useState('');
   const [loading, setLoading] = useState(true);
@@ -129,9 +129,14 @@ export const SpacesView: React.FC<Props> = ({
   const [editRegistryId, setEditRegistryId] = useState('');
   const [settingsSaved, setSettingsSaved] = useState(false);
 
-  // Secret Vault modal
+  // Secret Vault modal (supports multiple key/value rows + .env bulk paste)
   const [showVaultModal, setShowVaultModal] = useState(false);
-  const [vaultForm, setVaultForm] = useState({ name: '', description: '', key: '', value: '' });
+  const [vaultForm, setVaultForm] = useState<{
+    name: string;
+    description: string;
+    entries: Array<{ key: string; value: string }>;
+    envPaste: string;
+  }>({ name: '', description: '', entries: [{ key: '', value: '' }], envPaste: '' });
 
   // Snapshot modal
   const [showSnapModal, setShowSnapModal] = useState(false);
@@ -163,7 +168,14 @@ export const SpacesView: React.FC<Props> = ({
   const [errMsg, setErrMsg] = useState('');
 
   const spacePlugins = useMemo(
-    () => plugins.filter((p) => p.enabled && (p.displayTier === 'space' || p.uiSlots?.includes('space-tab'))),
+    () =>
+      plugins.filter(
+        (p) =>
+          p.enabled &&
+          p.name !== 'kaniko-builder' &&
+          p.endpoint !== 'builtin://kaniko-builder' &&
+          (p.displayTier === 'space' || p.uiSlots?.includes('space-tab'))
+      ),
     [plugins]
   );
 
@@ -296,16 +308,40 @@ export const SpacesView: React.FC<Props> = ({
   const handleSaveVault = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSpace) return;
+    const dataMap: Record<string, string> = {};
+    for (const row of vaultForm.entries) {
+      const k = row.key.trim();
+      if (k) dataMap[k] = row.value;
+    }
+    if (vaultForm.envPaste.trim()) {
+      for (const line of vaultForm.envPaste.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eq = trimmed.indexOf('=');
+        if (eq > 0) {
+          const k = trimmed.slice(0, eq).trim();
+          let v = trimmed.slice(eq + 1).trim();
+          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+            v = v.slice(1, -1);
+          }
+          if (k) dataMap[k] = v;
+        }
+      }
+    }
+    if (Object.keys(dataMap).length === 0) {
+      setErrMsg(lang === 'zh' ? '请至少填写一个 Key/Value 或粘贴 .env 内容' : 'Please provide at least one Key/Value pair or paste .env content');
+      return;
+    }
     setSaving(true);
     setErrMsg('');
     try {
       await api.upsertSpaceSecret(activeSpace.id, {
         name: vaultForm.name,
         description: vaultForm.description,
-        data: { [vaultForm.key]: vaultForm.value },
+        data: dataMap,
       });
       setShowVaultModal(false);
-      setVaultForm({ name: '', description: '', key: '', value: '' });
+      setVaultForm({ name: '', description: '', entries: [{ key: '', value: '' }], envPaste: '' });
       loadWorkbench(activeSpace);
     } catch (err: any) {
       setErrMsg(err.message);
@@ -565,8 +601,8 @@ export const SpacesView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Magnetic Framer Motion Workbench Tabs */}
-        <div className="flex items-center gap-1 p-1 rounded-2xl bg-white/70 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 overflow-x-auto">
+        {/* Magnetic Framer Motion Workbench Tabs (wraps cleanly on 1440px viewports without overflow) */}
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white/70 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 min-w-0">
           {wbTabs.map((tb) => {
             const active = spaceTab === tb.id;
             return (
@@ -1186,30 +1222,80 @@ export const SpacesView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Vault Secret Modal */}
+        {/* Vault Secret Modal (Multi-Key + .env Bulk Paste) */}
         {showVaultModal && (
           <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <form onSubmit={handleSaveVault} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5">
+            <form onSubmit={handleSaveVault} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.vaultAddBtn}</h3>
                 <button type="button" onClick={() => setShowVaultModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
               {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-lg p-2">{errMsg}</div>}
-              <div>
-                <label className="kb-label">{t.spaces.vaultSecretName}</label>
-                <input required value={vaultForm.name} onChange={(e) => setVaultForm({ ...vaultForm, name: e.target.value })} className="kb-input kb-mono" placeholder="llm-credentials" />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="kb-label">{t.spaces.vaultSecretName}</label>
+                  <input required value={vaultForm.name} onChange={(e) => setVaultForm({ ...vaultForm, name: e.target.value })} className="kb-input kb-mono" placeholder="app-secrets" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.spaces.fieldDesc}</label>
+                  <input value={vaultForm.description} onChange={(e) => setVaultForm({ ...vaultForm, description: e.target.value })} className="kb-input" placeholder={lang === 'zh' ? '数据库与大模型密钥' : 'DB & LLM credentials'} />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="kb-label mb-0">{lang === 'zh' ? '密钥键值对（支持多行）' : 'Key / Value Pairs'}</label>
+                  <button
+                    type="button"
+                    onClick={() => setVaultForm({ ...vaultForm, entries: [...vaultForm.entries, { key: '', value: '' }] })}
+                    className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    + {lang === 'zh' ? '添加字段' : 'Add Key'}
+                  </button>
+                </div>
+                {vaultForm.entries.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                    <input
+                      value={row.key}
+                      onChange={(e) => {
+                        const next = [...vaultForm.entries];
+                        next[idx] = { ...next[idx], key: e.target.value };
+                        setVaultForm({ ...vaultForm, entries: next });
+                      }}
+                      className="kb-input kb-mono text-xs"
+                      placeholder="OPENAI_API_KEY"
+                    />
+                    <input
+                      type="password"
+                      value={row.value}
+                      onChange={(e) => {
+                        const next = [...vaultForm.entries];
+                        next[idx] = { ...next[idx], value: e.target.value };
+                        setVaultForm({ ...vaultForm, entries: next });
+                      }}
+                      className="kb-input kb-mono text-xs"
+                      placeholder="sk-..."
+                    />
+                    {vaultForm.entries.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setVaultForm({ ...vaultForm, entries: vaultForm.entries.filter((_, i) => i !== idx) })}
+                        className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
               <div>
-                <label className="kb-label">{t.spaces.vaultKey}</label>
-                <input required value={vaultForm.key} onChange={(e) => setVaultForm({ ...vaultForm, key: e.target.value })} className="kb-input kb-mono" placeholder="OPENAI_API_KEY" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.vaultValue}</label>
-                <input required type="password" value={vaultForm.value} onChange={(e) => setVaultForm({ ...vaultForm, value: e.target.value })} className="kb-input kb-mono" placeholder="sk-..." />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldDesc}</label>
-                <input value={vaultForm.description} onChange={(e) => setVaultForm({ ...vaultForm, description: e.target.value })} className="kb-input" />
+                <label className="kb-label">{lang === 'zh' ? '或批量粘贴 .env（每行 KEY=VALUE，可选）' : 'Or Bulk Paste .env (KEY=VALUE per line, optional)'}</label>
+                <textarea
+                  rows={3}
+                  value={vaultForm.envPaste}
+                  onChange={(e) => setVaultForm({ ...vaultForm, envPaste: e.target.value })}
+                  className="kb-input kb-mono text-xs"
+                  placeholder={'DATABASE_URL=postgres://...\nOPENAI_API_KEY=sk-...'}
+                />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowVaultModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>

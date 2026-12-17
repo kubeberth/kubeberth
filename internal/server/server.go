@@ -82,10 +82,10 @@ func New(cfg Config, st store.Repository, k8sMgr *k8s.Manager, reg *ext.Registry
 		providers: provs,
 		proxyH:    proxy.NewHandler(st, k8sMgr, reg, cfg.PublicURL),
 		openAPIH:  openapi.NewHandler(st, k8sMgr, capEng, provs, bus, cfg.PublicURL),
-		mcpH:      mcp.NewHandler(st, k8sMgr, capEng),
 		capture:   capEng,
 		helmEng:   helm.NewEngine(),
 	}
+	s.mcpH = mcp.NewHandler(st, k8sMgr, capEng, s.openAPIH.Routes())
 	s.setupRoutes()
 	return s
 }
@@ -1624,6 +1624,9 @@ func normalizePoolConfig(cfg store.ClusterPoolConfig) store.ClusterPoolConfig {
 	}
 	if strings.TrimSpace(cfg.GatewayNamespace) == "" {
 		cfg.GatewayNamespace = def.GatewayNamespace
+	}
+	if cfg.GatewayHTTPPort <= 0 || cfg.GatewayHTTPPort > 65535 {
+		cfg.GatewayHTTPPort = 80
 	}
 	cfg.GatewayPlugin = strings.TrimSpace(cfg.GatewayPlugin)
 	if cfg.GatewayPlugin == "" && strings.TrimSpace(cfg.RouteProvider) != "" {

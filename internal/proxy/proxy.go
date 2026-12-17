@@ -267,6 +267,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// P0 Secret Vault Log Redaction: when an AI token reads Pod logs (`kubectl logs` / `logs -f`)
+	// without explicit AllowSecrets, strip Accept-Encoding and stream-redact all Vault secret values!
+	var logSecretVals []string
+	if parsed.Resource == "pods" && parsed.Subresource == "log" && !tok.Permissions.AllowSecrets {
+		logSecretVals = h.k8sMgr.CollectSpaceSecretValues(r.Context(), cluster, tok.Namespace)
+	}
+
 	rec := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
@@ -277,11 +284,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.RawQuery = r.URL.RawQuery
 			pr.Out.Host = targetURL.Host
 			pr.Out.Header.Del("Authorization")
+			if len(logSecretVals) > 0 {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			rec.statusCode = http.StatusBadGateway
 			writeK8sError(rw, http.StatusBadGateway, fmt.Sprintf("upstream kubernetes error: %v", proxyErr))
 		},
+	}
+	if len(logSecretVals) > 0 {
+		rp.ModifyResponse = func(resp *http.Response) error {
+			if resp == nil || resp.Body == nil || resp.StatusCode >= 400 {
+				return nil
+			}
+			resp.Header.Del("Content-Length")
+			resp.ContentLength = -1
+			resp.Body = NewRedactingReadCloser(resp.Body, logSecretVals)
+			return nil
+		}
 	}
 
 	rp.ServeHTTP(rec, r)
@@ -304,7 +325,7 @@ func checkSpaceGuardrails(g store.SpaceGuardrails, parsed ParsedK8sRequest, body
 	case "ingresses", "httproutes", "tcproutes", "tlsroutes", "gateways":
 		if g.BlockDirectExposure {
 			return fmt.Sprintf(
-				"KubeBerth guardrail: direct external route/gateway creation is disabled in this Space. Use `kubectl port-forward` for local testing, or request a managed gateway route via POST %s with {\"type\":\"route\",\"protocol\":\"http\",\"serviceName\":\"<svc>\",\"servicePort\":80,\"subdomain\":\"<sub >\",\"reason\":\"...\"}.",
+				"KubeBerth guardrail: direct external route/gateway creation is disabled in this Space. Use `kubectl port-forward` for local testing, or request a managed gateway route via POST %s with {\"type\":\"route\",\"protocol\":\"http\",\"serviceName\":\"<svc>\",\"servicePort\":80,\"subdomain\":\"<sub>\",\"reason\":\"...\"}.",
 				reqURL,
 			)
 		}
@@ -550,6 +571,82 @@ func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 	return sr.ResponseWriter
+}
+
+// redactingReadCloser performs line-aware streaming secret redaction so both static
+// `kubectl logs` and live `kubectl logs -f` scrub Vault secrets even across read boundaries.
+type redactingReadCloser struct {
+	src        io.ReadCloser
+	secrets    []string
+	maxSecret  int
+	pending    string
+	outBuf     []byte
+	eofReached bool
+}
+
+func NewRedactingReadCloser(src io.ReadCloser, secrets []string) io.ReadCloser {
+	maxLen := 0
+	for _, s := range secrets {
+		if len(s) > maxLen {
+			maxLen = len(s)
+		}
+	}
+	return &redactingReadCloser{
+		src:       src,
+		secrets:   secrets,
+		maxSecret: maxLen,
+	}
+}
+
+func (r *redactingReadCloser) Read(p []byte) (int, error) {
+	if len(r.outBuf) > 0 {
+		n := copy(p, r.outBuf)
+		r.outBuf = r.outBuf[n:]
+		return n, nil
+	}
+	if r.eofReached {
+		return 0, io.EOF
+	}
+
+	tmp := make([]byte, 4096)
+	for len(r.outBuf) == 0 {
+		n, err := r.src.Read(tmp)
+		if n > 0 {
+			r.pending += string(tmp[:n])
+			// Flush all complete lines immediately (ideal for streaming `kubectl logs -f`)
+			if idx := strings.LastIndexByte(r.pending, '\n'); idx >= 0 {
+				ready := r.pending[:idx+1]
+				r.pending = r.pending[idx+1:]
+				r.outBuf = append(r.outBuf, k8s.RedactValues(ready, r.secrets)...)
+			} else if r.maxSecret > 0 && len(r.pending) > r.maxSecret*4 {
+				keep := r.maxSecret
+				ready := r.pending[:len(r.pending)-keep]
+				r.pending = r.pending[len(r.pending)-keep:]
+				r.outBuf = append(r.outBuf, k8s.RedactValues(ready, r.secrets)...)
+			}
+		}
+		if err != nil {
+			r.eofReached = true
+			if r.pending != "" {
+				r.outBuf = append(r.outBuf, k8s.RedactValues(r.pending, r.secrets)...)
+				r.pending = ""
+			}
+			if len(r.outBuf) > 0 {
+				copied := copy(p, r.outBuf)
+				r.outBuf = r.outBuf[copied:]
+				return copied, nil
+			}
+			return 0, err
+		}
+	}
+
+	copied := copy(p, r.outBuf)
+	r.outBuf = r.outBuf[copied:]
+	return copied, nil
+}
+
+func (r *redactingReadCloser) Close() error {
+	return r.src.Close()
 }
 
 func writeK8sError(w http.ResponseWriter, code int, msg string) {

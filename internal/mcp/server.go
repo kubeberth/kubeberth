@@ -1,10 +1,12 @@
 package mcp
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
@@ -18,13 +20,18 @@ import (
 // AI coding agents authenticate with the exact same Bearer token issued in their kubeconfig,
 // and tools/list is dynamically scoped to the token's permissions.
 type Handler struct {
-	repo    store.Repository
-	k8sMgr  *k8s.Manager
-	capture *capture.Engine
+	repo     store.Repository
+	k8sMgr   *k8s.Manager
+	capture  *capture.Engine
+	openAPIH http.Handler
 }
 
-func NewHandler(repo store.Repository, k8sMgr *k8s.Manager, capEng *capture.Engine) *Handler {
-	return &Handler{repo: repo, k8sMgr: k8sMgr, capture: capEng}
+func NewHandler(repo store.Repository, k8sMgr *k8s.Manager, capEng *capture.Engine, openAPIH ...http.Handler) *Handler {
+	var oa http.Handler
+	if len(openAPIH) > 0 {
+		oa = openAPIH[0]
+	}
+	return &Handler{repo: repo, k8sMgr: k8sMgr, capture: capEng, openAPIH: oa}
 }
 
 type rpcRequest struct {
@@ -42,7 +49,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"version":  version.Version,
 			"protocol": "MCP Streamable HTTP (JSON-RPC 2.0)",
 			"auth":     "Authorization: Bearer <kubeberth-kubeconfig-token>",
-			"tools":    []string{"get_space_context", "inspect_space_resources", "diagnose_space", "list_vault_secrets", "list_resource_requests", "list_space_builds", "check_delivery_readiness"},
+			"tools": []string{
+				"get_space_context", "inspect_space_resources", "diagnose_space",
+				"list_vault_secrets", "list_resource_requests", "get_request_status",
+				"list_space_builds", "check_delivery_readiness",
+				"request_storage", "request_route", "start_source_build",
+			},
 		})
 		return
 	}
@@ -104,9 +116,65 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"description": "List pending, auto-approved, approved, and rejected Storage / Gateway Route / Quota requests in your Project Space.",
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
+			{
+				"name":        "get_request_status",
+				"description": "Poll the latest status, provisioned claimName, or Gateway accessUrl of a specific Resource Request ID.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"requestId": map[string]any{"type": "string", "description": "Resource request ID (e.g. req-xxxx)"},
+					},
+					"required": []string{"requestId"},
+				},
+			},
 		}
 		if tok.Permissions.AllowWrite {
 			tools = append(tools,
+				map[string]any{
+					"name":        "request_storage",
+					"description": "Request a managed PersistentVolumeClaim (tri-color risk evaluation: small dev PVCs auto-approve in 0s; large/prod PVCs trigger human approval).",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"volumeName": map[string]any{"type": "string", "description": "Desired PVC name (e.g. app-data)"},
+							"size":       map[string]any{"type": "string", "description": "Storage size (e.g. 5Gi, 20Gi)"},
+							"reason":     map[string]any{"type": "string", "description": "Why this storage is needed"},
+						},
+						"required": []string{"volumeName", "size"},
+					},
+				},
+				map[string]any{
+					"name":        "request_route",
+					"description": "Request a managed Kubernetes Gateway API HTTP or TCP route (Green dev HTTP auto-approves; Yellow preview gets TTL lease; Red TCP/prod triggers human approval).",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"protocol":    map[string]any{"type": "string", "enum": []string{"http", "tcp"}, "description": "http (default) or tcp"},
+							"serviceName": map[string]any{"type": "string", "description": "Target ClusterIP Service name"},
+							"servicePort": map[string]any{"type": "integer", "description": "Target Service port (e.g. 80, 8080)"},
+							"subdomain":   map[string]any{"type": "string", "description": "Subdomain prefix for HTTP routes (e.g. my-app)"},
+							"leaseHours":  map[string]any{"type": "integer", "description": "Optional TTL hours for temporary preview routes (e.g. 24)"},
+							"reason":      map[string]any{"type": "string", "description": "Why external exposure is needed"},
+						},
+						"required": []string{"serviceName", "servicePort"},
+					},
+				},
+				map[string]any{
+					"name":        "start_source_build",
+					"description": "Trigger an in-cluster Dockerless Kaniko build from a Git repo and push the resulting image to the Space's bound Container Registry.",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"gitUrl":     map[string]any{"type": "string", "description": "HTTPS/Git repository URL"},
+							"gitRef":     map[string]any{"type": "string", "description": "Branch, tag, or commit (default main)"},
+							"contextDir": map[string]any{"type": "string", "description": "Subdirectory containing Dockerfile (default .)"},
+							"dockerfile": map[string]any{"type": "string", "description": "Dockerfile path relative to contextDir (default Dockerfile)"},
+							"imageName":  map[string]any{"type": "string", "description": "Target image name (e.g. demo/app)"},
+							"imageTag":   map[string]any{"type": "string", "description": "Immutable image tag (avoid :latest, e.g. v1.0.0)"},
+						},
+						"required": []string{"gitUrl", "imageName", "imageTag"},
+					},
+				},
 				map[string]any{
 					"name":        "list_space_builds",
 					"description": "List in-cluster Kaniko source-to-image builds triggered in this Space.",
@@ -129,7 +197,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32602, "invalid tools/call params")
 			return
 		}
-		text, err := h.executeTool(r.Context(), tok, params.Name)
+		text, err := h.executeTool(r, tok, rawToken, params.Name, params.Arguments)
 		if err != nil {
 			writeRPCResult(w, req.ID, map[string]any{
 				"isError": true,
@@ -145,7 +213,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) executeTool(ctx context.Context, tok *store.KubeconfigToken, name string) (string, error) {
+func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawToken, name string, args map[string]any) (string, error) {
+	ctx := r.Context()
 	cluster, err := h.repo.GetCluster(ctx, tok.ClusterID)
 	if err != nil {
 		return "", fmt.Errorf("cluster not found: %w", err)
@@ -259,9 +328,80 @@ func (h *Handler) executeTool(ctx context.Context, tok *store.KubeconfigToken, n
 		}, "", "  ")
 		return string(out), nil
 
+	case "get_request_status":
+		reqID, _ := args["requestId"].(string)
+		reqID = strings.TrimSpace(reqID)
+		if reqID == "" {
+			return "", fmt.Errorf("requestId is required")
+		}
+		return h.callOpenAPI(r, rawToken, http.MethodGet, "/requests/"+reqID, nil)
+
+	case "request_storage":
+		if !tok.Permissions.AllowWrite {
+			return "", fmt.Errorf("write permission is disabled for this token")
+		}
+		payload := map[string]any{
+			"type":       "storage",
+			"volumeName": args["volumeName"],
+			"size":       args["size"],
+			"reason":     args["reason"],
+		}
+		return h.callOpenAPI(r, rawToken, http.MethodPost, "/requests", payload)
+
+	case "request_route":
+		if !tok.Permissions.AllowWrite {
+			return "", fmt.Errorf("write permission is disabled for this token")
+		}
+		proto, _ := args["protocol"].(string)
+		if strings.TrimSpace(proto) == "" {
+			proto = "http"
+		}
+		payload := map[string]any{
+			"type":        "route",
+			"protocol":    proto,
+			"serviceName": args["serviceName"],
+			"servicePort": args["servicePort"],
+			"subdomain":   args["subdomain"],
+			"leaseHours":  args["leaseHours"],
+			"reason":      args["reason"],
+		}
+		return h.callOpenAPI(r, rawToken, http.MethodPost, "/requests", payload)
+
+	case "start_source_build":
+		if !tok.Permissions.AllowWrite {
+			return "", fmt.Errorf("write permission is disabled for this token")
+		}
+		return h.callOpenAPI(r, rawToken, http.MethodPost, "/builds", args)
+
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+func (h *Handler) callOpenAPI(origReq *http.Request, rawToken, method, path string, body any) (string, error) {
+	if h.openAPIH == nil {
+		return "", fmt.Errorf("OpenAPI write bridge is not wired")
+	}
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			return "", err
+		}
+	}
+	subReq := httptest.NewRequest(method, path, &buf).WithContext(origReq.Context())
+	subReq.Host = origReq.Host
+	subReq.Header.Set("Authorization", "Bearer "+rawToken)
+	subReq.Header.Set("Content-Type", "application/json")
+	if xf := origReq.Header.Get("X-Forwarded-Proto"); xf != "" {
+		subReq.Header.Set("X-Forwarded-Proto", xf)
+	}
+	rec := httptest.NewRecorder()
+	h.openAPIH.ServeHTTP(rec, subReq)
+	respText := strings.TrimSpace(rec.Body.String())
+	if rec.Code >= 400 {
+		return "", fmt.Errorf("HTTP %d: %s", rec.Code, respText)
+	}
+	return respText, nil
 }
 
 func writeRPCResult(w http.ResponseWriter, id any, result any) {

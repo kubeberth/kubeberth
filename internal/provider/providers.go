@@ -30,6 +30,7 @@ type RouteSpec struct {
 	Namespace        string
 	Name             string
 	Host             string // For HTTPRoute
+	HTTPPort         int32  // Gateway HTTP listener port (default 80; if != 80 appended to accessUrl)
 	TCPPort          int32  // For TCPRoute (synced to Gateway listener tcp-<port>)
 	PublicHost       string // Cluster public IP/host for TCP accessUrl
 	ServiceName      string
@@ -95,14 +96,19 @@ func NewGatewayAPIRouteProvider(name, defaultGatewayClass string) *GatewayAPIRou
 func (p *GatewayAPIRouteProvider) Name() string      { return p.providerName }
 func (p *GatewayAPIRouteProvider) SupportsTCP() bool { return true }
 
-// EnsureGateway guarantees the cluster Gateway exists with cross-namespace allowedRoutes (from: All)
-// and, when tcpPort > 0, ensures a matching TCP listener (`tcp-<port>`) is present on spec.listeners.
-func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clientset, gwNS, gwName, gwClass string, tcpPort int32) error {
+// EnsureGateway guarantees the cluster Gateway exists with cross-namespace allowedRoutes (from: All),
+// configures its HTTP listener port (default 80, customizable e.g. 8081 for non-80 clouds),
+// and when tcpPort > 0 ensures a matching TCP listener (`tcp-<port>`) is present on spec.listeners.
+func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clientset, gwNS, gwName, gwClass string, tcpPort int32, httpPortOpt ...int32) error {
 	if gwNS == "" {
 		gwNS = "kubeberth-system"
 	}
 	if gwName == "" {
 		gwName = "kubeberth-gateway"
+	}
+	httpPort := int32(80)
+	if len(httpPortOpt) > 0 && httpPortOpt[0] > 0 {
+		httpPort = httpPortOpt[0]
 	}
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
@@ -132,7 +138,7 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 			map[string]any{
 				"name":     "http",
 				"protocol": "HTTP",
-				"port":     int64(80),
+				"port":     int64(httpPort),
 				"allowedRoutes": map[string]any{
 					"namespaces": map[string]any{"from": "All"},
 				},
@@ -166,14 +172,45 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 		return fmt.Errorf("get Gateway %s/%s (ensure Gateway API v1 CRDs are installed): %w", gwNS, gwName, err)
 	}
 
-	// If TCP port requested, ensure matching listener exists on the Gateway
-	if tcpPort > 0 {
-		spec, _ := existing.Object["spec"].(map[string]any)
-		if spec == nil {
-			spec = map[string]any{}
-			existing.Object["spec"] = spec
+	// Sync HTTP listener port if explicitly customized and ensure requested TCP listener exists.
+	spec, _ := existing.Object["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+		existing.Object["spec"] = spec
+	}
+	listeners, _ := spec["listeners"].([]any)
+	changed := false
+	if len(httpPortOpt) > 0 && httpPortOpt[0] > 0 {
+		httpFound := false
+		for _, item := range listeners {
+			if m, ok := item.(map[string]any); ok && m["name"] == "http" {
+				httpFound = true
+				var curPort int64
+				switch pv := m["port"].(type) {
+				case int64:
+					curPort = pv
+				case float64:
+					curPort = int64(pv)
+				}
+				if curPort != int64(httpPort) {
+					m["port"] = int64(httpPort)
+					changed = true
+				}
+			}
 		}
-		listeners, _ := spec["listeners"].([]any)
+		if !httpFound {
+			listeners = append([]any{map[string]any{
+				"name":     "http",
+				"protocol": "HTTP",
+				"port":     int64(httpPort),
+				"allowedRoutes": map[string]any{
+					"namespaces": map[string]any{"from": "All"},
+				},
+			}}, listeners...)
+			changed = true
+		}
+	}
+	if tcpPort > 0 {
 		targetName := fmt.Sprintf("tcp-%d", tcpPort)
 		found := false
 		for _, item := range listeners {
@@ -186,10 +223,13 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 		}
 		if !found {
 			listeners = append(listeners, tcpListenerObj(tcpPort))
-			spec["listeners"] = listeners
-			if _, err := dyn.Resource(GVRGateway).Namespace(gwNS).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
-				return fmt.Errorf("add TCP listener %s to Gateway %s/%s: %w", targetName, gwNS, gwName, err)
-			}
+			changed = true
+		}
+	}
+	if changed {
+		spec["listeners"] = listeners
+		if _, err := dyn.Resource(GVRGateway).Namespace(gwNS).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update listeners on Gateway %s/%s: %w", gwNS, gwName, err)
 		}
 	}
 	return nil
@@ -234,7 +274,11 @@ func (p *GatewayAPIRouteProvider) ProvisionRoute(ctx context.Context, cfg *rest.
 	if proto == "tcp" {
 		tcpPort = spec.TCPPort
 	}
-	if err := EnsureGateway(ctx, cfg, cs, gwNS, gwName, gwClass, tcpPort); err != nil {
+	httpPort := spec.HTTPPort
+	if httpPort <= 0 {
+		httpPort = 80
+	}
+	if err := EnsureGateway(ctx, cfg, cs, gwNS, gwName, gwClass, tcpPort, httpPort); err != nil {
 		return nil, err
 	}
 
@@ -336,12 +380,16 @@ func (p *GatewayAPIRouteProvider) ProvisionRoute(ctx context.Context, cfg *rest.
 	if err := upsertUnstructured(ctx, dyn, GVRHTTPRoute, spec.Namespace, spec.Name, obj); err != nil {
 		return nil, fmt.Errorf("Gateway API HTTPRoute failed (install Gateway API v1 CRDs and a Gateway controller first — legacy Ingress fallback is disabled): %w", err)
 	}
+	accessURL := "http://" + spec.Host
+	if httpPort > 0 && httpPort != 80 {
+		accessURL = fmt.Sprintf("http://%s:%d", spec.Host, httpPort)
+	}
 	return &RouteResult{
 		ProviderName: p.providerName,
 		ResourceKind: "HTTPRoute",
 		ResourceName: spec.Name,
 		Host:         spec.Host,
-		AccessURL:    "http://" + spec.Host,
+		AccessURL:    accessURL,
 	}, nil
 }
 

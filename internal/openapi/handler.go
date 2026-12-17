@@ -661,6 +661,8 @@ func (h *Handler) autoProvision(ctx context.Context, c *store.Cluster, sp *store
 			Namespace:        sp.Namespace,
 			Name:             routeName,
 			Host:             host,
+			HTTPPort:         int32(c.PoolConfig.GatewayHTTPPort),
+			PublicHost:       k8s.ResolveClusterPublicHost(c, h.publicURL),
 			ServiceName:      reqObj.ServiceName,
 			ServicePort:      int32(reqObj.ServicePort),
 			GatewayName:      c.PoolConfig.GatewayName,

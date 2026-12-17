@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -281,5 +282,50 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 	_ = json.Unmarshal(revRec.Body.Bytes(), &st)
 	if st["kind"] != "Status" {
 		t.Fatalf("expected K8s Status JSON, got %v", st)
+	}
+}
+
+type chunkedReader struct {
+	chunks []string
+	idx    int
+}
+
+func (c *chunkedReader) Read(p []byte) (int, error) {
+	if c.idx >= len(c.chunks) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.chunks[c.idx])
+	c.chunks[c.idx] = c.chunks[c.idx][n:]
+	if len(c.chunks[c.idx]) == 0 {
+		c.idx++
+	}
+	return n, nil
+}
+func (c *chunkedReader) Close() error { return nil }
+
+func TestRedactingReadCloserStreamingSplitChunks(t *testing.T) {
+	secrets := []string{
+		"postgres://crm_admin:SuperSecretPass_2026!@10.0.0.5:5432/crm",
+		"sk-live-secret-openai-99887766",
+	}
+	// Intentionally split secrets across multiple TCP/HTTP read chunks!
+	src := &chunkedReader{chunks: []string{
+		"2026-12-17 booting...\nFATAL connect dsn=postgres://crm_admin:SuperSec",
+		"retPass_2026!@10.0.0.5:5432/crm apiKey=sk-live-secr",
+		"et-openai-99887766\nstill running without trailing newline sk-live-secret-openai-99887766",
+	}}
+	rc := proxy.NewRedactingReadCloser(src, secrets)
+	defer rc.Close()
+
+	outBytes, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read redacted stream: %v", err)
+	}
+	out := string(outBytes)
+	if strings.Contains(out, "SuperSecretPass_2026!") || strings.Contains(out, "sk-live-secret-openai-99887766") {
+		t.Fatalf("secret leaked in redacted log output: %s", out)
+	}
+	if strings.Count(out, "***REDACTED***") != 3 {
+		t.Fatalf("expected 3 redactions, got output: %s", out)
 	}
 }

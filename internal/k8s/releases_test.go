@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/kubeberth/kubeberth/internal/store"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestApplyReleaseOverlayAndHelmExport(t *testing.T) {
@@ -51,7 +54,7 @@ metadata:
   namespace: dev-order
 spec:
   hostnames:
-    - order-dev.14.103.236.225.nip.io
+    - order-dev.203.0.113.10.nip.io
   rules:
     - backendRefs:
         - name: order-web
@@ -135,5 +138,74 @@ spec:
 	}
 	if !foundDeploy {
 		t.Fatalf("missing deployment template file in Helm archive")
+	}
+}
+
+func TestReleaseDigestPinningPVCAndRouteFiltering(t *testing.T) {
+	// 1. Digest pinning
+	ps := &corev1.PodSpec{
+		Containers: []corev1.Container{
+			{Name: "web", Image: "nginx:1.27-alpine"},
+		},
+	}
+	pinPodSpecImageDigests(ps, map[string]string{
+		"nginx:1.27-alpine": "nginx@sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+	})
+	if !strings.Contains(ps.Containers[0].Image, "@sha256:abcdef1234567890") {
+		t.Fatalf("expected pinned sha256 image, got %s", ps.Containers[0].Image)
+	}
+
+	// 2. Temporary Yellow preview route filtering
+	yellowRt := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":   "kb-rt-preview",
+				"labels": map[string]any{"kubeberth.io/risk-tier": "yellow"},
+			},
+		},
+	}
+	greenRt := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{
+				"name":   "kb-rt-prod",
+				"labels": map[string]any{"kubeberth.io/risk-tier": "green"},
+			},
+		},
+	}
+	if !isTemporaryPreviewRoute(yellowRt) {
+		t.Fatalf("expected yellow-tier route to be filtered as temporary")
+	}
+	if isTemporaryPreviewRoute(greenRt) {
+		t.Fatalf("expected green-tier route to be preserved in release")
+	}
+
+	// 3. Clean PVC for release strips volumeName and bind annotations
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "crm-data",
+			Namespace: "crm-dev",
+			Annotations: map[string]string{
+				"pv.kubernetes.io/bind-completed": "yes",
+				"custom/keep":                     "true",
+			},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "pvc-12345"},
+	}
+	cleaned := cleanPVCForRelease(pvc)
+	if cleaned.Spec.VolumeName != "" {
+		t.Fatalf("expected stripped volumeName, got %q", cleaned.Spec.VolumeName)
+	}
+	if _, leaked := cleaned.Annotations["pv.kubernetes.io/bind-completed"]; leaked {
+		t.Fatalf("expected bind annotation stripped, got %v", cleaned.Annotations)
+	}
+
+	// 4. ResolveClusterPublicHost extracts IP from nip.io and falls back to publicURL
+	cNip := &store.Cluster{PoolConfig: store.ClusterPoolConfig{BaseDomain: "203.0.113.10.nip.io"}}
+	if got := ResolveClusterPublicHost(cNip, ""); got != "203.0.113.10" {
+		t.Fatalf("expected 203.0.113.10 from nip.io, got %q", got)
+	}
+	cEmpty := &store.Cluster{APIServerURL: "https://127.0.0.1:6443"}
+	if got := ResolveClusterPublicHost(cEmpty, "http://203.0.113.20:8080"); got != "203.0.113.20" {
+		t.Fatalf("expected 203.0.113.20 from fallbackPublicURL, got %q", got)
 	}
 }

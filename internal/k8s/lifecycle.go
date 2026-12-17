@@ -214,21 +214,21 @@ func (m *Manager) SleepSpace(ctx context.Context, c *store.Cluster, namespace st
 	return saved, nil
 }
 
-// WakeSpace restores previously saved replica counts for Deployments and StatefulSets.
+// WakeSpace restores ONLY previously saved replica counts (> 0) for Deployments and StatefulSets
+// so workloads that were intentionally at 0 replicas before SleepSpace are never spuriously started.
 func (m *Manager) WakeSpace(ctx context.Context, c *store.Cluster, namespace string, saved map[string]int32) error {
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return err
 	}
+	if len(saved) == 0 {
+		return nil
+	}
 	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
 		for _, d := range deps.Items {
 			target, ok := saved["Deployment/"+d.Name]
-			if !ok {
-				if d.Spec.Replicas != nil && *d.Spec.Replicas == 0 {
-					target = 1
-				} else {
-					continue
-				}
+			if !ok || target <= 0 {
+				continue
 			}
 			d.Spec.Replicas = &target
 			_, _ = cc.Clientset.AppsV1().Deployments(namespace).Update(ctx, &d, metav1.UpdateOptions{})
@@ -237,12 +237,8 @@ func (m *Manager) WakeSpace(ctx context.Context, c *store.Cluster, namespace str
 	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
 		for _, s := range sts.Items {
 			target, ok := saved["StatefulSet/"+s.Name]
-			if !ok {
-				if s.Spec.Replicas != nil && *s.Spec.Replicas == 0 {
-					target = 1
-				} else {
-					continue
-				}
+			if !ok || target <= 0 {
+				continue
 			}
 			s.Spec.Replicas = &target
 			_, _ = cc.Clientset.AppsV1().StatefulSets(namespace).Update(ctx, &s, metav1.UpdateOptions{})

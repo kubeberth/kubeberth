@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
 	appsv1 "k8s.io/api/apps/v1"
@@ -53,7 +54,11 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 	var docs []string
 	var resources []string
 	imageSet := map[string]struct{}{}
+	referencedPVCs := map[string]struct{}{}
 	hasMigration := false
+
+	// Build image -> pinned repo@sha256:... map from currently running Pods so Cut Release locks immutable digests!
+	imageDigests := resolveRunningImageDigests(ctx, cc, namespace)
 
 	// 1. ConfigMaps (excluding system kube-root-ca.crt)
 	if cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}); err == nil {
@@ -116,7 +121,9 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 				delete(clean.Spec.Template.Labels, "batch.kubernetes.io/job-name")
 			}
 			clean.Status = batchv1.JobStatus{}
+			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
 			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
 			if b, err := yaml.Marshal(clean); err == nil {
 				docs = append(docs, strings.TrimSpace(string(b)))
 				resources = append(resources, "Job/"+j.Name)
@@ -132,7 +139,9 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
 			stripMeta(&clean.ObjectMeta)
 			clean.Status = appsv1.DeploymentStatus{}
+			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
 			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
 			if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
 				hasMigration = true
 			}
@@ -151,7 +160,9 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}
 			stripMeta(&clean.ObjectMeta)
 			clean.Status = appsv1.StatefulSetStatus{}
+			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
 			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
 			if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
 				hasMigration = true
 			}
@@ -162,12 +173,33 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 		}
 	}
 
+	// 5b. Referenced PersistentVolumeClaims (stripped of cluster-bound volumeName/annotations so
+	// exported Helm Charts and target-environment promotions install cleanly into new namespaces).
+	if len(referencedPVCs) > 0 {
+		if pvcList, err := cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+			sort.Slice(pvcList.Items, func(i, j int) bool { return pvcList.Items[i].Name < pvcList.Items[j].Name })
+			for _, pvc := range pvcList.Items {
+				if _, used := referencedPVCs[pvc.Name]; !used {
+					continue
+				}
+				clean := cleanPVCForRelease(&pvc)
+				if b, err := yaml.Marshal(clean); err == nil {
+					docs = append(docs, strings.TrimSpace(string(b)))
+					resources = append(resources, "PersistentVolumeClaim/"+pvc.Name)
+				}
+			}
+		}
+	}
+
 	// 6. Gateway API HTTPRoutes (best-effort; skipped if Gateway API CRDs not installed).
-	// Note: Environment-local TCPRoutes bind cluster-unique TCP listener ports and are intentionally
-	// excluded from cross-environment promotion to prevent port collisions across Dev/Test/Prod.
+	// Temporary Yellow-tier / TTL preview routes are intentionally excluded from Release artifacts!
+	// Environment-local TCPRoutes bind cluster-unique TCP listener ports and are also excluded.
 	if dyn, err := dynamic.NewForConfig(cc.RestConfig); err == nil {
 		if httpList, err := dyn.Resource(provider.GVRHTTPRoute).Namespace(namespace).List(ctx, metav1.ListOptions{}); err == nil {
 			for _, item := range httpList.Items {
+				if isTemporaryPreviewRoute(&item) {
+					continue
+				}
 				clean := cleanUnstructuredRoute(item.DeepCopy())
 				if b, err := yaml.Marshal(clean.Object); err == nil {
 					docs = append(docs, strings.TrimSpace(string(b)))
@@ -274,6 +306,19 @@ func ApplyReleaseOverlay(manifestYAML string, overlay store.EnvOverlay, targetNa
 				return "", fmt.Errorf("parse ConfigMap: %w", err)
 			}
 			obj.Namespace = targetNamespace
+			b, err := yaml.Marshal(&obj)
+			if err != nil {
+				return "", err
+			}
+			outDocs = append(outDocs, strings.TrimSpace(string(b)))
+
+		case "PersistentVolumeClaim":
+			var obj corev1.PersistentVolumeClaim
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return "", fmt.Errorf("parse PersistentVolumeClaim: %w", err)
+			}
+			obj.Namespace = targetNamespace
+			obj.Spec.VolumeName = ""
 			b, err := yaml.Marshal(&obj)
 			if err != nil {
 				return "", err
@@ -465,6 +510,21 @@ func (m *Manager) DeployReleaseToSpace(ctx context.Context, c *store.Cluster, ta
 			applied++
 			appliedRes = append(appliedRes, "Service/"+name)
 
+		case "PersistentVolumeClaim":
+			var obj corev1.PersistentVolumeClaim
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			obj.Spec.VolumeName = ""
+			if _, err := cc.Clientset.CoreV1().PersistentVolumeClaims(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.CoreV1().PersistentVolumeClaims(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+				applied++
+				appliedRes = append(appliedRes, "PersistentVolumeClaim/"+name)
+			}
+
 		case "Deployment":
 			var obj appsv1.Deployment
 			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
@@ -614,7 +674,7 @@ annotations:
 	if len(imgLines) == 0 {
 		imgLines = append(imgLines, "  []")
 	}
-	valuesYAML := fmt.Sprintf(`# Default values generated by KubeBerth v0.3.0 Release Engine
+	valuesYAML := fmt.Sprintf(`# Default values generated by KubeBerth %s Release Engine
 # You can install this chart on any standard Kubernetes cluster via:
 #   helm upgrade --install %s ./%s-%s.tgz -n <target-namespace> --create-namespace
 global:
@@ -622,7 +682,7 @@ global:
   managedBy: kubeberth
 images:
 %s
-`, chartName, chartName, semVer, relVersion, strings.Join(imgLines, "\n"))
+`, version.Version, chartName, chartName, semVer, relVersion, strings.Join(imgLines, "\n"))
 	if err := addFile("values.yaml", valuesYAML); err != nil {
 		return nil, err
 	}
@@ -817,6 +877,125 @@ func stripNamespaceForHelm(doc string) string {
 		return doc
 	}
 	return strings.TrimSpace(string(b))
+}
+
+func resolveRunningImageDigests(ctx context.Context, cc *ClusterClient, namespace string) map[string]string {
+	out := map[string]string{}
+	pods, err := cc.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return out
+	}
+	record := func(specImage, statusImage, imageID string) {
+		if specImage == "" || strings.Contains(specImage, "@sha256:") {
+			return
+		}
+		idx := strings.Index(imageID, "sha256:")
+		if idx < 0 {
+			return
+		}
+		digest := strings.TrimSpace(imageID[idx:])
+		if len(digest) < 20 {
+			return
+		}
+		repo := stripImageTag(specImage)
+		if repo == "" && statusImage != "" {
+			repo = stripImageTag(statusImage)
+		}
+		if repo != "" {
+			out[specImage] = repo + "@" + digest
+		}
+	}
+	for _, p := range pods.Items {
+		specByName := map[string]string{}
+		for _, c := range p.Spec.Containers {
+			specByName[c.Name] = c.Image
+		}
+		for _, c := range p.Spec.InitContainers {
+			specByName[c.Name] = c.Image
+		}
+		for _, cs := range p.Status.ContainerStatuses {
+			record(specByName[cs.Name], cs.Image, cs.ImageID)
+		}
+		for _, cs := range p.Status.InitContainerStatuses {
+			record(specByName[cs.Name], cs.Image, cs.ImageID)
+		}
+	}
+	return out
+}
+
+func stripImageTag(image string) string {
+	if i := strings.Index(image, "@"); i >= 0 {
+		return image[:i]
+	}
+	lastSlash := strings.LastIndex(image, "/")
+	lastColon := strings.LastIndex(image, ":")
+	if lastColon > lastSlash {
+		return image[:lastColon]
+	}
+	return image
+}
+
+func pinPodSpecImageDigests(ps *corev1.PodSpec, digests map[string]string) {
+	if len(digests) == 0 {
+		return
+	}
+	for i := range ps.InitContainers {
+		if pinned, ok := digests[ps.InitContainers[i].Image]; ok && pinned != "" {
+			ps.InitContainers[i].Image = pinned
+		}
+	}
+	for i := range ps.Containers {
+		if pinned, ok := digests[ps.Containers[i].Image]; ok && pinned != "" {
+			ps.Containers[i].Image = pinned
+		}
+	}
+}
+
+func collectPodSpecPVCs(ps *corev1.PodSpec, dst map[string]struct{}) {
+	for _, v := range ps.Volumes {
+		if v.PersistentVolumeClaim != nil && strings.TrimSpace(v.PersistentVolumeClaim.ClaimName) != "" {
+			dst[strings.TrimSpace(v.PersistentVolumeClaim.ClaimName)] = struct{}{}
+		}
+	}
+}
+
+func cleanPVCForRelease(pvc *corev1.PersistentVolumeClaim) *corev1.PersistentVolumeClaim {
+	clean := pvc.DeepCopy()
+	clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"}
+	stripMeta(&clean.ObjectMeta)
+	if clean.Annotations != nil {
+		for k := range clean.Annotations {
+			if strings.HasPrefix(k, "pv.kubernetes.io/") ||
+				strings.HasPrefix(k, "volume.beta.kubernetes.io/") ||
+				strings.HasPrefix(k, "volume.kubernetes.io/") {
+				delete(clean.Annotations, k)
+			}
+		}
+		if len(clean.Annotations) == 0 {
+			clean.Annotations = nil
+		}
+	}
+	clean.Spec.VolumeName = ""
+	clean.Status = corev1.PersistentVolumeClaimStatus{}
+	return clean
+}
+
+func isTemporaryPreviewRoute(u *unstructured.Unstructured) bool {
+	if u == nil {
+		return false
+	}
+	labels := u.GetLabels()
+	if strings.EqualFold(labels["kubeberth.io/risk-tier"], "yellow") {
+		return true
+	}
+	if labels["kubeberth.io/lease-ttl"] != "" || labels["kubeberth.io/expires-at"] != "" {
+		return true
+	}
+	ann := u.GetAnnotations()
+	if ann["kubeberth.io/expires-at"] != "" || ann["kubeberth.io/lease-ttl"] != "" {
+		return true
+	}
+	return false
 }
 
 func normalizeYAMLCompare(doc string) string {

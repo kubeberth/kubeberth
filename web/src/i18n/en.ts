@@ -2,7 +2,7 @@ export const en = {
   brand: {
     name: 'KubeBerth',
     subtitle: 'AI Kubernetes Platform',
-    version: 'v1.0.1',
+    version: 'v1.0.2',
     tagline: 'Single Static Binary · Pure-Go SQLite · Native Gateway API · Safe Kubernetes Governance for AI & Product Teams',
   },
   nav: {

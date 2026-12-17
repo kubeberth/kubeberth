@@ -53,6 +53,7 @@ type ClusterPoolConfig struct {
 	GatewayPlugin          string         `json:"gatewayPlugin"`          // "" (disabled) | gateway-api | envoy-gateway | kong | istio | traefik
 	GatewayName            string         `json:"gatewayName"`            // Gateway resource name for Gateway API
 	GatewayNamespace       string         `json:"gatewayNamespace"`       // Gateway namespace
+	GatewayHTTPPort        int            `json:"gatewayHttpPort"`        // Gateway HTTP listener port (default 80; e.g. 8081 on China clouds without port-80 ICP filing)
 	AllowEmergencyNodePort bool           `json:"allowEmergencyNodePort"` // Default false
 	NodePortStart          int            `json:"nodePortStart"`          // TCP/NodePort pool start, e.g. 30100
 	NodePortEnd            int            `json:"nodePortEnd"`            // TCP/NodePort pool end, e.g. 30500
@@ -69,6 +70,7 @@ func DefaultClusterPoolConfig() ClusterPoolConfig {
 		GatewayPlugin:          "",
 		GatewayName:            "kubeberth-gateway",
 		GatewayNamespace:       "kubeberth-system",
+		GatewayHTTPPort:        80,
 		AllowEmergencyNodePort: false,
 		NodePortStart:          30100,
 		NodePortEnd:            30500,
@@ -488,6 +490,7 @@ type SpaceTemplate struct {
 	MaxActivePerMember int               `json:"maxActivePerMember"` // Default 2
 	DefaultPreset      string            `json:"defaultPreset"`      // deploy | edit | readonly
 	DefaultTokenDays   int               `json:"defaultTokenDays"`   // Default 30
+	AutoSleepSchedule  string            `json:"autoSleepSchedule,omitempty"` // Optional daily HH:MM auto-sleep
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`
 }

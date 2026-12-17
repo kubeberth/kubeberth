@@ -183,8 +183,10 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 			if len(diag.UnhealthyPods) < 5 && p.Status.Phase != corev1.PodPending {
 				tail := int64(50)
 				logStr := fetchTailLogs(ctx, cc, namespace, p.Name, ctrName, tail, maxRestarts > 0)
-				if logStr == "" && maxRestarts > 0 {
-					logStr = fetchTailLogs(ctx, cc, namespace, p.Name, ctrName, tail, false)
+				if maxRestarts > 0 && isUnusableLogResponse(logStr) {
+					if current := fetchTailLogs(ctx, cc, namespace, p.Name, ctrName, tail, false); !isUnusableLogResponse(current) {
+						logStr = current
+					}
 				}
 				pd.RecentLogs = RedactValues(logStr, secretVals)
 			}
@@ -269,4 +271,11 @@ func fetchTailLogs(ctx context.Context, cc *ClusterClient, ns, pod, container st
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+func isUnusableLogResponse(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "" ||
+		strings.Contains(low, "unable to retrieve container logs") ||
+		strings.Contains(low, "previous terminated container") && strings.Contains(low, "not found")
 }

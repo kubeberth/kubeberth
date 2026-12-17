@@ -46,6 +46,7 @@ export const PluginsView: React.FC<Props> = ({
   const [clusterGateways, setClusterGateways] = useState<string[]>([]);
   const [gwLoading, setGwLoading] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [gwHttpPort, setGwHttpPort] = useState<number>(80);
 
   // v0.4.0 Official Plugin Marketplace & Offline .tgz Installer
   const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
@@ -248,8 +249,13 @@ export const PluginsView: React.FC<Props> = ({
         gatewayClassName: gatewayClasses[0] || '',
         gatewayName: targetCluster.poolConfig?.gatewayName || 'kubeberth-gateway',
         gatewayNamespace: targetCluster.poolConfig?.gatewayNamespace || 'kubeberth-system',
+        gatewayHttpPort: gwHttpPort || 80,
       });
-      setFlashMsg('Gateway API default Gateway ensured & synced!');
+      setFlashMsg(
+        lang === 'zh'
+          ? `默认 Gateway 已初始化并监听 HTTP :${gwHttpPort || 80}`
+          : `Gateway API default Gateway ensured on HTTP :${gwHttpPort || 80}!`
+      );
       setTimeout(() => setFlashMsg(''), 3500);
       await onRefreshGlobal();
       await loadGateways(targetCluster.id);
@@ -300,7 +306,7 @@ export const PluginsView: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 max-w-full">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.clusters.pluginsTitle}</h1>
@@ -428,6 +434,18 @@ export const PluginsView: React.FC<Props> = ({
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-medium kb-mono">
                 {targetCluster.name}
               </span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                <span>HTTP:</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={gwHttpPort}
+                  onChange={(e) => setGwHttpPort(Number(e.target.value) || 80)}
+                  title={lang === 'zh' ? 'HTTP 监听端口（国内云 80 未备案可设为 8081）' : 'Gateway HTTP listener port (e.g. 80 or 8081)'}
+                  className="w-16 px-2 py-1 text-xs kb-mono rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-zinc-100"
+                />
+              </label>
               <button disabled={bootstrapping} onClick={handleBootstrapGateway} className="kb-btn-secondary py-1 px-2.5 text-xs">
                 <Sparkles className={`w-3.5 h-3.5 text-indigo-500 ${bootstrapping ? 'animate-spin' : ''}`} />
                 {t.clusters.bootstrapGw}

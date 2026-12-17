@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/store"
 )
@@ -77,7 +78,7 @@ func RenderSkillMarkdown(sc SkillContext, lang string) string {
 	if lang == "en" {
 		b.WriteString(fmt.Sprintf(`---
 name: kubeberth-%s
-description: KubeBerth v0.2 Kubernetes deployment, tri-color infrastructure self-service, Secret Vault & diagnostics skill for space %s (%s).
+description: KubeBerth %s Kubernetes deployment, tri-color infrastructure self-service, Secret Vault & diagnostics skill for space %s (%s).
 ---
 
 # KubeBerth AI Deployment Skill
@@ -146,7 +147,7 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
   -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
 `+"```"+`
 `,
-			sc.Space.Namespace, sc.Space.Name, sc.Space.Namespace,
+			sc.Space.Namespace, version.Version, sc.Space.Name, sc.Space.Namespace,
 			sc.Member.DisplayName, sc.Member.Username, teamName,
 			approverName, approverContact,
 			sc.Cluster.Name, sc.Cluster.Env, sc.Cluster.K8sVersion, sc.Cluster.Arch,
@@ -165,7 +166,7 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 	} else {
 		b.WriteString(fmt.Sprintf(`---
 name: kubeberth-%s
-description: KubeBerth v0.2 项目空间 %s (%s) 的部署规范、三色自助审批、密钥保险箱盲引用与一键诊断技能。
+description: KubeBerth %s 项目空间 %s (%s) 的部署规范、三色自助审批、密钥保险箱盲引用与一键诊断技能。
 ---
 
 # KubeBerth AI 部署技能指南 (SKILL)
@@ -234,7 +235,7 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
   -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
 `+"```"+`
 `,
-			sc.Space.Namespace, sc.Space.Name, sc.Space.Namespace,
+			sc.Space.Namespace, version.Version, sc.Space.Name, sc.Space.Namespace,
 			sc.Member.DisplayName, sc.Member.Username, teamName,
 			approverName, approverContact,
 			sc.Cluster.Name, sc.Cluster.Env, sc.Cluster.K8sVersion, sc.Cluster.Arch,
@@ -281,8 +282,8 @@ func BuildAccessPackZip(spaceName, namespace, kubeconfigYAML, skillZH, skillEN s
 		{Name: "SKILL.md", Body: skillZH},
 		{Name: "SKILL.en.md", Body: skillEN},
 		{Name: "README.txt", Body: fmt.Sprintf(
-			"KubeBerth v0.2 AI Access Pack\nSpace: %s (Namespace: %s)\n\n1. Run: export KUBECONFIG=$(pwd)/kubeconfig.yaml\n2. Give SKILL.md (Chinese) or SKILL.en.md (English) to your AI coding assistant.\n3. Use KubeBerth OpenAPI inside SKILL.md for Storage, Gateway API routes, Secret Vault blind ref, Diagnostics & In-Cluster Source Builds.\n",
-			spaceName, namespace,
+			"KubeBerth %s AI Access Pack\nSpace: %s (Namespace: %s)\n\n1. Run: export KUBECONFIG=$(pwd)/kubeconfig.yaml\n2. Give SKILL.md (Chinese) or SKILL.en.md (English) to your AI coding assistant.\n3. Use KubeBerth OpenAPI or MCP tools for Storage, Gateway API routes, Secret Vault blind ref, Diagnostics & In-Cluster Source Builds.\n",
+			version.Version, spaceName, namespace,
 		)},
 	}
 	for _, f := range files {

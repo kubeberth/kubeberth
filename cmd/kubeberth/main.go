@@ -149,12 +149,17 @@ func newServeCmd() *cobra.Command {
 			if tlsCert != "" && tlsKey != "" {
 				scheme = "https"
 			}
+			displayBase := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+			if displayBase == "" {
+				displayBase = fmt.Sprintf("%s://localhost%s", scheme, addr)
+			}
 
 			fmt.Println("=======================================================")
 			fmt.Printf("  KubeBerth Control Mode (%s)\n", version.Version)
-			fmt.Printf("  Web UI & API: %s://localhost%s\n", scheme, addr)
-			fmt.Printf("  AI OpenAPI:   %s://localhost%s/openapi/v1\n", scheme, addr)
-			fmt.Printf("  AI MCP URL:   %s://localhost%s/mcp\n", scheme, addr)
+			fmt.Printf("  Listen Addr:  %s\n", addr)
+			fmt.Printf("  Web UI & API: %s\n", displayBase)
+			fmt.Printf("  AI OpenAPI:   %s/openapi/v1\n", displayBase)
+			fmt.Printf("  AI MCP URL:   %s/mcp\n", displayBase)
 			fmt.Printf("  Database:     %s (AES-256-GCM=%v)\n", storageDesc, store.EncryptionEnabled())
 			if tlsCert != "" && tlsKey != "" {
 				fmt.Printf("  HTTPS/TLS:    enabled (%s)\n", tlsCert)
@@ -164,7 +169,7 @@ func newServeCmd() *cobra.Command {
 				fmt.Printf("  Initial Admin Created:\n    Username: %s\n    Password: %s\n", user, pass)
 			} else if cnt, _ := repo.CountLoginMembers(ctx); cnt == 0 {
 				fmt.Println("-------------------------------------------------------")
-				fmt.Printf("  First-Boot Setup Required:\n    Open http://localhost%s in your browser to register the first Admin account.\n", addr)
+				fmt.Printf("  First-Boot Setup Required:\n    Open %s in your browser to register the first Admin account.\n", displayBase)
 			}
 			fmt.Println("=======================================================")
 
@@ -207,7 +212,7 @@ func newLoginCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 			if base == "" {
-				return fmt.Errorf("--server is required (e.g. http://14.103.236.225:8080)")
+				return fmt.Errorf("--server is required (e.g. http://203.0.113.10:8080)")
 			}
 			if strings.TrimSpace(inviteCode) == "" || strings.TrimSpace(username) == "" {
 				return fmt.Errorf("--invite and --username are required")
@@ -346,7 +351,7 @@ func newLoginCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&serverURL, "server", "", "KubeBerth server URL (e.g. http://14.103.236.225:8080)")
+	cmd.Flags().StringVar(&serverURL, "server", "", "KubeBerth server URL (e.g. http://203.0.113.10:8080)")
 	cmd.Flags().StringVar(&inviteCode, "invite", "", "Team invite code (kb-inv-...)")
 	cmd.Flags().StringVar(&username, "username", "", "Your employee username (e.g. alice)")
 	cmd.Flags().StringVar(&displayName, "display-name", "", "Optional display name")
@@ -417,16 +422,24 @@ EOF`
 			}
 
 			gwCrdURL := "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml"
+			gwApplyCmd := fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, gwCrdURL)
+			if chinaMirror {
+				gwApplyCmd = fmt.Sprintf("(curl -fsSL --connect-timeout 15 https://ghfast.top/%s || curl -fsSL %s) | KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f -", gwCrdURL, gwCrdURL, kcPath)
+			}
 			steps = append(steps, struct{ Title, Cmd string }{
 				"3. Install official Kubernetes Gateway API v1.2.1 Experimental CRDs (HTTPRoute v1 + TCPRoute v1alpha2)",
-				fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, gwCrdURL),
+				gwApplyCmd,
 			})
 
 			if withEnvoyGateway {
 				egURL := "https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml"
+				egApplyCmd := fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, egURL)
+				if chinaMirror {
+					egApplyCmd = fmt.Sprintf("(curl -fsSL --connect-timeout 15 https://ghfast.top/%s || curl -fsSL %s) | KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f -", egURL, egURL, kcPath)
+				}
 				steps = append(steps, struct{ Title, Cmd string }{
 					"4. Install Envoy Gateway controller (real Gateway API HTTP/TCP data plane)",
-					fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s && KUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", kcPath, egURL, kcPath),
+					fmt.Sprintf("%s && KUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", egApplyCmd, kcPath),
 				})
 				egClass := fmt.Sprintf(`KUBECONFIG=%s kubectl apply -f - <<'EOF'
 apiVersion: gateway.networking.k8s.io/v1

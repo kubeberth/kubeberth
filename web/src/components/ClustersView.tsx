@@ -305,6 +305,18 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
               </div>
               <div>
+                <label className="kb-label">Gateway HTTP Port (非80可填 8081)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={poolForm.gatewayHttpPort || 80}
+                  onChange={(e) => setPoolForm({ ...poolForm, gatewayHttpPort: Number(e.target.value) || 80 })}
+                  className="kb-input kb-mono"
+                  placeholder="80"
+                />
+              </div>
+              <div>
                 <label className="kb-label">{t.clusters.baseDomain}</label>
                 <input value={poolForm.baseDomain} onChange={(e) => setPoolForm({ ...poolForm, baseDomain: e.target.value })} className="kb-input kb-mono" placeholder="dev.local" />
               </div>
@@ -487,14 +499,14 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                   </div>
                   <div>
                     <label className="kb-label">公网 IP / 域名 (生成 nip.io 路由)</label>
-                    <input placeholder="14.103.236.225" value={bootForm.publicHost} onChange={(e) => setBootForm({ ...bootForm, publicHost: e.target.value })} className="kb-input kb-mono" />
+                    <input placeholder="203.0.113.10" value={bootForm.publicHost} onChange={(e) => setBootForm({ ...bootForm, publicHost: e.target.value })} className="kb-input kb-mono" />
                   </div>
                 </div>
                 {bootForm.mode === 'ssh' && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-white/10">
                     <div className="sm:col-span-2">
                       <label className="kb-label">SSH Host *</label>
-                      <input required placeholder="14.103.236.225" value={bootForm.sshHost} onChange={(e) => setBootForm({ ...bootForm, sshHost: e.target.value })} className="kb-input kb-mono" />
+                      <input required placeholder="203.0.113.10" value={bootForm.sshHost} onChange={(e) => setBootForm({ ...bootForm, sshHost: e.target.value })} className="kb-input kb-mono" />
                     </div>
                     <div>
                       <label className="kb-label">Port</label>
