@@ -85,7 +85,7 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if gotImpUser != "kubeberth:zhangsan" || gotAuth != "" || gotPath != "/apis/apps/v1/namespaces/dev-order/deployments" || gotBody != payload {
+	if gotImpUser != "kubeberth:zhangsan:tok-tok1" || gotAuth != "" || gotPath != "/apis/apps/v1/namespaces/dev-order/deployments" || gotBody != payload {
 		t.Fatalf("unexpected upstream call: imp=%q auth=%q path=%q body=%q", gotImpUser, gotAuth, gotPath, gotBody)
 	}
 

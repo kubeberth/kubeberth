@@ -149,3 +149,59 @@ func (m *Manager) DeleteVaultSecret(ctx context.Context, c *store.Cluster, names
 	}
 	return err
 }
+
+// CollectSpaceSecretValues returns all non-system Secret values (length >= 6) in a Space
+// sorted longest-first for deterministic redaction before exposing Pod logs or diagnostics to AI.
+func (m *Manager) CollectSpaceSecretValues(ctx context.Context, c *store.Cluster, namespace string) []string {
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return nil
+	}
+	list, err := cc.Clientset.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	vals := make([]string, 0)
+	for _, sec := range list.Items {
+		if sec.Type == corev1.SecretTypeServiceAccountToken || strings.HasPrefix(sec.Name, "sh.helm.release.") {
+			continue
+		}
+		for _, raw := range sec.Data {
+			v := strings.TrimSpace(string(raw))
+			if len(v) < 6 {
+				continue
+			}
+			if _, ok := seen[v]; !ok {
+				seen[v] = struct{}{}
+				vals = append(vals, v)
+			}
+		}
+	}
+	// Longest-first avoids partial masking when one secret is a substring of another
+	sort.Slice(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	return vals
+}
+
+// RedactValues scrubs every secret value from text, replacing occurrences with ***REDACTED***.
+func RedactValues(text string, secretValues []string) string {
+	if text == "" || len(secretValues) == 0 {
+		return text
+	}
+	out := text
+	for _, v := range secretValues {
+		if v != "" && strings.Contains(out, v) {
+			out = strings.ReplaceAll(out, v, "***REDACTED***")
+		}
+	}
+	return out
+}
+
+// RedactSpaceSecrets fetches Space Vault secrets and scrubs all matching plaintext values from text.
+func (m *Manager) RedactSpaceSecrets(ctx context.Context, c *store.Cluster, namespace, text string) string {
+	if text == "" {
+		return text
+	}
+	vals := m.CollectSpaceSecretValues(ctx, c, namespace)
+	return RedactValues(text, vals)
+}

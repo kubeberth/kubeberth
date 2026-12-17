@@ -303,6 +303,11 @@ func (s *SQLStore) migrate() error {
 			payload %s NOT NULL,
 			updated_at VARCHAR(64) NOT NULL
 		)`, textType, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_settings (
+			k VARCHAR(128) PRIMARY KEY,
+			v %s NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
 	}
 
 	for _, stmt := range stmts {
@@ -538,7 +543,7 @@ func (s *SQLStore) CreateCluster(ctx context.Context, c *Cluster) error {
 		c.PoolConfig = DefaultClusterPoolConfig()
 	}
 	_, err := s.exec(ctx, `INSERT INTO kb_clusters (id, name, kubeconfig_raw, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Name, c.KubeconfigRaw, mustJSON(c), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		c.ID, c.Name, EncryptSecret(c.KubeconfigRaw), mustJSON(c), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
@@ -568,7 +573,7 @@ func (s *SQLStore) GetCluster(ctx context.Context, id string) (*Cluster, error) 
 	}
 	var c Cluster
 	_ = json.Unmarshal([]byte(raw), &c)
-	c.KubeconfigRaw = kc
+	c.KubeconfigRaw = DecryptSecret(kc)
 	if c.PoolConfig.NodePortStart == 0 {
 		c.PoolConfig = DefaultClusterPoolConfig()
 	}
@@ -587,7 +592,7 @@ func (s *SQLStore) ListClusters(ctx context.Context) ([]*Cluster, error) {
 		if err := rows.Scan(&raw, &kc); err == nil {
 			var c Cluster
 			_ = json.Unmarshal([]byte(raw), &c)
-			c.KubeconfigRaw = kc
+			c.KubeconfigRaw = DecryptSecret(kc)
 			if c.PoolConfig.NodePortStart == 0 {
 				c.PoolConfig = DefaultClusterPoolConfig()
 			}
@@ -754,7 +759,7 @@ func (s *SQLStore) CreateRegistry(ctx context.Context, reg *RegistryConfig) erro
 	reg.UpdatedAt = now
 	reg.HasAuth = reg.Username != "" || reg.Password != ""
 	_, err := s.exec(ctx, `INSERT INTO kb_registries (id, name, password, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		reg.ID, reg.Name, reg.Password, mustJSON(reg), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		reg.ID, reg.Name, EncryptSecret(reg.Password), mustJSON(reg), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
@@ -765,7 +770,7 @@ func (s *SQLStore) UpdateRegistry(ctx context.Context, reg *RegistryConfig) erro
 	reg.UpdatedAt = time.Now().UTC()
 	reg.HasAuth = reg.Username != "" || reg.Password != ""
 	res, err := s.exec(ctx, `UPDATE kb_registries SET name=?, password=?, payload=?, updated_at=? WHERE id=?`,
-		reg.Name, reg.Password, mustJSON(reg), reg.UpdatedAt.Format(time.RFC3339Nano), reg.ID)
+		reg.Name, EncryptSecret(reg.Password), mustJSON(reg), reg.UpdatedAt.Format(time.RFC3339Nano), reg.ID)
 	if err != nil {
 		return err
 	}
@@ -785,7 +790,7 @@ func (s *SQLStore) GetRegistry(ctx context.Context, id string) (*RegistryConfig,
 	}
 	var reg RegistryConfig
 	_ = json.Unmarshal([]byte(raw), &reg)
-	reg.Password = pass
+	reg.Password = DecryptSecret(pass)
 	return &reg, nil
 }
 
@@ -801,7 +806,7 @@ func (s *SQLStore) ListRegistries(ctx context.Context) ([]*RegistryConfig, error
 		if err := rows.Scan(&raw, &pass); err == nil {
 			var reg RegistryConfig
 			_ = json.Unmarshal([]byte(raw), &reg)
-			reg.Password = pass
+			reg.Password = DecryptSecret(pass)
 			out = append(out, &reg)
 		}
 	}
@@ -1290,7 +1295,7 @@ func (s *SQLStore) CreatePlugin(ctx context.Context, p *Plugin) error {
 	p.UpdatedAt = now
 	p.HasSecret = p.SecretToken != ""
 	_, err := s.exec(ctx, `INSERT INTO kb_plugins (id, plugin_type, secret_token, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Type, p.SecretToken, mustJSON(p), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		p.ID, p.Type, EncryptSecret(p.SecretToken), mustJSON(p), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	return err
 }
 
@@ -1298,7 +1303,7 @@ func (s *SQLStore) UpdatePlugin(ctx context.Context, p *Plugin) error {
 	p.UpdatedAt = time.Now().UTC()
 	p.HasSecret = p.SecretToken != ""
 	res, err := s.exec(ctx, `UPDATE kb_plugins SET plugin_type=?, secret_token=?, payload=?, updated_at=? WHERE id=?`,
-		p.Type, p.SecretToken, mustJSON(p), p.UpdatedAt.Format(time.RFC3339Nano), p.ID)
+		p.Type, EncryptSecret(p.SecretToken), mustJSON(p), p.UpdatedAt.Format(time.RFC3339Nano), p.ID)
 	if err != nil {
 		return err
 	}
@@ -1318,8 +1323,8 @@ func (s *SQLStore) GetPlugin(ctx context.Context, id string) (*Plugin, error) {
 	}
 	var p Plugin
 	_ = json.Unmarshal([]byte(raw), &p)
-	p.SecretToken = sec
-	p.HasSecret = sec != ""
+	p.SecretToken = DecryptSecret(sec)
+	p.HasSecret = p.SecretToken != ""
 	return &p, nil
 }
 
@@ -1343,8 +1348,8 @@ func (s *SQLStore) ListPlugins(ctx context.Context, pluginType string) ([]*Plugi
 		if err := rows.Scan(&raw, &sec); err == nil {
 			var p Plugin
 			_ = json.Unmarshal([]byte(raw), &p)
-			p.SecretToken = sec
-			p.HasSecret = sec != ""
+			p.SecretToken = DecryptSecret(sec)
+			p.HasSecret = p.SecretToken != ""
 			out = append(out, &p)
 		}
 	}
@@ -1715,8 +1720,8 @@ func (s *SQLStore) GetSSOConfig(ctx context.Context) (*SSOConfig, error) {
 	}
 	var cfg SSOConfig
 	_ = json.Unmarshal([]byte(raw), &cfg)
-	cfg.ClientSecret = sec
-	cfg.HasSecret = sec != ""
+	cfg.ClientSecret = DecryptSecret(sec)
+	cfg.HasSecret = cfg.ClientSecret != ""
 	return &cfg, nil
 }
 
@@ -1727,13 +1732,40 @@ func (s *SQLStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
 		sec = prev.ClientSecret
 	}
 	cfg.HasSecret = sec != ""
+	encSec := EncryptSecret(sec)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.exec(ctx, `UPDATE kb_sso_config SET secret=?, payload=?, updated_at=? WHERE id='default'`, sec, mustJSON(cfg), now)
+	res, err := s.exec(ctx, `UPDATE kb_sso_config SET secret=?, payload=?, updated_at=? WHERE id='default'`, encSec, mustJSON(cfg), now)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		_, err = s.exec(ctx, `INSERT INTO kb_sso_config (id, secret, payload, updated_at) VALUES ('default', ?, ?, ?)`, sec, mustJSON(cfg), now)
+		_, err = s.exec(ctx, `INSERT INTO kb_sso_config (id, secret, payload, updated_at) VALUES ('default', ?, ?, ?)`, encSec, mustJSON(cfg), now)
+		return err
+	}
+	return nil
+}
+
+func (s *SQLStore) GetSetting(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.queryRow(ctx, `SELECT v FROM kb_settings WHERE k=?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return DecryptSecret(val), nil
+}
+
+func (s *SQLStore) SaveSetting(ctx context.Context, key, value string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	enc := EncryptSecret(value)
+	res, err := s.exec(ctx, `UPDATE kb_settings SET v=?, updated_at=? WHERE k=?`, enc, now, key)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, err = s.exec(ctx, `INSERT INTO kb_settings (k, v, updated_at) VALUES (?, ?, ?)`, key, enc, now)
 		return err
 	}
 	return nil

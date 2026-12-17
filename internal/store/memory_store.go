@@ -36,6 +36,7 @@ type MemoryStore struct {
 	spaceTemplates map[string]*SpaceTemplate
 	teamInvites    map[string]*TeamInvite
 	ssoConfig      *SSOConfig
+	settings       map[string]string
 	audits         []*AuditEvent
 	auditSeq       atomic.Int64
 	metrics        []*MetricPoint
@@ -62,6 +63,7 @@ func NewMemoryStore() *MemoryStore {
 		spaceTemplates: map[string]*SpaceTemplate{},
 		teamInvites:    map[string]*TeamInvite{},
 		ssoConfig:      &SSOConfig{Provider: "disabled", DefaultTeamID: "default", AutoCreate: true},
+		settings:       map[string]string{},
 	}
 }
 
@@ -1223,5 +1225,22 @@ func (m *MemoryStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
 	}
 	cp.HasSecret = cp.ClientSecret != ""
 	m.ssoConfig = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetSetting(ctx context.Context, key string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	v, ok := m.settings[key]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return v, nil
+}
+
+func (m *MemoryStore) SaveSetting(ctx context.Context, key, value string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.settings[key] = value
 	return nil
 }

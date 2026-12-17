@@ -265,9 +265,13 @@ func (s *Server) setupRoutes() {
 			authed.Get("/delivery/bundle", s.handleDeliveryBundleInfo)
 			authed.Post("/delivery/push-images", s.handleDeliveryPushImages)
 
-			// Extensible Plugin Kernel
+			// Extensible Plugin Kernel & Official Plugin Center (v0.4.0)
 			authed.Get("/plugins", s.handleListPlugins)
 			authed.Post("/plugins", s.handleCreatePlugin)
+			authed.Get("/plugins/catalog", s.handlePluginCatalog)
+			authed.Put("/plugins/catalog/source", s.handleUpdatePluginCatalogSource)
+			authed.Post("/plugins/install-catalog", s.handleInstallCatalogPlugin)
+			authed.Post("/plugins/install-tgz", s.handleInstallPluginTGZ)
 			authed.Put("/plugins/{id}", s.handleUpdatePlugin)
 			authed.Post("/plugins/{id}/test", s.handleTestPlugin)
 			authed.Delete("/plugins/{id}", s.handleDeletePlugin)
@@ -313,12 +317,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		dbDriver = s.store.DriverName()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":   "ok",
-		"name":     "KubeBerth",
-		"version":  version.Version,
-		"mode":     s.cfg.Mode,
-		"dbDriver": dbDriver,
-		"time":     time.Now().UTC(),
+		"status":            "ok",
+		"name":              "KubeBerth",
+		"version":           version.Version,
+		"mode":              s.cfg.Mode,
+		"dbDriver":          dbDriver,
+		"encryptionEnabled": store.EncryptionEnabled(),
+		"time":              time.Now().UTC(),
 	})
 }
 
@@ -905,8 +910,9 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		Quota            store.ResourceQuotaSpec `json:"quota"`
 		Guardrails       *store.SpaceGuardrails  `json:"guardrails"`
 		StrictGuardrails *bool                   `json:"strictGuardrails"`
-		TTLDays          int                     `json:"ttlDays"`
-		SourceRef        string                  `json:"sourceRef"`
+		TTLDays           int                     `json:"ttlDays"`
+		AutoSleepSchedule string                  `json:"autoSleepSchedule"`
+		SourceRef         string                  `json:"sourceRef"`
 		Annotations      map[string]string       `json:"annotations"`
 		CreateNamespace  *bool                   `json:"createNamespace"`
 	}
@@ -978,8 +984,9 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		RegistryURL:      regURL,
 		Quota:            req.Quota,
 		Guardrails:       guardrails,
-		StrictGuardrails: strict,
-		TTLExpiresAt:     ttlExp,
+		StrictGuardrails:  strict,
+		AutoSleepSchedule: strings.TrimSpace(req.AutoSleepSchedule),
+		TTLExpiresAt:      ttlExp,
 		SourceRef:        strings.TrimSpace(req.SourceRef),
 		Annotations:      req.Annotations,
 		OwnerMemberID:    me.UserID,
@@ -1028,8 +1035,9 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		Quota            *store.ResourceQuotaSpec `json:"quota"`
 		Guardrails       *store.SpaceGuardrails   `json:"guardrails"`
 		StrictGuardrails *bool                    `json:"strictGuardrails"`
-		TTLDays          *int                     `json:"ttlDays"`
-		SourceRef        *string                  `json:"sourceRef"`
+		TTLDays           *int                     `json:"ttlDays"`
+		AutoSleepSchedule *string                  `json:"autoSleepSchedule"`
+		SourceRef         *string                  `json:"sourceRef"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -1087,6 +1095,9 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SourceRef != nil {
 		sp.SourceRef = strings.TrimSpace(*req.SourceRef)
+	}
+	if req.AutoSleepSchedule != nil {
+		sp.AutoSleepSchedule = strings.TrimSpace(*req.AutoSleepSchedule)
 	}
 	if req.Quota != nil {
 		sp.Quota = *req.Quota
@@ -1228,10 +1239,6 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("ensure space namespace: %v", err))
 		return
 	}
-	if err := s.k8sMgr.EnsureMemberSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, perms); err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s RBAC: %v", err))
-		return
-	}
 
 	rawToken := "kbtok_" + ext.RandomHex(24)
 	var exp *time.Time
@@ -1257,6 +1264,10 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 		TokenHash:   ext.HashToken(rawToken),
 		TokenPrefix: rawToken[:14] + "...",
 		ExpiresAt:   exp,
+	}
+	if err := s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, tok.ID, perms); err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s per-token RBAC: %v", err))
+		return
 	}
 	if err := s.store.CreateKubeconfigToken(r.Context(), tok); err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("save token: %v", err))
@@ -1328,8 +1339,8 @@ func (s *Server) handleUpdateTokenPermissions(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusNotFound, "cluster not found")
 		return
 	}
-	if err := s.k8sMgr.EnsureMemberSpaceRBAC(r.Context(), cluster, tok.Namespace, tok.Username, perms); err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s RBAC: %v", err))
+	if err := s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, tok.Namespace, tok.Username, tok.ID, perms); err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s per-token RBAC: %v", err))
 		return
 	}
 	if err := s.store.UpdateKubeconfigTokenPermissions(r.Context(), id, perms); err != nil {
@@ -1345,9 +1356,15 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	tok, _ := s.store.GetKubeconfigToken(r.Context(), id)
 	if err := s.store.RevokeKubeconfigToken(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "token not found")
 		return
+	}
+	if tok != nil {
+		if cl, err := s.store.GetCluster(r.Context(), tok.ClusterID); err == nil {
+			s.k8sMgr.DeleteTokenSpaceRBAC(r.Context(), cl, tok.Namespace, tok.ID)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }

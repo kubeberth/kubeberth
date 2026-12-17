@@ -95,6 +95,8 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 		}
 	}
 
+	secretVals := m.CollectSpaceSecretValues(ctx, c, namespace)
+
 	if pods != nil {
 		for _, p := range pods.Items {
 			if p.Status.Phase == corev1.PodSucceeded {
@@ -163,7 +165,7 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 				RestartCount:  maxRestarts,
 				ContainerName: ctrName,
 				Reason:        reason,
-				Message:       msg,
+				Message:       RedactValues(msg, secretVals),
 			}
 
 			switch {
@@ -184,7 +186,7 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 				if logStr == "" && maxRestarts > 0 {
 					logStr = fetchTailLogs(ctx, cc, namespace, p.Name, ctrName, tail, false)
 				}
-				pd.RecentLogs = logStr
+				pd.RecentLogs = RedactValues(logStr, secretVals)
 			}
 			diag.UnhealthyPods = append(diag.UnhealthyPods, pd)
 		}
@@ -205,7 +207,7 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 			diag.WarningEvents = append(diag.WarningEvents, WarningEventSummary{
 				Object:   ev.InvolvedObject.Kind + "/" + ev.InvolvedObject.Name,
 				Reason:   ev.Reason,
-				Message:  ev.Message,
+				Message:  RedactValues(ev.Message, secretVals),
 				Count:    ev.Count,
 				LastSeen: ts,
 			})

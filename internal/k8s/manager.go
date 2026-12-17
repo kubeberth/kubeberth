@@ -491,6 +491,114 @@ func ImpersonateUsername(username string) string {
 	return "kubeberth:" + username
 }
 
+// ImpersonateTokenPrincipal builds a per-token K8s impersonation principal so multiple tokens
+// belonging to the same user inside the same Space enforce 100% independent K8s RBAC rules.
+func ImpersonateTokenPrincipal(username, tokenID string) string {
+	short := tokenShortID(tokenID)
+	if short == "" {
+		return ImpersonateUsername(username)
+	}
+	return fmt.Sprintf("kubeberth:%s:tok-%s", username, short)
+}
+
+func tokenShortID(tokenID string) string {
+	clean := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(tokenID)), "-", "")
+	if len(clean) > 10 {
+		return clean[:10]
+	}
+	return clean
+}
+
+// EnsureTokenSpaceRBAC creates or live-updates an isolated K8s Role & RoleBinding strictly scoped
+// to a single KubeconfigToken (preventing multi-token RBAC overwrite within the same Space).
+func (m *Manager) EnsureTokenSpaceRBAC(ctx context.Context, c *store.Cluster, namespace, username, tokenID string, perms store.Permissions) error {
+	if strings.TrimSpace(tokenID) == "" {
+		return m.EnsureMemberSpaceRBAC(ctx, c, namespace, username, perms)
+	}
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return err
+	}
+	short := tokenShortID(tokenID)
+	roleName := fmt.Sprintf("kubeberth-tok-%s", short)
+	rules := rbacRulesForPermissions(perms)
+
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      roleName,
+			Namespace: namespace,
+			Labels: map[string]string{
+				"kubeberth.io/managed-by": "kubeberth",
+				"kubeberth.io/member":     sanitizeLabel(username),
+				"kubeberth.io/token":      short,
+			},
+		},
+		Rules: rules,
+	}
+	if _, err := cc.Clientset.RbacV1().Roles(namespace).Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		if _, err := cc.Clientset.RbacV1().Roles(namespace).Create(ctx, role, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create token role %s: %w", roleName, err)
+		}
+	} else if err == nil {
+		if _, err := cc.Clientset.RbacV1().Roles(namespace).Update(ctx, role, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update token role %s: %w", roleName, err)
+		}
+	} else {
+		return err
+	}
+
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      roleName,
+			Namespace: namespace,
+			Labels: map[string]string{
+				"kubeberth.io/managed-by": "kubeberth",
+				"kubeberth.io/member":     sanitizeLabel(username),
+				"kubeberth.io/token":      short,
+			},
+		},
+		Subjects: []rbacv1.Subject{
+			{
+				Kind:     "User",
+				APIGroup: "rbac.authorization.k8s.io",
+				Name:     ImpersonateTokenPrincipal(username, tokenID),
+			},
+		},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: "rbac.authorization.k8s.io",
+			Kind:     "Role",
+			Name:     roleName,
+		},
+	}
+	if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Create(ctx, binding, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create token rolebinding %s: %w", roleName, err)
+		}
+	} else if err == nil {
+		if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Update(ctx, binding, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update token rolebinding %s: %w", roleName, err)
+		}
+	} else {
+		return err
+	}
+	return nil
+}
+
+// DeleteTokenSpaceRBAC cleans up the isolated Role/RoleBinding when a token is revoked or offboarded.
+func (m *Manager) DeleteTokenSpaceRBAC(ctx context.Context, c *store.Cluster, namespace, tokenID string) {
+	short := tokenShortID(tokenID)
+	if short == "" {
+		return
+	}
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return
+	}
+	roleName := fmt.Sprintf("kubeberth-tok-%s", short)
+	_ = cc.Clientset.RbacV1().RoleBindings(namespace).Delete(ctx, roleName, metav1.DeleteOptions{})
+	_ = cc.Clientset.RbacV1().Roles(namespace).Delete(ctx, roleName, metav1.DeleteOptions{})
+}
+
 func rbacRulesForPermissions(p store.Permissions) []rbacv1.PolicyRule {
 	verbs := []string{"get", "list", "watch"}
 	if p.AllowWrite {
@@ -865,7 +973,8 @@ func (m *Manager) GetPodLogs(ctx context.Context, c *store.Cluster, namespace, p
 	if err != nil {
 		return "", err
 	}
-	return string(b), nil
+	// v1.0 Security: scrub all Space Vault secret plaintext values from Pod logs before returning
+	return m.RedactSpaceSecrets(ctx, c, namespace, string(b)), nil
 }
 
 // RenderUserKubeconfig builds a clean scoped kubeconfig pointing to KubeBerth's K8s API Proxy.

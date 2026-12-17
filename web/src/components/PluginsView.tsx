@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Globe,
+  Package,
   Plus,
   Puzzle,
   RefreshCw,
   Send,
+  Settings,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -15,6 +19,8 @@ import {
   Cluster,
   GatewayAdapterStatus,
   Plugin,
+  PluginCatalogEntry,
+  PluginCatalogSource,
 } from '../api';
 import { useI18n } from '../i18n';
 
@@ -31,7 +37,7 @@ export const PluginsView: React.FC<Props> = ({
   plugins,
   onRefreshGlobal,
 }) => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const targetClusterId = selectedClusterId || clusters[0]?.id || '';
   const targetCluster = clusters.find((c) => c.id === targetClusterId);
 
@@ -40,6 +46,31 @@ export const PluginsView: React.FC<Props> = ({
   const [clusterGateways, setClusterGateways] = useState<string[]>([]);
   const [gwLoading, setGwLoading] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+
+  // v0.4.0 Official Plugin Marketplace & Offline .tgz Installer
+  const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
+  const [catalogSource, setCatalogSource] = useState<PluginCatalogSource>({
+    indexUrl: 'https://kubeberth.github.io/plugins/index.json',
+    hasAuthToken: false,
+    useChinaMirror: true,
+  });
+  const [catalogErr, setCatalogErr] = useState('');
+  const [installedMap, setInstalledMap] = useState<Record<string, Plugin>>({});
+  const [catalogLoading, setCatalogLoading] = useState(false);
+
+  const [showSourceModal, setShowSourceModal] = useState(false);
+  const [srcForm, setSrcForm] = useState({ indexUrl: '', authToken: '', useChinaMirror: true });
+
+  const [installTarget, setInstallTarget] = useState<PluginCatalogEntry | null>(null);
+  const [installCfg, setInstallCfg] = useState<Record<string, string>>({});
+  const [installClusterId, setInstallClusterId] = useState('');
+  const [installMirror, setInstallMirror] = useState(true);
+
+  const [showTgzModal, setShowTgzModal] = useState(false);
+  const [tgzFile, setTgzFile] = useState<File | null>(null);
+  const [tgzClusterId, setTgzClusterId] = useState('');
+  const [tgzMirror, setTgzMirror] = useState(true);
+  const [tgzStorage, setTgzStorage] = useState('20Gi');
 
   const [showAddPlugin, setShowAddPlugin] = useState(false);
   const [plForm, setPlForm] = useState({
@@ -74,9 +105,116 @@ export const PluginsView: React.FC<Props> = ({
     }
   };
 
+  const loadCatalog = async () => {
+    setCatalogLoading(true);
+    try {
+      const res = await api.getPluginCatalog();
+      setCatalog(res.index?.plugins || []);
+      setCatalogSource(res.source);
+      setCatalogErr(res.fetchError || '');
+      setInstalledMap(res.installedByName || {});
+    } catch (e: any) {
+      setCatalogErr(e.message);
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCatalog();
+  }, []);
+
   useEffect(() => {
     if (targetClusterId) loadGateways(targetClusterId);
   }, [targetClusterId, clusters]);
+
+  const openInstallModal = (entry: PluginCatalogEntry) => {
+    const defaults: Record<string, string> = {};
+    for (const f of entry.configSchema || []) {
+      if (f.default !== undefined && f.default !== null) {
+        defaults[f.key] = String(f.default);
+      }
+    }
+    setInstallTarget(entry);
+    setInstallCfg(defaults);
+    setInstallClusterId(targetClusterId || clusters[0]?.id || '');
+    setInstallMirror(catalogSource.useChinaMirror);
+    setErrMsg('');
+  };
+
+  const handleInstallCatalog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!installTarget) return;
+    setSaving(true);
+    setErrMsg('');
+    try {
+      const res = await api.installCatalogPlugin({
+        pluginId: installTarget.id,
+        clusterId: installClusterId,
+        config: installCfg,
+        useChinaMirror: installMirror,
+      });
+      setInstallTarget(null);
+      const extra = res.autoRegisteredRegistry ? ` · Registry: ${res.autoRegisteredRegistry}` : '';
+      setFlashMsg(
+        `Installed ${res.plugin.displayName} v${res.version} (${res.installMode}, ${res.appliedResources?.length || 0} K8s resources)${extra}`
+      );
+      setTimeout(() => setFlashMsg(''), 6000);
+      await onRefreshGlobal();
+      await loadCatalog();
+      if (targetClusterId) await loadGateways(targetClusterId);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInstallTgz = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tgzFile) return;
+    setSaving(true);
+    setErrMsg('');
+    try {
+      const res = await api.installPluginTGZ(tgzFile, {
+        clusterId: tgzClusterId || targetClusterId || clusters[0]?.id || '',
+        useChinaMirror: tgzMirror,
+        config: tgzStorage ? { storageSize: tgzStorage } : undefined,
+      });
+      setShowTgzModal(false);
+      setTgzFile(null);
+      const extra = res.autoRegisteredRegistry ? ` · Auto-registered Registry: ${res.autoRegisteredRegistry}` : '';
+      setFlashMsg(
+        `Offline .tgz installed: ${res.plugin.displayName} v${res.version} (${res.appliedResources?.length || 0} K8s resources)${extra}`
+      );
+      setTimeout(() => setFlashMsg(''), 6000);
+      await onRefreshGlobal();
+      await loadCatalog();
+      if (targetClusterId) await loadGateways(targetClusterId);
+    } catch (err: any) {
+      setErrMsg(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveCatalogSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.updatePluginCatalogSource({
+        indexUrl: srcForm.indexUrl,
+        authToken: srcForm.authToken || undefined,
+        useChinaMirror: srcForm.useChinaMirror,
+      });
+      setShowSourceModal(false);
+      await loadCatalog();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleActivateGateway = async (adapterId: string) => {
     if (!targetCluster) return;
@@ -163,10 +301,104 @@ export const PluginsView: React.FC<Props> = ({
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.clusters.pluginsTitle}</h1>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.pluginsSubtitle}</p>
         </div>
-        <button onClick={() => { setErrMsg(''); setShowAddPlugin(true); }} className="kb-btn-primary">
-          <Plus className="w-4 h-4" />
-          {t.clusters.addPlugin}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => {
+              setErrMsg('');
+              setTgzClusterId(targetClusterId || clusters[0]?.id || '');
+              setShowTgzModal(true);
+            }}
+            className="kb-btn-secondary"
+          >
+            <Upload className="w-4 h-4 text-cyan-500" />
+            {lang === 'zh' ? '离线导入 .tgz' : 'Import .tgz'}
+          </button>
+          <button
+            onClick={() => {
+              setSrcForm({ indexUrl: catalogSource.indexUrl, authToken: '', useChinaMirror: catalogSource.useChinaMirror });
+              setShowSourceModal(true);
+            }}
+            className="kb-btn-secondary"
+          >
+            <Settings className="w-4 h-4 text-slate-500" />
+            {lang === 'zh' ? '插件源设置' : 'Catalog Source'}
+          </button>
+          <button onClick={() => { setErrMsg(''); setShowAddPlugin(true); }} className="kb-btn-primary">
+            <Plus className="w-4 h-4" />
+            {t.clusters.addPlugin}
+          </button>
+        </div>
+      </div>
+
+      {/* Official Plugin Marketplace (kubeberth/plugins v1alpha1) */}
+      <div className="kb-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Package className="w-4 h-4 text-indigo-500" />
+              {lang === 'zh' ? '官方插件市场 (kubeberth/plugins · 支持在线与离线 .tgz)' : 'Official Plugin Marketplace (Online & Air-Gapped .tgz)'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 kb-mono mt-0.5 truncate">
+              Index: {catalogSource.indexUrl} {catalogSource.useChinaMirror ? '· China Mirror ON' : ''}
+            </p>
+          </div>
+          <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
+            <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+            {t.common.refresh}
+          </button>
+        </div>
+
+        {catalogErr && (
+          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
+            {lang === 'zh'
+              ? `在线目录拉取失败（可直接点击右上角「离线导入 .tgz」或配置插件源 Token/本地路径）：${catalogErr}`
+              : `Online catalog fetch failed (use "Import .tgz" for offline packages or configure Catalog Source): ${catalogErr}`}
+          </div>
+        )}
+
+        {catalog.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {catalog.map((entry) => {
+              const inst = installedMap[entry.id] || installedMap[entry.name];
+              return (
+                <div
+                  key={entry.id}
+                  className="rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-sm text-slate-900 dark:text-white">
+                          {lang === 'zh' && entry.displayNameZh ? entry.displayNameZh : entry.displayName}
+                        </div>
+                        <div className="text-[11px] kb-mono text-slate-400">
+                          {entry.id} · v{entry.version} · {entry.installMode}
+                        </div>
+                      </div>
+                      {inst && (
+                        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/25 shrink-0">
+                          {lang === 'zh' ? '已安装' : 'Installed'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                      {lang === 'zh' && entry.descriptionZh ? entry.descriptionZh : entry.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 dark:border-white/10">
+                    <span className="text-[10px] kb-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                      {tierLabel(entry.displayTier)}
+                    </span>
+                    <button onClick={() => openInstallModal(entry)} className="kb-btn-primary py-1 px-3 text-xs">
+                      <Download className="w-3.5 h-3.5" />
+                      {inst ? (lang === 'zh' ? '重装 / 配置' : 'Configure') : lang === 'zh' ? '一键安装' : 'Install'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {flashMsg && (
@@ -377,6 +609,143 @@ export const PluginsView: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Dynamic ConfigSchema Install Modal (Online Catalog) */}
+      {installTarget && (
+        <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleInstallCatalog} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {lang === 'zh' && installTarget.displayNameZh ? installTarget.displayNameZh : installTarget.displayName} (v{installTarget.version})
+              </h3>
+              <button type="button" onClick={() => setInstallTarget(null)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
+            {installTarget.installMode === 'k8s-manifest' && (
+              <div>
+                <label className="kb-label">Target Cluster</label>
+                <select value={installClusterId} onChange={(e) => setInstallClusterId(e.target.value)} className="kb-input">
+                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                </select>
+              </div>
+            )}
+            {(installTarget.configSchema || []).map((field) => (
+              <div key={field.key}>
+                <label className="kb-label">{lang === 'zh' && field.labelZh ? field.labelZh : field.label}</label>
+                {field.type === 'select' ? (
+                  <select
+                    value={installCfg[field.key] || ''}
+                    onChange={(e) => setInstallCfg({ ...installCfg, [field.key]: e.target.value })}
+                    className="kb-input"
+                  >
+                    {(field.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                  </select>
+                ) : field.type === 'boolean' ? (
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={(installCfg[field.key] ?? 'true') !== 'false'}
+                      onChange={(e) => {
+                        setInstallCfg({ ...installCfg, [field.key]: e.target.checked ? 'true' : 'false' });
+                        if (field.key === 'useChinaMirror') setInstallMirror(e.target.checked);
+                      }}
+                    />
+                    {lang === 'zh' ? '启用' : 'Enabled'}
+                  </label>
+                ) : (
+                  <input
+                    required={field.required}
+                    type={field.type === 'secret' ? 'password' : field.type === 'number' ? 'number' : 'text'}
+                    value={installCfg[field.key] || ''}
+                    onChange={(e) => setInstallCfg({ ...installCfg, [field.key]: e.target.value })}
+                    className="kb-input kb-mono text-xs"
+                  />
+                )}
+              </div>
+            ))}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setInstallTarget(null)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{saving ? t.common.loading : (lang === 'zh' ? '确认安装' : 'Install Now')}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Offline .tgz Package Upload Modal */}
+      {showTgzModal && (
+        <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleInstallTgz} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {lang === 'zh' ? '离线导入插件包 (.tgz)' : 'Install Offline Plugin Package (.tgz)'}
+              </h3>
+              <button type="button" onClick={() => setShowTgzModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
+            <div>
+              <label className="kb-label">Plugin Package (.tgz) *</label>
+              <input
+                type="file"
+                accept=".tgz,.tar.gz"
+                required
+                onChange={(e) => setTgzFile(e.target.files?.[0] || null)}
+                className="kb-input text-xs"
+              />
+            </div>
+            <div>
+              <label className="kb-label">Target Cluster (for k8s-manifest plugins)</label>
+              <select value={tgzClusterId} onChange={(e) => setTgzClusterId(e.target.value)} className="kb-input">
+                {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="kb-label">Storage Size Override (e.g. local-registry PVC)</label>
+              <input value={tgzStorage} onChange={(e) => setTgzStorage(e.target.value)} className="kb-input kb-mono text-xs" />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+              <input type="checkbox" checked={tgzMirror} onChange={(e) => setTgzMirror(e.target.checked)} />
+              {lang === 'zh' ? '启用国内镜像加速（自动重写 manifests 内镜像地址）' : 'Use China Image Mirrors (auto-rewrite manifest images)'}
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowTgzModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving || !tgzFile} className="kb-btn-primary">
+                <Upload className="w-3.5 h-3.5" />
+                {saving ? t.common.loading : (lang === 'zh' ? '上传并安装' : 'Upload & Install')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Catalog Source Settings Modal */}
+      {showSourceModal && (
+        <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveCatalogSource} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {lang === 'zh' ? '插件源 Index 配置' : 'Plugin Catalog Index Source'}
+              </h3>
+              <button type="button" onClick={() => setShowSourceModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="kb-label">Index URL (HTTP/HTTPS or file://)</label>
+              <input required value={srcForm.indexUrl} onChange={(e) => setSrcForm({ ...srcForm, indexUrl: e.target.value })} className="kb-input kb-mono text-xs" />
+            </div>
+            <div>
+              <label className="kb-label">Optional Bearer Token (for private GitHub/internal mirrors)</label>
+              <input type="password" value={srcForm.authToken} onChange={(e) => setSrcForm({ ...srcForm, authToken: e.target.value })} placeholder={catalogSource.hasAuthToken ? 'Saved (leave blank to keep)' : 'ghp_...'} className="kb-input kb-mono text-xs" />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+              <input type="checkbox" checked={srcForm.useChinaMirror} onChange={(e) => setSrcForm({ ...srcForm, useChinaMirror: e.target.checked })} />
+              {lang === 'zh' ? '默认启用国内镜像加速' : 'Enable China Image Mirrors by default'}
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowSourceModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.save}</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Register Extension Plugin Modal */}
       {showAddPlugin && (

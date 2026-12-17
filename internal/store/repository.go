@@ -137,4 +137,8 @@ type Repository interface {
 
 	GetSSOConfig(ctx context.Context) (*SSOConfig, error)
 	SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error
+
+	// Key-Value Platform Settings (e.g. Plugin Catalog Source, encrypted when secret)
+	GetSetting(ctx context.Context, key string) (string, error)
+	SaveSetting(ctx context.Context, key, value string) error
 }

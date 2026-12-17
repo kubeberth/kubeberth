@@ -99,6 +99,7 @@ export interface Space {
   strictGuardrails: boolean;
   frozen: boolean;
   sleeping: boolean;
+  autoSleepSchedule?: string;
   ttlExpiresAt?: string;
   sourceRef?: string;
   ownerUsername?: string;
@@ -611,6 +612,41 @@ export interface SSOConfig {
   autoCreate?: boolean;
 }
 
+export interface PluginConfigField {
+  key: string;
+  label: string;
+  labelZh?: string;
+  type: 'string' | 'number' | 'boolean' | 'select' | 'secret' | string;
+  options?: string[];
+  default?: any;
+  required?: boolean;
+}
+
+export interface PluginCatalogEntry {
+  id: string;
+  name: string;
+  displayName: string;
+  displayNameZh?: string;
+  version: string;
+  category: string;
+  description: string;
+  descriptionZh?: string;
+  type: string;
+  displayTier: string;
+  gatewayKind?: string;
+  installMode: 'k8s-manifest' | 'builtin-capability' | 'webhook-config' | string;
+  targetNamespace?: string;
+  configSchema?: PluginConfigField[];
+  packageUrl?: string;
+  sizeBytes?: number;
+}
+
+export interface PluginCatalogSource {
+  indexUrl: string;
+  hasAuthToken: boolean;
+  useChinaMirror: boolean;
+}
+
 export interface PortalMeResponse {
   user: Identity;
   team?: Team;
@@ -976,4 +1012,31 @@ export const api = {
   getSSOConfig: () => req<SSOConfig>('/sso/config'),
   saveSSOConfig: (body: Partial<SSOConfig> & { clientSecret?: string }) =>
     req<SSOConfig>('/sso/config', { method: 'PUT', body: JSON.stringify(body) }),
+
+  // v0.4.0 Plugin Center Marketplace & Offline .tgz Installer
+  getPluginCatalog: () =>
+    req<{
+      source: PluginCatalogSource;
+      index: { apiVersion: string; generatedAt: string; repository: string; plugins: PluginCatalogEntry[] };
+      fetchError?: string;
+      installedByName: Record<string, Plugin>;
+    }>('/plugins/catalog'),
+  updatePluginCatalogSource: (body: { indexUrl?: string; authToken?: string; useChinaMirror?: boolean }) =>
+    req<PluginCatalogSource>('/plugins/catalog/source', { method: 'PUT', body: JSON.stringify(body) }),
+  installCatalogPlugin: (body: { pluginId: string; clusterId?: string; config?: Record<string, string>; useChinaMirror?: boolean }) =>
+    req<{ plugin: Plugin; installMode: string; version: string; appliedResources: string[]; autoRegisteredRegistry?: string }>(
+      '/plugins/install-catalog',
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  installPluginTGZ: async (file: File, opts: { clusterId?: string; useChinaMirror?: boolean; config?: Record<string, string> }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts.clusterId) fd.append('clusterId', opts.clusterId);
+    fd.append('useChinaMirror', opts.useChinaMirror === false ? 'false' : 'true');
+    if (opts.config) fd.append('config', JSON.stringify(opts.config));
+    return req<{ plugin: Plugin; installMode: string; version: string; appliedResources: string[]; autoRegisteredRegistry?: string }>(
+      '/plugins/install-tgz',
+      { method: 'POST', body: fd }
+    );
+  },
 };

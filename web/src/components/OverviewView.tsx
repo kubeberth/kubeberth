@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Box,
+  CheckCircle2,
   Cpu,
   HardDrive,
   Layers,
@@ -84,6 +85,10 @@ export const OverviewView: React.FC<Props> = ({
 
   const frozenCount = visibleSpaces.filter((s) => s.frozen).length;
   const sleepingCount = visibleSpaces.filter((s) => s.sleeping).length;
+  const hasCluster = clusters.length > 0;
+  const hasGateway = clusters.some((c) => Boolean(c.poolConfig?.gatewayPlugin));
+  const hasSpace = spaces.length > 0;
+  const showOnboarding = !hasCluster || !hasGateway || !hasSpace;
 
   // 100% real time-series points from SQLite (never hardcoded/fabricated arrays!)
   const spacePoints = series.length >= 2 ? series.map((p) => p.spaceCount) : null;
@@ -115,6 +120,38 @@ export const OverviewView: React.FC<Props> = ({
           {t.common.refresh}
         </button>
       </div>
+
+      {/* 3-Step First-Time Onboarding Checklist (auto-hides once all 3 steps are done) */}
+      {showOnboarding && (
+        <div className="kb-card p-5 space-y-3 border-indigo-200/80 dark:border-indigo-400/25">
+          <div className="text-sm font-bold text-slate-900 dark:text-white">
+            快速上手引导 · 3 步完成 KubeBerth 治理闭环 ({[hasCluster, hasGateway, hasSpace].filter(Boolean).length}/3)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {[
+              { done: hasCluster, title: '1. 接入或初始化 K8s 集群', desc: '导入 kubeconfig 或在网页一键 SSH 安装 k3s + Envoy Gateway', tab: 'clusters' },
+              { done: hasGateway, title: '2. 启用 Gateway API / 插件', desc: '在插件中心一键初始化 Gateway 或离线导入 Zot 镜像仓', tab: 'plugins' },
+              { done: hasSpace, title: '3. 创建空间或分享员工门户', desc: '新建项目空间并签发 AI 接入包，或生成团队邀请码自助申领', tab: 'spaces' },
+            ].map((st) => (
+              <button
+                key={st.title}
+                onClick={() => onNavigate(st.tab)}
+                className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                  st.done
+                    ? 'bg-emerald-50/60 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-400/25'
+                    : 'bg-white/80 dark:bg-zinc-900/70 border-slate-200 dark:border-white/10 hover:border-indigo-400'
+                }`}
+              >
+                <div className="flex items-center justify-between font-semibold text-slate-900 dark:text-white">
+                  <span>{st.title}</span>
+                  {st.done ? <CheckCircle2 className="w-4 h-4 text-emerald-500" /> : <ArrowRight className="w-3.5 h-3.5 text-indigo-500" />}
+                </div>
+                <p className="text-slate-500 dark:text-zinc-400 mt-1">{st.desc}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Pending Red-Light Approvals Alert with Border Beam */}
       {filteredPending.length > 0 && (

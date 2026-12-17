@@ -160,9 +160,10 @@ type Space struct {
 	Quota            ResourceQuotaSpec `json:"quota"`
 	Guardrails       SpaceGuardrails   `json:"guardrails"`
 	StrictGuardrails bool              `json:"strictGuardrails"`
-	Frozen           bool              `json:"frozen"`                   // v0.2: Production Lock (read-only for AI tokens)
-	Sleeping         bool              `json:"sleeping"`                 // v0.2: Sleep Mode (workloads scaled to 0)
-	SleepReplicas    map[string]int32  `json:"sleepReplicas,omitempty"`  // Saved replicas before sleeping
+	Frozen            bool              `json:"frozen"`                      // v0.2: Production Lock (read-only for AI tokens)
+	Sleeping          bool              `json:"sleeping"`                    // v0.2: Sleep Mode (workloads scaled to 0)
+	AutoSleepSchedule string            `json:"autoSleepSchedule,omitempty"` // v0.4/v1.0: Daily auto-sleep HH:MM (e.g. "22:00")
+	SleepReplicas     map[string]int32  `json:"sleepReplicas,omitempty"`     // Saved replicas before sleeping
 	TTLExpiresAt     *time.Time        `json:"ttlExpiresAt,omitempty"`   // Optional space TTL expiration reminder
 	SourceRef        string            `json:"sourceRef,omitempty"`      // Optional Git repo URL
 	Annotations      map[string]string `json:"annotations,omitempty"`

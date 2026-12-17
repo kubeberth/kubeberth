@@ -12,9 +12,18 @@
 - **AI Access Pack & Employee Self-Service Portal**：除管理员签发 `.zip` / MCP 接入包外，内置百人规模 **员工自助门户（`/#/portal`）** 与 **`kubeberth login`** CLI，通过团队邀请码与受控空间模板（`SpaceTemplate`）一键申领个人 Dev 沙箱。
 - **Release Track（发布晋级中心 `#/releases`）**：轻量 `Dev → Test → Prod` 3 列泳道不可变版本晋级，内置环境 Overlay（副本、配额、域名、**环境级密钥保险箱映射 `VaultSecretMap`**）、实时 Manifest Diff、QA 验收、🔴 红灯生产审批、自动产前快照 + 自动生产锁 + **10 秒一键回滚**，并支持任意版本 **一键导出标准 Helm v3 Chart (`.tgz`)**。
 
-## 核心能力（v0.3.0）
+## 核心能力（v0.4.0 / v1.0-rc）
 
-1. **首次启动 Web UI 自助注册管理员（告别随机密码）**：
+1. **官方插件市场与离线 `.tgz` 真实安装引擎（对齐 `kubeberth/plugins` v1alpha1 规范）**：
+   - 支持配置在线插件目录 `index.json`（默认 `https://kubeberth.github.io/plugins/index.json`，支持自定义内网镜像源、私有仓库 Bearer Token 与 `file://` 本地目录），并支持直接上传离线 `.tgz` 插件包一键安装；
+   - 完整实现 `k8s-manifest`（自动国内镜像加速重写、配置表单注入；安装 `local-registry` Zot 镜像仓后自动登记至平台镜像仓库列表）、`webhook-config` 与 `builtin-capability`（`helm-delivery` / `kaniko-builder`）3 种安装模式。
+2. **企业级 `v1.0` 安全红线加固**：
+   - **原生 HTTPS/TLS**：支持 `--tls-cert`/`--tls-key` 与 `--tls-self-signed` 一键自动签发 ECDSA P-256 TLS 证书；
+   - **AES-256-GCM 静态加密**：集群 `kubeconfig_raw`、镜像仓库密码、插件 Secret、SSO Secret 与插件源 Token 自动 `enc:v1:` 密文落盘（兼容旧库无缝平滑升级）；
+   - **同空间多 Token 独立 RBAC 隔离**：按单个 Token 签发独立 K8s Role/RoleBinding 与 Impersonate 主体（`kubeberth:<user>:tok-<id>`），同一用户同一空间的只读 Token 与部署 Token 彻底隔离；
+   - **日志与诊断密钥自动脱敏**：Pod 日志、异常诊断与构建日志自动扫描并脱敏空间密钥保险箱明文为 `***REDACTED***`；
+   - **定时自动休眠（Auto-Sleep）**：支持为非生产空间设置每日自动休眠时间窗（`autoSleepSchedule`），后台巡检自动缩容省算力。
+3. **首次启动 Web UI 自助注册管理员（告别随机密码）**：
    - 首次启动若未传入 `--admin-password`，自动展示「创建首个平台管理员」注册界面（`POST /api/v1/auth/setup`），完成初始化后接口永久锁定返回 `403`。
 2. **原生 Kubernetes Gateway API（零旧版 Ingress 回退）**：
    - 严格采用 `GatewayClass` → `Gateway` → `HTTPRoute` (`v1`) / `TCPRoute` (`v1alpha2`)，实机验证真实 **Envoy Gateway (`eg`)** HTTP 200 与 TCP 端口数据面闭环。
@@ -36,8 +45,10 @@
 make build-go        # 本机架构 -> bin/kubeberth
 make build-linux     # Linux amd64 -> bin/kubeberth-linux-amd64
 
-# 方式一：极速启动控制面（<0.5s，打开浏览器即可注册首个管理员并在网页内一键初始化集群）
+# 方式一：极速启动控制面（<0.5s，打开浏览器即可注册首个管理员；加 --tls-self-signed 一键开启 HTTPS）
 ./bin/kubeberth serve --addr :8080 --public-url http://<SERVER_IP>:8080
+# 开启原生 HTTPS + 自定义加密主密钥
+./bin/kubeberth serve --addr :8443 --public-url https://<SERVER_IP>:8443 --tls-self-signed --encryption-key "<your-master-key>"
 
 # 方式二：裸机一键 CLI 初始化（自动配置国内镜像源 docker.m.daocloud.io + k3s + Gateway API + Envoy Gateway）
 sudo ./bin/kubeberth init-cluster --china-mirror --with-envoy-gateway --install-systemd --public-host <SERVER_IP>

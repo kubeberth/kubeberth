@@ -249,9 +249,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// v1.0 Per-Token Independent RBAC Isolation: ensure this token's dedicated K8s Role/RoleBinding
+	// exists and impersonate its isolated principal so multiple tokens in the same Space never clash.
+	_ = h.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, tok.Namespace, tok.Username, tok.ID, tok.Permissions)
+
 	impCfg := rest.CopyConfig(cc.RestConfig)
 	impCfg.Impersonate = rest.ImpersonationConfig{
-		UserName: k8s.ImpersonateUsername(tok.Username),
+		UserName: k8s.ImpersonateTokenPrincipal(tok.Username, tok.ID),
 		Groups: []string{
 			"kubeberth:authenticated",
 			"kubeberth:space:" + tok.Namespace,

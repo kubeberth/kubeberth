@@ -51,6 +51,10 @@ func newServeCmd() *cobra.Command {
 		memoryMode     bool
 		adminUser      string
 		adminPass      string
+		encryptionKey  string
+		tlsCert        string
+		tlsKey         string
+		tlsSelfSigned  bool
 	)
 
 	cmd := &cobra.Command{
@@ -60,6 +64,18 @@ func newServeCmd() *cobra.Command {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			k8sMgr := k8s.NewManager()
+
+			if !memoryMode {
+				dsnForKey := dbDSN
+				if dbDriver == "sqlite" && dsnForKey == "" {
+					dsnForKey = "./data/kubeberth.db"
+				}
+				if err := store.InitEncryptionKey(encryptionKey, dsnForKey); err != nil {
+					return fmt.Errorf("init encryption key: %w", err)
+				}
+			} else if encryptionKey != "" {
+				_ = store.InitEncryptionKey(encryptionKey, ":memory:")
+			}
 
 			var (
 				repo        store.Repository
@@ -113,13 +129,34 @@ func newServeCmd() *cobra.Command {
 			}, repo, k8sMgr, reg)
 			srv.StartLeaseSweeper(ctx)
 			srv.StartMetricsSampler(ctx)
+			srv.StartAutoSleepSweeper(ctx)
+
+			if tlsSelfSigned && (tlsCert == "" || tlsKey == "") {
+				certDir := "./data"
+				if dbDriver == "sqlite" && dbDSN != "" && dbDSN != ":memory:" {
+					certDir = filepath.Dir(dbDSN)
+				}
+				cPath, kPath, err := ensureSelfSignedTLS(certDir, publicURL)
+				if err != nil {
+					return fmt.Errorf("generate self-signed TLS cert: %w", err)
+				}
+				tlsCert, tlsKey = cPath, kPath
+			}
+
+			scheme := "http"
+			if tlsCert != "" && tlsKey != "" {
+				scheme = "https"
+			}
 
 			fmt.Println("=======================================================")
 			fmt.Printf("  KubeBerth Control Mode (%s)\n", version.Version)
-			fmt.Printf("  Web UI & API: http://localhost%s\n", addr)
-			fmt.Printf("  AI OpenAPI:   http://localhost%s/openapi/v1\n", addr)
-			fmt.Printf("  AI MCP URL:   http://localhost%s/mcp\n", addr)
-			fmt.Printf("  Database:     %s\n", storageDesc)
+			fmt.Printf("  Web UI & API: %s://localhost%s\n", scheme, addr)
+			fmt.Printf("  AI OpenAPI:   %s://localhost%s/openapi/v1\n", scheme, addr)
+			fmt.Printf("  AI MCP URL:   %s://localhost%s/mcp\n", scheme, addr)
+			fmt.Printf("  Database:     %s (AES-256-GCM=%v)\n", storageDesc, store.EncryptionEnabled())
+			if tlsCert != "" && tlsKey != "" {
+				fmt.Printf("  HTTPS/TLS:    enabled (%s)\n", tlsCert)
+			}
 			if created {
 				fmt.Println("-------------------------------------------------------")
 				fmt.Printf("  Initial Admin Created:\n    Username: %s\n    Password: %s\n", user, pass)
@@ -129,7 +166,7 @@ func newServeCmd() *cobra.Command {
 			}
 			fmt.Println("=======================================================")
 
-			return runHTTPServer(addr, srv.Handler())
+			return runHTTPServer(addr, srv.Handler(), tlsCert, tlsKey)
 		},
 	}
 
@@ -141,6 +178,10 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&memoryMode, "memory", false, "Use ephemeral in-memory store for testing")
 	cmd.Flags().StringVar(&adminUser, "admin-user", "admin", "Initial admin username (only used if --admin-password is set)")
 	cmd.Flags().StringVar(&adminPass, "admin-password", "", "Optional initial admin password (leave empty to register via Web UI on first boot)")
+	cmd.Flags().StringVar(&encryptionKey, "encryption-key", "", "Optional AES-256-GCM key for DB secrets at rest (defaults to KUBEBERTH_ENCRYPTION_KEY or auto-generated .kubeberth.key)")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional path to TLS certificate PEM file to enable native HTTPS")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional path to TLS private key PEM file to enable native HTTPS")
+	cmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "Auto-generate a self-signed ECDSA TLS certificate & start HTTPS immediately")
 	return cmd
 }
 
@@ -625,7 +666,7 @@ func newDeliverCmd() *cobra.Command {
 			fmt.Printf("  Target Cluster:   %s\n", hostCfg.Host)
 			fmt.Println("=======================================================")
 
-			return runHTTPServer(addr, srv.Handler())
+			return runHTTPServer(addr, srv.Handler(), "", "")
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8090", "Local temporary Web UI listen address")
@@ -644,7 +685,7 @@ func newVersionCmd() *cobra.Command {
 	}
 }
 
-func runHTTPServer(addr string, handler http.Handler) error {
+func runHTTPServer(addr string, handler http.Handler, tlsCert, tlsKey string) error {
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
@@ -659,7 +700,13 @@ func runHTTPServer(addr string, handler http.Handler) error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutCtx)
 	}()
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	var err error
+	if tlsCert != "" && tlsKey != "" {
+		err = httpServer.ListenAndServeTLS(tlsCert, tlsKey)
+	} else {
+		err = httpServer.ListenAndServe()
+	}
+	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil

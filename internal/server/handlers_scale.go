@@ -1104,12 +1104,8 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Auto-issue AI Access Pack (kubeconfig + SKILL.md + MCP config)!
+	// Auto-issue AI Access Pack (kubeconfig + SKILL.md + MCP config) with isolated per-token RBAC!
 	perms := store.PermissionsFromPreset(tpl.DefaultPreset)
-	if err := s.k8sMgr.EnsureMemberSpaceRBAC(r.Context(), cluster, sp.Namespace, member.Username, perms); err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s RBAC: %v", err))
-		return
-	}
 
 	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, perms, "self-"+sp.Name, tpl.DefaultTokenDays)
 	if err != nil {
@@ -1196,6 +1192,9 @@ func (s *Server) issueAccessPackForMember(
 		TokenHash:   ext.HashToken(rawToken),
 		TokenPrefix: rawToken[:14] + "...",
 		ExpiresAt:   exp,
+	}
+	if err := s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, tok.ID, perms); err != nil {
+		return nil, fmt.Errorf("sync K8s per-token RBAC: %w", err)
 	}
 	if err := s.store.CreateKubeconfigToken(r.Context(), tok); err != nil {
 		return nil, fmt.Errorf("save token: %w", err)
@@ -1372,6 +1371,9 @@ func (s *Server) handleOffboardMember(w http.ResponseWriter, r *http.Request) {
 			if !tk.Revoked {
 				if err := s.store.RevokeKubeconfigToken(r.Context(), tk.ID); err == nil {
 					revoked++
+					if cl, err := s.store.GetCluster(r.Context(), tk.ClusterID); err == nil {
+						s.k8sMgr.DeleteTokenSpaceRBAC(r.Context(), cl, tk.Namespace, tk.ID)
+					}
 				}
 			}
 		}
