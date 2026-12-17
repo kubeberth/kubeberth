@@ -46,7 +46,7 @@ export const PluginsView: React.FC<Props> = ({
   const [clusterGateways, setClusterGateways] = useState<string[]>([]);
   const [gwLoading, setGwLoading] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
-  const [gwHttpPort, setGwHttpPort] = useState<number>(80);
+  const [gwHttpPort, setGwHttpPort] = useState<number>(targetCluster?.poolConfig?.gatewayHttpPort || 80);
 
   // v0.4.0 Official Plugin Marketplace & Offline .tgz Installer
   const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
@@ -133,6 +133,10 @@ export const PluginsView: React.FC<Props> = ({
   useEffect(() => {
     if (targetClusterId) loadGateways(targetClusterId);
   }, [targetClusterId, clusters]);
+
+  useEffect(() => {
+    setGwHttpPort(targetCluster?.poolConfig?.gatewayHttpPort || 80);
+  }, [targetCluster?.id, targetCluster?.poolConfig?.gatewayHttpPort]);
 
   const openInstallModal = (entry: PluginCatalogEntry) => {
     const defaults: Record<string, string> = {};

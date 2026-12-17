@@ -637,7 +637,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.member}</th>
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.space} / NS</th>
-                    <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">权限 / Permissions</th>
+                    <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{lang === 'zh' ? '权限' : 'Permissions'}</th>
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.status}</th>
                     <th className="pb-2.5 font-medium whitespace-nowrap text-right">{t.common.actions}</th>
                   </tr>
@@ -759,8 +759,8 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
                   <th className="pb-2.5 font-medium whitespace-nowrap">{t.common.member}</th>
                   <th className="pb-2.5 font-medium whitespace-nowrap">{t.common.team}</th>
-                  <th className="pb-2.5 font-medium whitespace-nowrap">Role</th>
-                  <th className="pb-2.5 font-medium whitespace-nowrap">Console Access</th>
+                  <th className="pb-2.5 font-medium whitespace-nowrap">{lang === 'zh' ? '角色' : 'Role'}</th>
+                  <th className="pb-2.5 font-medium whitespace-nowrap">{lang === 'zh' ? '控制台权限' : 'Console Access'}</th>
                   <th className="pb-2.5 font-medium whitespace-nowrap text-right">{t.common.actions}</th>
                 </tr>
               </thead>
@@ -938,10 +938,10 @@ export const TeamsAccessView: React.FC<Props> = ({
                       CPU {tpl.quota.cpuLimit} / Mem {tpl.quota.memoryLimit}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                      TTL {tpl.ttlDays}d
+                      {lang === 'zh' ? `有效期 ${tpl.ttlDays} 天` : `TTL ${tpl.ttlDays}d`}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                      Max {tpl.maxActivePerMember}/member
+                      {lang === 'zh' ? `每人最多 ${tpl.maxActivePerMember} 个` : `Max ${tpl.maxActivePerMember}/member`}
                     </span>
                   </div>
                 </div>
@@ -957,7 +957,7 @@ export const TeamsAccessView: React.FC<Props> = ({
           <div className="kb-card p-4 space-y-3">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Link2 className="w-4 h-4 text-indigo-500" />
-              Team Self-Service Invite Links ({invites.length})
+              {lang === 'zh' ? `团队自助邀请链接 (${invites.length})` : `Team Self-Service Invite Links (${invites.length})`}
             </h3>
             {invites.length === 0 ? (
               <div className="text-xs text-slate-400 py-6 text-center">
@@ -1032,13 +1032,13 @@ export const TeamsAccessView: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="kb-label">Provider</label>
+                <label className="kb-label">{lang === 'zh' ? '身份提供商' : 'Provider'}</label>
                 <select
                   value={ssoCfg.provider}
                   onChange={(e) => setSsoCfg({ ...ssoCfg, provider: e.target.value })}
                   className="kb-input"
                 >
-                  <option value="disabled">Disabled</option>
+                  <option value="disabled">{lang === 'zh' ? '停用' : 'Disabled'}</option>
                   <option value="feishu">Feishu / Lark (飞书)</option>
                   <option value="dingtalk">DingTalk (钉钉)</option>
                   <option value="wecom">WeCom (企业微信)</option>
@@ -1046,7 +1046,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="kb-label">Issuer / Auth URL</label>
+                <label className="kb-label">{lang === 'zh' ? '认证地址 (Issuer / Auth URL)' : 'Issuer / Auth URL'}</label>
                 <input
                   value={ssoCfg.issuerUrl || ''}
                   onChange={(e) => setSsoCfg({ ...ssoCfg, issuerUrl: e.target.value })}
@@ -1055,7 +1055,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="kb-label">Client ID / App ID</label>
+                <label className="kb-label">{lang === 'zh' ? '应用 ID (Client ID / App ID)' : 'Client ID / App ID'}</label>
                 <input
                   value={ssoCfg.clientId || ''}
                   onChange={(e) => setSsoCfg({ ...ssoCfg, clientId: e.target.value })}
@@ -1063,17 +1063,20 @@ export const TeamsAccessView: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="kb-label">Client Secret {ssoCfg.hasSecret ? '(Saved)' : ''}</label>
+                <label className="kb-label">
+                  {lang === 'zh' ? '应用密钥 (Client Secret)' : 'Client Secret'}{' '}
+                  {ssoCfg.hasSecret ? (lang === 'zh' ? '(已保存)' : '(Saved)') : ''}
+                </label>
                 <input
                   type="password"
                   value={ssoSecretInput}
                   onChange={(e) => setSsoSecretInput(e.target.value)}
-                  placeholder="Leave blank to keep existing secret"
+                  placeholder={lang === 'zh' ? '留空则保持当前密钥不变' : 'Leave blank to keep existing secret'}
                   className="kb-input"
                 />
               </div>
               <div>
-                <label className="kb-label">Default Team</label>
+                <label className="kb-label">{lang === 'zh' ? '默认归属团队' : 'Default Team'}</label>
                 <select
                   value={ssoCfg.defaultTeamId || 'default'}
                   onChange={(e) => setSsoCfg({ ...ssoCfg, defaultTeamId: e.target.value })}
@@ -1247,7 +1250,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
-                <label className="kb-label">Role</label>
+                <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
                 <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
                   <option value="pm">pm</option>
                   <option value="dev">dev</option>
@@ -1255,11 +1258,11 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="kb-label">Max Uses</label>
+                <label className="kb-label">{lang === 'zh' ? '最大使用次数' : 'Max Uses'}</label>
                 <input type="number" min={1} value={invForm.maxUses} onChange={(e) => setInvForm({ ...invForm, maxUses: Number(e.target.value) })} className="kb-input" />
               </div>
               <div>
-                <label className="kb-label">Valid Days</label>
+                <label className="kb-label">{lang === 'zh' ? '有效天数' : 'Valid Days'}</label>
                 <input type="number" min={1} value={invForm.expiresInDays} onChange={(e) => setInvForm({ ...invForm, expiresInDays: Number(e.target.value) })} className="kb-input" />
               </div>
             </div>
@@ -1357,7 +1360,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="kb-label">Role</label>
+                <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
                 <select value={memForm.role} onChange={(e) => setMemForm({ ...memForm, role: e.target.value })} className="kb-input">
                   <option value="dev">dev</option>
                   <option value="pm">pm</option>
