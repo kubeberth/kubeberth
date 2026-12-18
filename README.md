@@ -6,13 +6,25 @@ KubeBerth 是开源的 Kubernetes 交付与治理平台。开发者用 Cursor、
 
 [官网](https://kubeberth.github.io/) · [English docs](https://kubeberth.github.io/en/) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [下载发行版](https://github.com/kubeberth/kubeberth/releases/latest) · [插件仓库](https://github.com/kubeberth/plugins)
 
-## v1.1.0-rc.1 开发预览（未发布）
+## v1.1.0-rc.1 已预发布
 
-目标版本正在开发与验收，当前安装路径不代表已包含新能力。新增工作负载 Secret、ServiceAccount、出口网络策略、任务关联、资源用量和闲置排查的范围与证据统一记录在[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)）。清单区分待运行场景与单机隔离实例已完成的有限范围补验，不将其推广为全环境保证；最新资源接口仍待补测。
+[v1.1.0-rc.1](https://github.com/kubeberth/kubeberth/releases/tag/v1.1.0-rc.1) 已发布为候选版。默认安装和 GitHub `latest` 仍选择稳定版 **v1.0.2**，不会自动升级到 RC。此次更新包括：
 
-资源治理按团队、空间与负责人查看；真实 CPU/内存采样与配置的请求量/限制分开说明，缺失采样不能当零，PVC 申请容量不代表应用数据量或已使用容量。闲置线索需人工核查，不自动回收。
+- **空间工作负载限制**：可分别启用 Secret、ServiceAccount 名称许可清单和禁止自动挂载；限制开启且清单为空时全部拒绝，省略账户名按 `default` 检查。禁自动挂载要求显式 `automountServiceAccountToken: false`。受控代理检查原生工作负载的完整 create/replace；严格规则启用时，PATCH（含 server-side apply）和自定义控制器写入需管理员处理。已有 Pod、外部控制器与独立集群凭据须另行核查。可选出口 NetworkPolicy 仅放行到 `kube-system` 的 TCP/UDP 53，需 CNI 支持，可能中断业务依赖；其他策略的允许规则仍会叠加，平台提交状态不等于隔离证明。
+- **显式任务审计**：通过受控代理、OpenAPI/MCP 显式传递任务 ID，按空间、签发记录与任务联合查询审批和操作证据。任务名或时间接近不能自动认领操作，关联也不代表业务成功；旧记录不会自动补齐关联。
+- **资源用量与闲置排查**：按团队、空间与空间负责人查看资源请求量、实际 CPU/内存与采样覆盖率、PVC 申请容量和闲置线索。请求量不是实际消耗，PVC 申请量不是已用容量；部分或缺失采样保留未知，不能填零或部分合计。负责人不等同于资源创建者，闲置线索需人工核查，不自动回收。
+- **并发可靠性**：申请、审批和配额操作增加并发保护。PostgreSQL/MySQL 隔离库双 Store 回归各连续三次通过；这不是吞吐、生产高可用或数据库升级兼容性保证。
 
-安装前核对[更新日志](https://kubeberth.github.io/guide/changelog)和[兼容性](https://kubeberth.github.io/guide/compatibility)；国内受限网络参照[专项安装指南](https://kubeberth.github.io/guide/china-install)。已有 Gateway 的集群优先直接接入，变更集群级 CRD 前核查控制器与共享路由，不能把开发中的初始化保护当作旧版保证。[既有实测案例](https://kubeberth.github.io/guide/field-test)保留其原版本边界，官网浏览器体验仅为模拟。
+Linux amd64 单节点 k3s 隔离实例已验证引用/自动挂载拒绝、合规部署、出口连接允许 → 限制 → 恢复、任务查询、冻结与撤销。Round-3 真实指标覆盖 **2/2** 时与直查一致，**2/3** 时实际 CPU/内存为未知；PVC 申请容量、未挂载卷线索及本次跨版本旧任务读取也已核对。完整证据与未覆盖范围见[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)），不推广到其他 CNI、架构或生产高可用。
+
+显式安装 RC：
+
+```bash
+curl -fsSL https://kubeberth.github.io/install.sh | sudo env KUBEBERTH_VERSION=v1.1.0-rc.1 sh
+kubeberth version
+```
+
+国内受限网络、可信镜像与离线安装见[专项安装指南](https://kubeberth.github.io/guide/china-install)。已有部署升级前先读[更新日志](https://kubeberth.github.io/guide/changelog)和[兼容性](https://kubeberth.github.io/guide/compatibility)，备份数据库、配置及应用数据，并在隔离副本验证恢复；上述结果不代表全版本迁移或真实集群安装/升级已验收。已有 Gateway 的集群优先直接接入，集群级 CRD 变更需单独审查；[v1.0.2 实测案例](https://kubeberth.github.io/guide/field-test)保留原版本边界，官网浏览器体验仅为模拟。
 
 ## 以 PostgreSQL 申请存储为例
 
@@ -32,7 +44,7 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机试用
 
-下载[预编译文件](https://github.com/kubeberth/kubeberth/releases/latest)并核对校验值，或使用安装脚本。
+下载[稳定版预编译文件](https://github.com/kubeberth/kubeberth/releases/latest)并核对校验值，或使用下方默认安装脚本。当前两者均选择 v1.0.2；试用本页新增能力请使用上方显式 RC 安装命令。
 
 ```bash
 curl -fsSL https://kubeberth.github.io/install.sh | sudo sh
@@ -53,7 +65,7 @@ kubeberth serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080 \
 
 ### 其他部署方式
 
-- [空白 Linux 主机与离线安装](https://kubeberth.github.io/guide/quickstart)提供 k3s、Gateway API、Envoy Gateway 和 systemd 引导，可先使用 `--dry-run` 预览。支持通过 `GH_PROXY` 选用第三方下载代理。
+- [空白 Linux 主机与离线安装](https://kubeberth.github.io/guide/quickstart)提供 k3s、Gateway API、Envoy Gateway 和 systemd 引导，可先使用 `--dry-run` 预览。下载失败时可显式配置可信代理或镜像；安装器不自动选择第三方代理，详见[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 - [CLI 参考](https://kubeberth.github.io/reference/cli)涵盖自定义端口、TLS、外部数据库和 SQLite 备份。备份压缩包可能包含主密钥文件，请加密保存。
 - 本地容器试用可执行下列命令，启动后通过控制台接入集群。
 
@@ -76,29 +88,16 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 | 给客户交付应用 | 导出 Helm v3 Chart。离线环境还要准备镜像、目标配置和密钥。 |
 | 按需扩展 | [插件目录](https://kubeberth.github.io/guide/plugins)提供 Envoy Gateway、Zot、Kaniko、通知和 Helm 交付能力，支持在线和本地包安装。 |
 
+## 接入与升级注意
+
+v1.1.0-rc.1 新签发的 HTTPS kubeconfig 默认验证公开入口的证书与域名。原生 `--tls-self-signed` 可嵌入公开证书；企业 CA 或反向代理可用 `--access-pack-ca /path/to/public-ca.pem` 指定公开证书链，系统信任的代理入口可用 `--access-pack-ca system`。入口域名须匹配证书 SAN，不要使用上游集群 CA 或关闭证书验证。`login --ca-file /path/to/public-ca.pem` 仅配置本次 CLI 的信任；OpenAPI/MCP 客户端信任仍需单独配置。旧接入包不会自动更新，域名或信任变更后应重新签发，按暴露情况撤销旧凭据；HTTP 兼容入口只用于可信隔离网络。
+
+`init-cluster` 默认监听 `127.0.0.1:8080`，可先用 `--dry-run` 查看计划，再通过本机或 SSH 隧道完成首次管理员注册。显式 `--addr :8080` 会监听所有网卡；`--public-host` 只指定输出 URL，不改变监听范围。引导会检查并复用兼容的 Gateway API CRD，发现缺项即停止，不自动覆盖已有 CRD；这不证明旧控制器与新 CRD 兼容，已有集群宜先直接接入。安装器会验证同一 Release 的唯一 SHA256 和文件头，失败保留旧程序；完整离线集群部署还需预备镜像、清单和依赖。
+
+管理员可用 `reset-password --password-stdin` 从安全提示程序或凭据管理器的进程管道读取输入；不要把敏感值写进命令行、历史或文件，且不能与旧 `--password` 参数同时使用。成功重置会撤销目标用户的既有控制台会话。正式数据库恢复与升级先在隔离备份演练，不能将数据库可打开等同于完整迁移验收。
+
+新生成的 SKILL 与 AI 提示仅引用环境变量名，不携带实际授权值或入口 URL；真实 kubeconfig/MCP 配置仍仅供客户端读取，应保存在版本控制及 AI 可读上下文之外。旧 SKILL 不自动改写，应重新生成并按暴露情况撤销旧授权。历史审批页缺失时间或结果时仍显示未记录；旧的同空间审计不能据时间推断审批因果，批准也不代表工作负载健康。
+
 ## License
 
 [Apache License 2.0](./LICENSE)
-
-
-### 接入包证书验证与审批记录（未发布）
-
-新签发的 HTTPS kubeconfig 默认验证公开入口的证书与域名。公开可信证书使用系统信任库；原生 `--tls-self-signed` 自动嵌入公开证书作为信任锚，`--public-url` 必须与证书 SAN 匹配。已有证书不会自动补充新域名，更换公开域名时需配置匹配证书并重新签发接入包。
-
-企业 CA 或自签名反向代理可用 `--access-pack-ca /path/to/public-ca.pem` 指定公开入口的 PEM 证书链。只接受公开证书，禁止包含私钥。不要使用上游 Kubernetes 集群 CA。如果同时启用原生自签名 TLS、公开入口却由可信反向代理终止 TLS，使用 `--access-pack-ca system` 避免嵌入原生证书。嵌入 CA 仅作用于 kubectl；OpenAPI/MCP 客户端需另行配置对应公开 CA，勿关闭证书验证。
-
-旧接入包不自动更新，仍保留原有行为；重新签发以启用验证，若旧包可能泄露应吊销旧凭据。HTTP 兼容路由保持可用，但凭据和带凭据的代理 URL 明文传输，只用于可信隔离网络，迁移 HTTPS 后重新签发。不要分享接入包、代理 URL 或客户端配置。
-
-审批中心的历史页展示已记录的申请人、空间、申请时间、审核人及时间、批准或拒绝和已有资源结果。可查询同一空间最近最多 200 条 AI 审计记录并按时间升序查看，沿用审计接口权限范围。这些记录没有申请关联 ID，不能据此推断由某次审批触发；缺失时间或结果明确标为未记录，批准也不代表工作负载健康。
-
-未发布的 CLI 补充：`kubeberth login --ca-file /path/to/public-ca.pem` 用公开 CA 信任 HTTPS 自助注册入口，仍校验证书和域名；该信任只作用于本次 CLI，不会自动安装到 MCP 客户端信任库。自签名 CA 应通过可信独立渠道分发，浏览器不能仅凭下载包自动获得信任。
-
-`init-cluster --install-systemd` 新默认监听 `127.0.0.1:8080`，先通过本机或 SSH 隧道完成首次管理员注册，再配置 HTTPS 与远程访问；显式 `--addr :8080` 仍可用但会监听所有网卡。`--public-host` 仅指定输出 URL 主机，不能打开本机监听端口。完整监听地址和 IPv6 会正确提取端口。安装器下载增加连接及低速超时，失败会提示显式可信代理或离线安装，不自动切换第三方代理。
-
-初始化不会覆盖已有 Gateway API CRD：已有任意该组 CRD 时，检查平台要求的 HTTPRoute v1、TCPRoute v1alpha2 等 served 版本；完整则复用，否则列明缺项并停止，由管理员核查控制器兼容性后手动补齐。只有完全不存在该组 CRD 时才新建实验 CRD。Envoy 官方捆绑清单也先排除 Gateway API CRD，避免第二次覆盖。此检查不等于已验证旧控制器与新 CRD 兼容。无需 Gateway 的普通使用可先直接启动 `serve`、注册管理员并接入现有集群，后续按需安装路由能力。
-
-安装器在替换旧文件前下载同一 Release 的 `sha256sums.txt`，按精确附件名验证唯一 SHA256，并检查 ELF/Mach-O 文件头。缺少校验值、下载错误页或校验不符都会停止并保留旧程序。CLI 输出不会打印配置正文，接入包三个文件权限均收紧为 0600；HTTP kubeconfig 还附带敏感 URL 警示。外部反向代理、终端与自定义客户端日志仍需由部署方避免记录带凭据的请求路径。
-
-未发布的管理员恢复方式：`reset-password --password-stdin` 从标准输入读取新密码至 EOF，支持末尾 LF/CRLF；推荐由安全提示程序或凭据管理器通过进程管道传入，不要把密码放进命令行、历史或文件。旧 `--password` 参数继续可用，但不能与 `--password-stdin` 同时传，空输入会拒绝。成功重置后撤销目标用户此前的控制台登录会话，其他用户及其会话不受影响。新命令仍使用现有数据库打开逻辑；对正式旧版本恢复应先在隔离备份验证兼容性，不能将本地开发构建直接启动为正式服务或自动升级原数据库。
-
-未发布的 AI 上下文隔离修复：新生成的 SKILL.md、SKILL.en.md 和“复制给 AI 的提示”不再携带实际授权值或入口 URL，只引用 KUBECONFIG、KB_API、KB_TOKEN 等环境变量。管理员应在 AI 可读文件之外安全配置这些变量；AI 禁止读取、打印或上传 kubeconfig.yaml、mcp.json、环境变量实际值及整个接入包。真实客户端 kubeconfig/MCP 配置仍包含运行所需凭据，仅供客户端读取。旧 SKILL 不会自动改写；应重新生成，并按暴露情况撤销旧凭据及清理已共享上下文。
