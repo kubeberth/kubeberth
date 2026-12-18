@@ -739,22 +739,22 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface GovernanceResources {
+ cpuRequestMilli: number | null; memRequestBytes: number | null; pvcRequestBytes: number | null;
+ cpuActualMilli: number | null; memActualBytes: number | null; podCount: number | null; runningPods: number | null;
+}
 export interface GovernanceSpace {
-  spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; sleeping: boolean;
-  sampledAt: string; usage: UsageMetrics; sleepingReduction: UsageMetrics; missing: string[];
-  candidates: { kind: string; resource?: string; evidenceAt: string }[];
-  monthlyEstimate: number | null; monthlySleepingReduction: number | null;
+ spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; sleeping: boolean;
+ sampledAt: string; usage: GovernanceResources; missing: string[];
+ metricsCoverage: { expectedPods: number | null; cpuMeasuredPods: number; memoryMeasuredPods: number; oldestSampleAt: string | null; newestSampleAt: string | null };
+ candidates: { kind: string; resource?: string; evidenceAt: string }[];
 }
-export interface GovernanceReport {
-  sampledAt: string; spaces: GovernanceSpace[]; hoursPerMonth: number;
-  basis: string; memberBasis: string; formula: string; sleepFormula: string; disclaimer: string;
-}
+export interface GovernanceReport { sampledAt: string; spaces: GovernanceSpace[]; memberBasis: string; }
 
 export const api = {
-  governance: (clusterId?: string, prices: { cpuPrice?: string; memoryPrice?: string; storagePrice?: string } = {}) => {
+  governance: (clusterId?: string) => {
     const query = new URLSearchParams();
     if (clusterId) query.set('clusterId', clusterId);
-    for (const [key, value] of Object.entries(prices)) if (value !== undefined && value !== '') query.set(key, value);
     return req<GovernanceReport>(`/governance?${query}`);
   },
   health: () => req<{ status: string; version: string; mode: string; dbDriver: string }>('/health'),

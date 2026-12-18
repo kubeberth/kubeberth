@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/kubeberth/kubeberth/internal/ext"
-	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/store"
 	"net/http/httptest"
 	"testing"
@@ -23,7 +22,7 @@ func TestGovernanceAuthorizationAndMissingCoverage(t *testing.T) {
 		role, team, query string
 		code, count       int
 	}{
-		{"dev", "a", "", 200, 1}, {"lead", "a", "", 200, 2}, {"admin", "", "", 200, 3}, {"dev", "a", "?clusterId=c2", 200, 0}, {"dev", "a", "?teamId=b", 403, 0}, {"dev", "", "", 403, 0}, {"ops", "", "?cpuPrice=NaN", 400, 0}, {"ops", "", "?memoryPrice=-1", 400, 0},
+		{"dev", "a", "", 200, 1}, {"lead", "a", "", 200, 2}, {"admin", "", "", 200, 3}, {"dev", "a", "?clusterId=c2", 200, 0}, {"dev", "a", "?teamId=b", 403, 0}, {"dev", "", "", 403, 0},
 	} {
 		r := httptest.NewRequest("GET", "/governance"+tc.query, nil)
 		r = r.WithContext(context.WithValue(r.Context(), identityCtxKey, &ext.Identity{Role: tc.role, TeamID: tc.team, UserID: "owner"}))
@@ -43,25 +42,10 @@ func TestGovernanceAuthorizationAndMissingCoverage(t *testing.T) {
 				t.Fatalf("unexpected visible count: %d", len(body.Spaces))
 			}
 			for _, row := range body.Spaces {
-				if row.MonthlyEstimate != nil || len(row.Candidates) > 0 || !missingAny(row.Missing, "cluster_connection", "activity_history") {
-					t.Fatal("missing collection produced fabricated estimate or evidence")
+				if row.Usage.CPUActualMilli != nil || row.Usage.CPURequestMilli != nil || row.Usage.PVCRequestBytes != nil || len(row.Candidates) > 0 || len(row.Missing) < 2 {
+					t.Fatal("missing collection produced fabricated values or evidence")
 				}
 			}
 		}
-	}
-}
-func TestGovernancePriceFormula(t *testing.T) {
-	cpu, mem, storage := 2., 3., 4.
-	p := []*float64{&cpu, &mem, &storage}
-	u := k8s.UsageMetrics{CPURequestMilli: 1000, MemRequestBytes: 1 << 30, StorageBytes: 2 << 30}
-	if got := governanceCost(u, p, false); got == nil || *got != 3658 {
-		t.Fatal("incorrect full-month request estimate")
-	}
-	p[2] = nil
-	if governanceCost(u, p, false) != nil {
-		t.Fatal("missing storage price must not fabricate total")
-	}
-	if got := governanceCost(u, p, true); got == nil || *got != 3650 {
-		t.Fatal("sleep estimate should exclude storage")
 	}
 }

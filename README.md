@@ -8,7 +8,9 @@ KubeBerth 是开源的 Kubernetes 交付与治理平台。开发者用 Cursor、
 
 ## v1.1.0-rc.1 开发预览（未发布）
 
-目标版本正在开发与验收，当前安装路径不代表已包含新能力。新增工作负载 Secret、ServiceAccount、出口网络策略、任务关联和成本/闲置线索的范围与证据统一记录在[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)）。清单包含待运行的负向与并发场景，不是已通过结果。
+目标版本正在开发与验收，当前安装路径不代表已包含新能力。新增工作负载 Secret、ServiceAccount、出口网络策略、任务关联、资源用量和闲置排查的范围与证据统一记录在[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)）。清单区分待运行场景与单机隔离实例已完成的有限范围补验，不将其推广为全环境保证；最新资源接口仍待补测。
+
+资源治理按团队、空间与负责人查看；真实 CPU/内存采样与配置的请求量/限制分开说明，缺失采样不能当零，PVC 申请容量不代表应用数据量或已使用容量。闲置线索需人工核查，不自动回收。
 
 安装前核对[更新日志](https://kubeberth.github.io/guide/changelog)和[兼容性](https://kubeberth.github.io/guide/compatibility)；国内受限网络参照[专项安装指南](https://kubeberth.github.io/guide/china-install)。已有 Gateway 的集群优先直接接入，变更集群级 CRD 前核查控制器与共享路由，不能把开发中的初始化保护当作旧版保证。[既有实测案例](https://kubeberth.github.io/guide/field-test)保留其原版本边界，官网浏览器体验仅为模拟。
 

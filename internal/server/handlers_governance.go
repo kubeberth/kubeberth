@@ -4,9 +4,7 @@ import (
 	"context"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"math"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -19,28 +17,14 @@ type governanceSpace struct {
 	MemberID  string `json:"memberId"`
 	Sleeping  bool   `json:"sleeping"`
 	k8s.GovernanceSnapshot
-	MonthlyEstimate          *float64 `json:"monthlyEstimate"`
-	MonthlySleepingReduction *float64 `json:"monthlySleepingReduction"`
 }
 
-// Prices are optional currency units per core-hour, GiB-hour and GiB-month, in that order.
-// No price is persisted and no resource is mutated by this endpoint.
+// The endpoint only reads authorized resource snapshots.
 func (s *Server) handleGovernance(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
 	if me == nil {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
-	}
-	prices := []*float64{nil, nil, nil}
-	for i, key := range []string{"cpuPrice", "memoryPrice", "storagePrice"} {
-		if raw := r.URL.Query().Get(key); raw != "" {
-			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1e12 {
-				writeErr(w, 400, "invalid unit price")
-				return
-			}
-			prices[i] = &v
-		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
@@ -70,6 +54,20 @@ func (s *Server) handleGovernance(w http.ResponseWriter, r *http.Request) {
 		}
 		spaces = owned
 	}
+	// A physical namespace appears once even if the inventory contains aliases.
+	unique := make([]*store.Space, 0, len(spaces))
+	seen := map[string]bool{}
+	for _, sp := range spaces {
+		key := sp.ClusterID + "\x00" + sp.Namespace
+		if sp.Namespace == "" {
+			key = sp.ID
+		}
+		if !seen[key] {
+			seen[key] = true
+			unique = append(unique, sp)
+		}
+	}
+	spaces = unique
 	items := make([]governanceSpace, len(spaces))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -99,12 +97,6 @@ func (s *Server) handleGovernance(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				done()
-				if !missingAny(row.Missing, "pods", "persistentvolumeclaims", "cluster_connection") {
-					row.MonthlyEstimate = governanceCost(row.Usage, prices, false)
-				}
-				if sp.Sleeping && !missingAny(row.Missing, "sleep_deployments", "sleep_statefulsets", "sleep_baseline", "cluster_connection") {
-					row.MonthlySleepingReduction = governanceCost(row.SleepingReduction, prices, true)
-				}
 				items[i] = row
 			}
 		}()
@@ -114,25 +106,5 @@ func (s *Server) handleGovernance(w http.ResponseWriter, r *http.Request) {
 	}
 	close(jobs)
 	wg.Wait()
-	writeJSON(w, 200, map[string]any{"sampledAt": time.Now().UTC(), "spaces": items, "hoursPerMonth": 730, "basis": "requests_snapshot", "memberBasis": "space_owner", "formula": "CPU cores × 730 × cpuPrice + memory GiB × 730 × memoryPrice + PVC requested GiB × storagePrice", "sleepFormula": "saved replicas × current zero-scaled workload template requests × 730 × compute prices", "disclaimer": "Estimate only; not an actual cloud bill. Excludes network, platform overhead, discounts and historical runtime. Activity history covers recorded KubeBerth events only."})
-}
-func missingAny(items []string, keys ...string) bool {
-	for _, v := range items {
-		for _, k := range keys {
-			if v == k {
-				return true
-			}
-		}
-	}
-	return false
-}
-func governanceCost(u k8s.UsageMetrics, p []*float64, computeOnly bool) *float64 {
-	if p[0] == nil || p[1] == nil || (!computeOnly && p[2] == nil) {
-		return nil
-	}
-	v := float64(u.CPURequestMilli)/1000*730*(*p[0]) + float64(u.MemRequestBytes)/(1<<30)*730*(*p[1])
-	if !computeOnly {
-		v += float64(u.StorageBytes) / (1 << 30) * (*p[2])
-	}
-	return &v
+	writeJSON(w, 200, map[string]any{"sampledAt": time.Now().UTC(), "spaces": items, "memberBasis": "space_owner"})
 }
