@@ -38,13 +38,26 @@ export const PluginsView: React.FC<Props> = ({
   onRefreshGlobal,
 }) => {
   const { lang, t } = useI18n();
+  const zh = lang === 'zh';
+  const installModes: Record<string, string> = {
+    'k8s-manifest': '安装到集群', 'builtin-capability': '内置功能', 'webhook-config': '配置回调地址',
+  };
+  const pluginTypes: Record<string, string> = {
+    'approval-notifier': '审批通知', 'proxy-guardrail': '代理访问限制', 'pipeline-provider': '流水线服务', 'ui-page': '扩展页面',
+  };
+  const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
+  const modeLabel = (mode: string) => zh ? installModes[mode] || mode : mode;
+  const typeLabel = (type: string) => zh ? pluginTypes[type] || type : type;
   const targetClusterId = selectedClusterId || clusters[0]?.id || '';
   const targetCluster = clusters.find((c) => c.id === targetClusterId);
 
   const [gateways, setGateways] = useState<GatewayAdapterStatus[]>([]);
   const [gatewayClasses, setGatewayClasses] = useState<string[]>([]);
   const [clusterGateways, setClusterGateways] = useState<string[]>([]);
-  const [gwLoading, setGwLoading] = useState(false);
+  const [gwLoading, setGwLoading] = useState(!!targetClusterId);
+  const [gatewayError, setGatewayError] = useState('');
+  const routeDefinitions = gateways.find((gw) => gw.id === 'gateway-api');
+  const selectedAdapter = gateways.find((gw) => gw.active);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [gwHttpPort, setGwHttpPort] = useState<number>(targetCluster?.poolConfig?.gatewayHttpPort || 80);
 
@@ -57,7 +70,7 @@ export const PluginsView: React.FC<Props> = ({
   });
   const [catalogErr, setCatalogErr] = useState('');
   const [installedMap, setInstalledMap] = useState<Record<string, Plugin>>({});
-  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(true);
 
   const [showSourceModal, setShowSourceModal] = useState(false);
   const [srcForm, setSrcForm] = useState({ indexUrl: '', authToken: '', useChinaMirror: true });
@@ -97,12 +110,14 @@ export const PluginsView: React.FC<Props> = ({
   const loadGateways = async (cid: string) => {
     if (!cid) return;
     setGwLoading(true);
+    setGatewayError('');
     try {
       const res = await api.clusterGateways(cid);
       setGateways(res.adapters || []);
       setGatewayClasses(res.gatewayClasses || []);
       setClusterGateways(res.gateways || []);
-    } catch {
+    } catch (err: any) {
+      setGatewayError(err.message);
       setGateways([]);
       setGatewayClasses([]);
       setClusterGateways([]);
@@ -165,9 +180,10 @@ export const PluginsView: React.FC<Props> = ({
         useChinaMirror: installMirror,
       });
       setInstallTarget(null);
-      const extra = res.autoRegisteredRegistry ? ` · Registry: ${res.autoRegisteredRegistry}` : '';
-      setFlashMsg(
-        `Installed ${res.plugin.displayName} v${res.version} (${res.installMode}, ${res.appliedResources?.length || 0} K8s resources)${extra}`
+      const extra = res.autoRegisteredRegistry ? ` · ${zh ? '镜像仓库' : 'Registry'} ${res.autoRegisteredRegistry}` : '';
+      setFlashMsg(zh
+        ? `已安装 ${res.plugin.displayName} v${res.version}（${modeLabel(res.installMode)}，已应用 ${res.appliedResources?.length || 0} 项集群资源）${extra}`
+        : `Installed ${res.plugin.displayName} v${res.version} (${res.installMode}, ${res.appliedResources?.length || 0} K8s resources)${extra}`
       );
       setTimeout(() => setFlashMsg(''), 6000);
       await onRefreshGlobal();
@@ -193,9 +209,10 @@ export const PluginsView: React.FC<Props> = ({
       });
       setShowTgzModal(false);
       setTgzFile(null);
-      const extra = res.autoRegisteredRegistry ? ` · Auto-registered Registry: ${res.autoRegisteredRegistry}` : '';
-      setFlashMsg(
-        `Offline .tgz installed: ${res.plugin.displayName} v${res.version} (${res.appliedResources?.length || 0} K8s resources)${extra}`
+      const extra = res.autoRegisteredRegistry ? ` · ${zh ? '已自动注册镜像仓库' : 'Auto-registered registry'} ${res.autoRegisteredRegistry}` : '';
+      setFlashMsg(zh
+        ? `已离线安装 ${res.plugin.displayName} v${res.version}，已应用 ${res.appliedResources?.length || 0} 项集群资源。${extra}`
+        : `Offline .tgz installed: ${res.plugin.displayName} v${res.version} (${res.appliedResources?.length || 0} K8s resources)${extra}`
       );
       setTimeout(() => setFlashMsg(''), 6000);
       await onRefreshGlobal();
@@ -257,8 +274,8 @@ export const PluginsView: React.FC<Props> = ({
       });
       setFlashMsg(
         lang === 'zh'
-          ? `默认 Gateway 已初始化并监听 HTTP :${gwHttpPort || 80}`
-          : `Gateway API default Gateway ensured on HTTP :${gwHttpPort || 80}!`
+          ? `已提交默认网关配置，HTTP 端口为 ${gwHttpPort || 80}。请验证路由能否访问。`
+          : `Submitted the default gateway configuration for HTTP port ${gwHttpPort || 80}. Verify route connectivity.`
       );
       setTimeout(() => setFlashMsg(''), 3500);
       await onRefreshGlobal();
@@ -345,77 +362,6 @@ export const PluginsView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Official Plugin Marketplace (kubeberth/plugins v1alpha1) */}
-      <div className="kb-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Package className="w-4 h-4 text-indigo-500" />
-              {lang === 'zh' ? '官方插件市场 (kubeberth/plugins · 支持在线与离线 .tgz)' : 'Official Plugin Marketplace (Online & Air-Gapped .tgz)'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 kb-mono mt-0.5 truncate">
-              Index: {catalogSource.indexUrl} {catalogSource.useChinaMirror ? '· China Mirror ON' : ''}
-            </p>
-          </div>
-          <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
-            <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
-            {t.common.refresh}
-          </button>
-        </div>
-
-        {catalogErr && (
-          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
-            {lang === 'zh'
-              ? `在线目录拉取失败（可直接点击右上角「离线导入 .tgz」或配置插件源 Token/本地路径）：${catalogErr}`
-              : `Online catalog fetch failed (use "Import .tgz" for offline packages or configure Catalog Source): ${catalogErr}`}
-          </div>
-        )}
-
-        {catalog.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-            {catalog.map((entry) => {
-              const inst = installedMap[entry.id] || installedMap[entry.name];
-              return (
-                <div
-                  key={entry.id}
-                  className="rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-sm text-slate-900 dark:text-white">
-                          {lang === 'zh' && entry.displayNameZh ? entry.displayNameZh : entry.displayName}
-                        </div>
-                        <div className="text-[11px] kb-mono text-slate-400">
-                          {entry.id} · v{entry.version} · {entry.installMode}
-                        </div>
-                      </div>
-                      {inst && (
-                        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/25 shrink-0">
-                          {lang === 'zh' ? '已安装' : 'Installed'}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-                      {lang === 'zh' && entry.descriptionZh ? entry.descriptionZh : entry.description}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 dark:border-white/10">
-                    <span className="text-[10px] kb-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                      {tierLabel(entry.displayTier)}
-                    </span>
-                    <button onClick={() => openInstallModal(entry)} className="kb-btn-primary py-1 px-3 text-xs">
-                      <Download className="w-3.5 h-3.5" />
-                      {inst ? (lang === 'zh' ? '重装 / 配置' : 'Configure') : lang === 'zh' ? '一键安装' : 'Install'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
       {flashMsg && (
         <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/20 rounded-xl p-3 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -439,7 +385,7 @@ export const PluginsView: React.FC<Props> = ({
                 {targetCluster.name}
               </span>
               <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
-                <span>HTTP:</span>
+                <span>{zh ? 'HTTP 端口' : 'HTTP port'}</span>
                 <input
                   type="number"
                   min={1}
@@ -461,100 +407,106 @@ export const PluginsView: React.FC<Props> = ({
           )}
         </div>
 
-        {(gatewayClasses.length > 0 || clusterGateways.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] kb-mono bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/80 dark:border-white/10 rounded-xl px-3 py-2">
-            <span className="text-slate-500 dark:text-zinc-400 font-sans font-medium">GatewayClass:</span>
-            {gatewayClasses.length > 0 ? (
-              gatewayClasses.map((gc) => (
-                <span key={gc} className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                  {gc}
-                </span>
-              ))
-            ) : (
-              <span className="text-slate-400">none</span>
-            )}
-            <span className="text-slate-300 dark:text-zinc-700 mx-1">|</span>
-            <span className="text-slate-500 dark:text-zinc-400 font-sans font-medium">Gateways:</span>
-            {clusterGateways.length > 0 ? (
-              clusterGateways.map((g) => (
-                <span key={g} className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                  {g}
-                </span>
-              ))
-            ) : (
-              <span className="text-amber-600 dark:text-amber-400">none</span>
-            )}
+        {!targetCluster ? (
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            {zh ? '请先接入集群，再检查网关。' : 'Connect a cluster to inspect its gateway.'}
+          </p>
+        ) : gwLoading ? (
+          <p className="text-sm text-slate-500 dark:text-zinc-400">{t.common.loading}</p>
+        ) : gatewayError || !routeDefinitions ? (
+          <div className="space-y-1 text-sm text-amber-700 dark:text-amber-300">
+            <p>{zh ? '暂时无法获取网关状态，请刷新重试。' : 'Gateway status unavailable. Refresh to try again.'}</p>
+            {gatewayError && <p className="break-words text-xs">{gatewayError}</p>}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-zinc-950/60 p-3 space-y-2 text-sm text-slate-700 dark:text-zinc-300">
+            <p className="font-semibold">
+              {selectedAdapter
+                ? `${t.clusters.activeBadge} · ${zh && selectedAdapter.id === 'gateway-api' ? 'Kubernetes Gateway API（标准）' : selectedAdapter.name}`
+                : zh ? '未选用网关适配器' : 'No gateway adapter selected'}
+            </p>
+            <p>
+              {routeDefinitions.httpRouteReady ? t.clusters.httpReady : t.clusters.httpMissing}
+              {' · '}
+              {routeDefinitions.tcpRouteReady ? t.clusters.tcpReady : t.clusters.tcpMissing}
+            </p>
+            <p className="text-amber-700 dark:text-amber-300">
+              {zh ? '控制器待确认' : 'Controller status unverified'}
+              {' · '}
+              {clusterGateways.length > 0
+                ? zh ? `检测到 ${clusterGateways.length} 个网关对象，路由可用性待验证。`
+                  : `${clusterGateways.length} gateway object(s) detected. Route connectivity is unverified.`
+                : zh ? '未检测到网关对象，无法确认路由可用。' : 'No gateway objects detected. Route availability is unknown.'}
+            </p>
+            <details className="text-xs text-slate-500 dark:text-zinc-400 space-y-1">
+              <summary className="cursor-pointer">{zh ? '原始探测结果' : 'Raw detection results'}</summary>
+              <p className="kb-mono break-words">GatewayClass · {gatewayClasses.join(', ') || '—'}</p>
+              <p className="kb-mono break-words">Gateway · {clusterGateways.join(', ') || '—'}</p>
+              {gateways.map((gw) => gw.detectedDetail && (
+                <p className="kb-mono break-words" key={gw.id}>{gw.id} · {gw.detectedDetail}</p>
+              ))}
+            </details>
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-          {gateways.map((gw) => (
-            <div
-              key={gw.id}
-              className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-all ${
-                gw.active
-                  ? 'border-indigo-400/80 dark:border-indigo-400/50 bg-indigo-50/40 dark:bg-indigo-500/10 shadow-sm'
-                  : 'border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm text-slate-900 dark:text-white">{gw.name}</span>
-                  {gw.active && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-indigo-600 text-white whitespace-nowrap">
-                      <CheckCircle2 className="w-3 h-3" />
-                      {t.clusters.activeBadge}
-                    </span>
-                  )}
-                </div>
+        {targetCluster && !gwLoading && gateways.length > 0 && (
+          <details className="space-y-3">
+            <summary className="cursor-pointer text-sm font-medium text-indigo-700 dark:text-indigo-300">
+              {zh ? '查看和选择网关适配器' : 'View and select gateway adapter'} ({gateways.length})
+            </summary>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {gateways.map((gw) => (
+                <div
+                  key={gw.id}
+                  className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-all ${
+                    gw.active
+                      ? 'border-indigo-400/80 dark:border-indigo-400/50 bg-indigo-50/40 dark:bg-indigo-500/10 shadow-sm'
+                      : 'border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-slate-900 dark:text-white">
+                        {zh && gw.id === 'gateway-api' ? 'Kubernetes Gateway API（标准）' : gw.name}
+                      </span>
+                      {gw.active && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-indigo-600 text-white whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {t.clusters.activeBadge}
+                        </span>
+                      )}
+                    </div>
 
-                <div className="flex flex-wrap gap-1.5 mt-2.5 text-[10px] kb-mono">
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium border ${
-                      gw.httpRouteReady
-                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-400/25'
-                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border-slate-200/60 dark:border-white/10'
-                    }`}
-                  >
-                    {gw.httpRouteReady ? `✓ ${t.clusters.httpReady}` : `○ ${t.clusters.httpMissing}`}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-medium border ${
-                      gw.tcpRouteReady
-                        ? 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-200/80 dark:border-cyan-400/25'
-                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border-slate-200/60 dark:border-white/10'
-                    }`}
-                  >
-                    {gw.tcpRouteReady ? `✓ ${t.clusters.tcpReady}` : `○ ${t.clusters.tcpMissing}`}
-                  </span>
-                </div>
-
-                {gw.detectedDetail && (
-                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 kb-mono mt-2 break-words">
-                    {gw.detectedDetail}
+                    <p className="mt-2 text-xs text-slate-600 dark:text-zinc-400">
+                      {gw.id === 'gateway-api'
+                        ? gw.httpRouteReady ? t.clusters.httpReady : t.clusters.httpMissing
+                        : gw.detected
+                          ? zh ? '检测到相关网关类或资源定义' : 'Gateway class or resource definitions detected'
+                          : zh ? '未检测到适配器依赖' : 'Adapter prerequisites not detected'}
+                    </p>
                   </div>
-                )}
-              </div>
 
-              <div className="flex justify-end pt-2.5 border-t border-slate-100 dark:border-white/10">
-                {gw.active ? (
-                  <button disabled={saving} onClick={() => handleActivateGateway('')} className="kb-btn-secondary py-1 px-2.5 text-xs">
-                    {t.clusters.deactivateGateway}
-                  </button>
-                ) : (
-                  <button
-                    disabled={saving || !gw.detected}
-                    title={!gw.detected ? 'Controller / GatewayClass not detected in this cluster' : ''}
-                    onClick={() => handleActivateGateway(gw.id)}
-                    className="kb-btn-primary py-1 px-2.5 text-xs disabled:opacity-40"
-                  >
-                    {t.clusters.activateGateway}
-                  </button>
-                )}
-              </div>
+                  <div className="flex justify-end pt-2.5 border-t border-slate-100 dark:border-white/10">
+                    {gw.active ? (
+                      <button disabled={saving} onClick={() => handleActivateGateway('')} className="kb-btn-secondary py-1 px-2.5 text-xs">
+                        {t.clusters.deactivateGateway}
+                      </button>
+                    ) : (
+                      <button
+                        disabled={saving || !gw.detected}
+                        title={!gw.detected ? (zh ? '未检测到适配器依赖' : 'Adapter prerequisites not detected') : ''}
+                        onClick={() => handleActivateGateway(gw.id)}
+                        className="kb-btn-primary py-1 px-2.5 text-xs disabled:opacity-40"
+                      >
+                        {t.clusters.activateGateway}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </details>
+        )}
       </div>
 
       {/* Tier 2 & Tier 3: Registered Extension Plugins */}
@@ -569,7 +521,7 @@ export const PluginsView: React.FC<Props> = ({
 
         {plugins.length === 0 ? (
           <div className="text-xs text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
-            {t.common.empty}
+            {zh ? '尚未注册扩展。可在插件市场选择插件，或注册已有服务。' : 'No extensions registered. Install one from the marketplace or register a service.'}
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-white/5">
@@ -578,7 +530,7 @@ export const PluginsView: React.FC<Props> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-semibold text-sm text-slate-900 dark:text-white">{pl.displayName}</span>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 kb-mono">{pl.type}</span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 kb-mono" title={pl.type}>{typeLabel(pl.type)}</span>
                     <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium">
                       {tierLabel(pl.displayTier || 'infrastructure')}
                     </span>
@@ -593,7 +545,9 @@ export const PluginsView: React.FC<Props> = ({
                         setTestingId(pl.id);
                         try {
                           const r = await api.testPlugin(pl.id);
-                          setFlashMsg(r.ok ? `${pl.displayName}: HTTP ${r.statusCode} OK` : `${pl.displayName}: failed (${r.error || r.statusCode})`);
+                          setFlashMsg(r.ok
+                            ? `${pl.displayName} · ${zh ? '测试成功' : 'Test passed'} (HTTP ${r.statusCode})`
+                            : `${pl.displayName} · ${zh ? '测试失败' : 'Test failed'} (${r.error || r.statusCode})`);
                           setTimeout(() => setFlashMsg(''), 4000);
                         } finally {
                           setTestingId('');
@@ -636,6 +590,82 @@ export const PluginsView: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Official Plugin Marketplace (kubeberth/plugins v1alpha1) */}
+      <div className="kb-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Package className="w-4 h-4 text-indigo-500" />
+              {zh ? '插件市场' : 'Plugin Marketplace'} ({catalog.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+              {zh ? '按需安装扩展，安装前请核对作用范围和目标集群。' : 'Check the scope and target cluster before installing an extension.'}
+            </p>
+          </div>
+          <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
+            <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+            {t.common.refresh}
+          </button>
+        </div>
+
+        {catalogErr && (
+          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
+            {lang === 'zh'
+              ? `无法获取在线目录。请检查插件源设置，或使用离线导入。${catalogErr}`
+              : `Online catalog fetch failed (use "Import .tgz" for offline packages or configure Catalog Source): ${catalogErr}`}
+          </div>
+        )}
+
+        {catalog.length === 0 && !catalogErr && (
+          <p className="text-sm text-slate-500 dark:text-zinc-400">
+            {catalogLoading ? t.common.loading : zh ? '当前插件源没有可安装的插件。' : 'No plugins available from this source.'}
+          </p>
+        )}
+        {catalog.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {catalog.map((entry) => {
+              const inst = installedMap[entry.id] || installedMap[entry.name];
+              return (
+                <div
+                  key={entry.id}
+                  className="rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-sm text-slate-900 dark:text-white">
+                          {lang === 'zh' && entry.displayNameZh ? entry.displayNameZh : entry.displayName}
+                        </div>
+                        <div className="text-[11px] kb-mono text-slate-400">
+                          {entry.id} · v{entry.version} · {modeLabel(entry.installMode)}
+                        </div>
+                      </div>
+                      {inst && (
+                        <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/25 shrink-0">
+                          {lang === 'zh' ? '已安装' : 'Installed'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                      {lang === 'zh' && entry.descriptionZh ? entry.descriptionZh : entry.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 dark:border-white/10">
+                    <span className="text-[10px] kb-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                      {tierLabel(entry.displayTier)}
+                    </span>
+                    <button onClick={() => openInstallModal(entry)} className="kb-btn-primary py-1 px-3 text-xs">
+                      <Download className="w-3.5 h-3.5" />
+                      {inst ? (lang === 'zh' ? '重装 / 配置' : 'Configure') : lang === 'zh' ? '安装' : 'Install'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Dynamic ConfigSchema Install Modal (Online Catalog) */}
       {installTarget && (
         <div className="fixed inset-0 bg-slate-950/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -647,11 +677,15 @@ export const PluginsView: React.FC<Props> = ({
               <button type="button" onClick={() => setInstallTarget(null)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
+            <p className="text-sm text-slate-600 dark:text-zinc-300">
+              {modeLabel(installTarget.installMode)} · {tierLabel(installTarget.displayTier)}
+              {installTarget.targetNamespace && ` · ${t.common.namespace} ${installTarget.targetNamespace}`}
+            </p>
             {installTarget.installMode === 'k8s-manifest' && (
               <div>
-                <label className="kb-label">Target Cluster</label>
+                <label className="kb-label">{zh ? '目标集群' : 'Target cluster'}</label>
                 <select value={installClusterId} onChange={(e) => setInstallClusterId(e.target.value)} className="kb-input">
-                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({zh ? environments[c.env] || c.env : c.env})</option>)}
                 </select>
               </div>
             )}
@@ -709,7 +743,7 @@ export const PluginsView: React.FC<Props> = ({
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
             <div>
-              <label className="kb-label">Plugin Package (.tgz) *</label>
+              <label className="kb-label">{zh ? '插件包（.tgz）*' : 'Plugin package (.tgz) *'}</label>
               <input
                 type="file"
                 accept=".tgz,.tar.gz"
@@ -719,13 +753,13 @@ export const PluginsView: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="kb-label">Target Cluster (for k8s-manifest plugins)</label>
+              <label className="kb-label">{zh ? '目标集群（仅适用于集群安装）' : 'Target cluster (for k8s-manifest plugins)'}</label>
               <select value={tgzClusterId} onChange={(e) => setTgzClusterId(e.target.value)} className="kb-input">
-                {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({zh ? environments[c.env] || c.env : c.env})</option>)}
               </select>
             </div>
             <div>
-              <label className="kb-label">Storage Size Override (e.g. local-registry PVC)</label>
+              <label className="kb-label">{zh ? '自定义存储容量（如本地镜像仓库存储卷）' : 'Storage size override (e.g. local registry PVC)'}</label>
               <input value={tgzStorage} onChange={(e) => setTgzStorage(e.target.value)} className="kb-input kb-mono text-xs" />
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
@@ -749,17 +783,17 @@ export const PluginsView: React.FC<Props> = ({
           <form onSubmit={handleSaveCatalogSource} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                {lang === 'zh' ? '插件源 Index 配置' : 'Plugin Catalog Index Source'}
+                {lang === 'zh' ? '插件源设置' : 'Plugin Catalog Index Source'}
               </h3>
               <button type="button" onClick={() => setShowSourceModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <div>
-              <label className="kb-label">Index URL (HTTP/HTTPS or file://)</label>
+              <label className="kb-label">{zh ? '索引地址（HTTP、HTTPS 或 file://）' : 'Index URL (HTTP/HTTPS or file://)'}</label>
               <input required value={srcForm.indexUrl} onChange={(e) => setSrcForm({ ...srcForm, indexUrl: e.target.value })} className="kb-input kb-mono text-xs" />
             </div>
             <div>
-              <label className="kb-label">Optional Bearer Token (for private GitHub/internal mirrors)</label>
-              <input type="password" value={srcForm.authToken} onChange={(e) => setSrcForm({ ...srcForm, authToken: e.target.value })} placeholder={catalogSource.hasAuthToken ? 'Saved (leave blank to keep)' : 'ghp_...'} className="kb-input kb-mono text-xs" />
+              <label className="kb-label">{zh ? '私有插件源访问凭据（选填）' : 'Optional bearer token for private sources'}</label>
+              <input type="password" value={srcForm.authToken} onChange={(e) => setSrcForm({ ...srcForm, authToken: e.target.value })} placeholder={catalogSource.hasAuthToken ? (zh ? '已保存，留空不修改' : 'Saved, leave blank to keep') : ''} className="kb-input kb-mono text-xs" />
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
               <input type="checkbox" checked={srcForm.useChinaMirror} onChange={(e) => setSrcForm({ ...srcForm, useChinaMirror: e.target.checked })} />
@@ -814,8 +848,8 @@ export const PluginsView: React.FC<Props> = ({
                     setUninstallTarget(null);
                     setFlashMsg(
                       res.cleanedResources?.length
-                        ? `Uninstalled & cleaned: ${res.cleanedResources.join(', ')}`
-                        : 'Plugin removed cleanly.'
+                        ? `${zh ? '已卸载并清理' : 'Uninstalled and cleaned'} · ${res.cleanedResources.join(', ')}`
+                        : zh ? '已卸载插件。' : 'Plugin uninstalled.'
                     );
                     setTimeout(() => setFlashMsg(''), 5000);
                     await onRefreshGlobal();
@@ -846,26 +880,26 @@ export const PluginsView: React.FC<Props> = ({
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="kb-label">标识 / Name (ID)</label>
+                <label className="kb-label">{zh ? '插件标识' : 'Plugin ID'}</label>
                 <input required value={plForm.name} onChange={(e) => setPlForm({ ...plForm, name: e.target.value })} className="kb-input kb-mono" placeholder="feishu-bot" />
               </div>
               <div>
-                <label className="kb-label">显示名称 / Display Name</label>
-                <input required value={plForm.displayName} onChange={(e) => setPlForm({ ...plForm, displayName: e.target.value })} className="kb-input" placeholder="飞书通知" />
+                <label className="kb-label">{zh ? '显示名称' : 'Display name'}</label>
+                <input required value={plForm.displayName} onChange={(e) => setPlForm({ ...plForm, displayName: e.target.value })} className="kb-input" placeholder={zh ? '飞书通知' : 'Lark notifications'} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="kb-label">插件类型 / Type</label>
+                <label className="kb-label">{zh ? '插件类型' : 'Plugin type'}</label>
                 <select value={plForm.type} onChange={(e) => setPlForm({ ...plForm, type: e.target.value })} className="kb-input">
-                  <option value="approval-notifier">approval-notifier</option>
-                  <option value="proxy-guardrail">proxy-guardrail</option>
-                  <option value="pipeline-provider">pipeline-provider</option>
-                  <option value="ui-page">ui-page</option>
+                  <option value="approval-notifier">{typeLabel('approval-notifier')}</option>
+                  <option value="proxy-guardrail">{typeLabel('proxy-guardrail')}</option>
+                  <option value="pipeline-provider">{typeLabel('pipeline-provider')}</option>
+                  <option value="ui-page">{typeLabel('ui-page')}</option>
                 </select>
               </div>
               <div>
-                <label className="kb-label">展示层级 / Display Tier</label>
+                <label className="kb-label">{zh ? '适用范围' : 'Scope'}</label>
                 <select value={plForm.displayTier} onChange={(e) => setPlForm({ ...plForm, displayTier: e.target.value })} className="kb-input">
                   <option value="infrastructure">{t.clusters.tierInfra}</option>
                   <option value="space">{t.clusters.tierSpace}</option>
@@ -874,7 +908,7 @@ export const PluginsView: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <label className="kb-label">Endpoint URL</label>
+              <label className="kb-label">{zh ? '服务地址' : 'Endpoint URL'}</label>
               <input required value={plForm.endpoint} onChange={(e) => setPlForm({ ...plForm, endpoint: e.target.value })} className="kb-input kb-mono" placeholder="https://..." />
             </div>
             <div>

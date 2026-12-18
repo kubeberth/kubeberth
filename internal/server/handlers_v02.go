@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/openapi"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
 
 // --- Background Yellow-Tier Lease Sweeper ---
@@ -260,6 +260,10 @@ func (s *Server) handleCreateSpaceSnapshot(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	if count == 0 {
+		writeErr(w, 409, "no configuration to snapshot")
+		return
+	}
 	snap := &store.SpaceSnapshot{
 		ID:            "snap-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8],
 		SpaceID:       sp.ID,
@@ -299,9 +303,34 @@ func (s *Server) handleRollbackSpaceSnapshot(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusNotFound, "cluster not found")
 		return
 	}
+	if !canViewTeam(identityFromCtx(r.Context()), sp.TeamID) {
+		writeErr(w, 403, "space access denied")
+		return
+	}
+	if snap.ResourceCount < 1 || snap.ClusterID != c.ID || snap.Namespace != sp.Namespace {
+		writeErr(w, 409, "no matching configuration to restore")
+		return
+	}
+	reasons, err := store.ProductionReasons(r.Context(), s.store, c, sp)
+	if err != nil {
+		writeErr(w, 503, "cannot verify space protection")
+		return
+	}
+	if len(reasons) > 0 || sp.Frozen {
+		if !isGlobalAdmin(identityFromCtx(r.Context())) {
+			writeErr(w, 403, "production execution requires an administrator or operator")
+			return
+		}
+		s.submitProduction(w, r, sp.ID, "", snap.ID)
+		return
+	}
 	applied, err := s.k8sMgr.RollbackSpaceSnapshot(r.Context(), c, sp.Namespace, snap.ManifestYAML)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if applied < 1 || applied != snap.ResourceCount {
+		writeErr(w, 409, "incomplete restore")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rolledBack": true, "appliedResources": applied, "snapshotId": snap.ID})
@@ -338,6 +367,17 @@ func (s *Server) handleFreezeSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if !canViewTeam(identityFromCtx(r.Context()), sp.TeamID) {
+		writeErr(w, 403, "space access denied")
+		return
+	}
+	if !req.Frozen {
+		prod, err := s.protected(r.Context(), sp)
+		if err != nil || prod {
+			writeErr(w, 409, "production protection cannot be disabled here")
+			return
+		}
+	}
 	sp.Frozen = req.Frozen
 	if err := s.store.UpdateSpace(r.Context(), sp); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -359,6 +399,9 @@ func (s *Server) handleSleepSpace(w http.ResponseWriter, r *http.Request) {
 	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	if !s.requireNormalSpace(w, r, sp) {
 		return
 	}
 	saved, err := s.k8sMgr.SleepSpace(r.Context(), c, sp.Namespace)
@@ -656,6 +699,13 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 	space, err := s.store.GetSpace(r.Context(), oldTok.SpaceID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	if oldTok.Revoked || oldTok.TeamID != space.TeamID || oldTok.ClusterID != space.ClusterID || oldTok.Namespace != space.Namespace {
+		writeErr(w, 403, "cannot rotate a revoked or moved grant")
+		return
+	}
+	if !s.checkGrant(w, r, space, member, oldTok.Permissions) {
 		return
 	}
 	cluster, err := s.store.GetCluster(r.Context(), space.ClusterID)

@@ -15,7 +15,13 @@ const missingLabels: Record<string, [string, string]> = {
  activity_history: ['活动记录', 'Activity history'], metrics: ['实际用量指标', 'Actual usage metrics'],
  cpu_metrics: ['CPU 指标不完整或过期', 'CPU metrics incomplete or stale'], memory_metrics: ['内存指标不完整或过期', 'Memory metrics incomplete or stale'],
 };
-export function ResourceGovernance({ clusterId }: { clusterId: string }) {
+interface Props {
+ clusterId: string;
+ teamNames?: Record<string, string>;
+ ownerNames?: Record<string, string>;
+}
+
+export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) {
  const { lang } = useI18n(); const en = lang === 'en';
  const tr = (zh: string, english: string) => en ? english : zh;
  const [report, setReport] = useState<GovernanceReport | null>(null);
@@ -61,7 +67,8 @@ export function ResourceGovernance({ clusterId }: { clusterId: string }) {
     </select></label>
    </div>
    <div className="space-y-3">{[...rows].map(([key,list]) => {
-    const label = group === 'space' ? list[0].name : group === 'team' ? list[0].teamId : list[0].memberId;
+    const { name, teamId, memberId } = list[0];
+    const label = group === 'space' ? name : group === 'team' ? teamNames?.[teamId] || teamId : ownerNames?.[memberId] || memberId;
     const oldest = list.map(s => s.metricsCoverage.oldestSampleAt).filter((x): x is string => !!x).sort()[0];
     const newest = list.map(s => s.metricsCoverage.newestSampleAt).filter((x): x is string => !!x).sort().reverse()[0];
     return <article key={key} aria-label={label || tr('未归属', 'Unassigned')} className="rounded-xl border border-slate-200 p-3 dark:border-zinc-700 space-y-3">

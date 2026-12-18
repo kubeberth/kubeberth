@@ -27,6 +27,7 @@ func TestKubectlTaskServerPath(t *testing.T) {
 	mgr := k8s.NewManager()
 	gotPath := ""
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestRBAC(w,r){return}
 		if r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {

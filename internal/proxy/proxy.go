@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 )
@@ -110,9 +110,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(k8sPath, "/tasks/") {
 		parts := strings.SplitN(strings.TrimPrefix(k8sPath, "/tasks/"), "/", 2)
 		pathTaskID = parts[0]
-		if !store.ValidTaskID(pathTaskID) { writeK8sError(w, http.StatusBadRequest, "invalid task identifier"); return }
+		if !store.ValidTaskID(pathTaskID) {
+			writeK8sError(w, http.StatusBadRequest, "invalid task identifier")
+			return
+		}
 		k8sPath = "/"
-		if len(parts) == 2 { k8sPath += parts[1] }
+		if len(parts) == 2 {
+			k8sPath += parts[1]
+		}
 	}
 	if k8sPath == "" {
 		k8sPath = "/"
@@ -150,7 +155,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	taskID, taskErr := store.TaskIDFromRequest(r)
 	if pathTaskID != "" {
-		if taskID != "" && pathTaskID != taskID { taskErr = fmt.Errorf("conflicting task identifiers") }
+		if taskID != "" && pathTaskID != taskID {
+			taskErr = fmt.Errorf("conflicting task identifiers")
+		}
 		taskID = pathTaskID
 	}
 	pctx.TaskID = taskID
@@ -212,12 +219,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// v0.2 Production Lock (Freeze): immediately turn Space read-only for all AI tokens.
-	isAnyMutation := parsed.Verb == "create" || parsed.Verb == "update" || parsed.Verb == "patch" || parsed.Verb == "delete" || parsed.Verb == "exec"
-	if space != nil && space.Frozen && !parsed.IsDiscovery && isAnyMutation {
-		deny(w, h, pctx, parsed, start, http.StatusForbidden,
-			fmt.Sprintf("KubeBerth Production Lock: Space %q is frozen in read-only mode to protect live workloads. Ask your cluster administrator to unfreeze it before applying changes.", space.Name))
+	// A grant may predate a production binding or a team transfer. Resolve
+	// authorization afresh before delegating anything to the cluster.
+	if !store.GrantMatchesSpace(tok, space) {
+		deny(w, h, pctx, parsed, start, http.StatusForbidden, "Space assignment changed. Ask the team owner to review the grant.")
 		return
+	}
+	reasons, err := store.ProductionReasons(r.Context(), h.store, cluster, space)
+	if err != nil {
+		deny(w, h, pctx, parsed, start, http.StatusServiceUnavailable, "Cannot verify production protection. Retry after the control plane is available.")
+		return
+	}
+	if len(reasons) > 0 || space.Frozen {
+		if !parsed.IsDiscovery && (r.Method != http.MethodGet && r.Method != http.MethodHead || parsed.IsExec || parsed.Verb == "portforward" || parsed.Resource == "secrets") {
+			deny(w, h, pctx, parsed, start, http.StatusForbidden, "KubeBerth Production Lock: direct changes are restricted. Submit the tested version for release approval, or ask the team lead to request a production change in the console. Verify rollout after approval.")
+			return
+		}
+		tok.Permissions = store.PermissionsFromPreset("readonly")
+		pctx.Identity.Permissions = tok.Permissions
 	}
 
 	// v0.2 Stateful Delete Guardrail: block DELETE on PVCs & StatefulSets to prevent accidental data loss.
@@ -276,7 +295,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// v1.0 Per-Token Independent RBAC Isolation: ensure this token's dedicated K8s Role/RoleBinding
 	// exists and impersonate its isolated principal so multiple tokens in the same Space never clash.
-	_ = h.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, tok.Namespace, tok.Username, tok.ID, tok.Permissions)
+	if err := h.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, tok.Namespace, tok.Username, tok.ID, tok.Permissions); err != nil {
+		deny(w, h, pctx, parsed, start, http.StatusServiceUnavailable, "Unable to reconcile scoped permissions. Retry after an administrator checks the cluster connection.")
+		return
+	}
 
 	impCfg := rest.CopyConfig(cc.RestConfig)
 	impCfg.Impersonate = rest.ImpersonationConfig{

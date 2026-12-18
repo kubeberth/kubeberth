@@ -14,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
 	"github.com/kubeberth/kubeberth/internal/bundle"
 	"github.com/kubeberth/kubeberth/internal/capture"
@@ -27,9 +30,6 @@ import (
 	"github.com/kubeberth/kubeberth/internal/proxy"
 	"github.com/kubeberth/kubeberth/internal/server/ui"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/google/uuid"
 )
 
 type ctxKey string
@@ -203,31 +203,35 @@ func (s *Server) setupRoutes() {
 			// Project Spaces (项目空间)
 			authed.Get("/spaces", s.handleListSpaces)
 			authed.Post("/spaces", s.handleCreateSpace)
-			authed.Put("/spaces/{id}", s.handleUpdateSpace)
-			authed.Delete("/spaces/{id}", s.handleDeleteSpace)
-			authed.Get("/spaces/{id}/topology", s.handleSpaceTopology)
-			authed.Get("/spaces/{id}/diagnose", s.handleSpaceDiagnose)
-			authed.Post("/spaces/{id}/volumes", s.handleAllocateSpaceVolume)
-			authed.Get("/spaces/{id}/secrets", s.handleListSpaceSecrets)
-			authed.Post("/spaces/{id}/secrets", s.handleUpsertSpaceSecret)
-			authed.Delete("/spaces/{id}/secrets/{name}", s.handleDeleteSpaceSecret)
-			authed.Get("/spaces/{id}/snapshots", s.handleListSpaceSnapshots)
-			authed.Post("/spaces/{id}/snapshots", s.handleCreateSpaceSnapshot)
-			authed.Post("/spaces/{id}/snapshots/{snapId}/rollback", s.handleRollbackSpaceSnapshot)
-			authed.Delete("/spaces/{id}/snapshots/{snapId}", s.handleDeleteSpaceSnapshot)
-			authed.Post("/spaces/{id}/freeze", s.handleFreezeSpace)
-			authed.Post("/spaces/{id}/sleep", s.handleSleepSpace)
-			authed.Post("/spaces/{id}/wake", s.handleWakeSpace)
-			authed.Get("/spaces/{id}/builds", s.handleListSpaceBuilds)
-			authed.Post("/spaces/{id}/builds", s.handleCreateSpaceBuild)
-			authed.Get("/spaces/{id}/builds/{buildId}/logs", s.handleGetSpaceBuildLogs)
+			authed.With(s.requireSpaceAccess).Put("/spaces/{id}", s.handleUpdateSpace)
+			authed.With(s.requireSpaceAccess).Delete("/spaces/{id}", s.handleDeleteSpace)
+			authed.Get("/spaces/{id}/production", s.handleProductionWorkloads)
+			authed.Post("/spaces/{id}/production/preview", s.handleProductionPreview)
+			authed.Post("/spaces/{id}/production/execute", s.handleProductionExecute)
+			authed.Post("/spaces/{id}/production/requests", s.handleProductionRequest)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/topology", s.handleSpaceTopology)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/diagnose", s.handleSpaceDiagnose)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/volumes", s.handleAllocateSpaceVolume)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/secrets", s.handleListSpaceSecrets)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/secrets", s.handleUpsertSpaceSecret)
+			authed.With(s.requireSpaceAccess).Delete("/spaces/{id}/secrets/{name}", s.handleDeleteSpaceSecret)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/snapshots", s.handleListSpaceSnapshots)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/snapshots", s.handleCreateSpaceSnapshot)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/snapshots/{snapId}/rollback", s.handleRollbackSpaceSnapshot)
+			authed.With(s.requireSpaceAccess).Delete("/spaces/{id}/snapshots/{snapId}", s.handleDeleteSpaceSnapshot)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/freeze", s.handleFreezeSpace)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/sleep", s.handleSleepSpace)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/wake", s.handleWakeSpace)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/builds", s.handleListSpaceBuilds)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/builds", s.handleCreateSpaceBuild)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/builds/{buildId}/logs", s.handleGetSpaceBuildLogs)
 
 			// Helm Chart Export & Catalog Publish from Space
-			authed.Get("/spaces/{id}/capture/plan", s.handleCapturePlan)
-			authed.Post("/spaces/{id}/capture/preview", s.handleCapturePreview)
-			authed.Post("/spaces/{id}/capture/export", s.handleCaptureExportChart)
-			authed.Post("/spaces/{id}/capture/publish", s.handleCapturePublishChart)
-			authed.Post("/spaces/{id}/capture/export-offline", s.handleCaptureExportOffline)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/capture/plan", s.handleCapturePlan)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/capture/preview", s.handleCapturePreview)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/capture/export", s.handleCaptureExportChart)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/capture/publish", s.handleCapturePublishChart)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/capture/export-offline", s.handleCaptureExportOffline)
 
 			// Resource Requests & Approvals (AI OpenAPI -> Admin Console)
 			authed.Get("/requests", s.handleListRequests)
@@ -604,6 +608,24 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	me := identityFromCtx(r.Context())
+	if isTeamLead(me) && (me.TeamID == "" || m.TeamID != me.TeamID || m.Role == "admin" || m.Role == "ops" || (req.TeamID != "" && req.TeamID != me.TeamID) || (req.Role != "" && req.Role != "dev" && req.Role != "pm" && req.Role != "qa" && req.Role != m.Role)) {
+		writeErr(w, 403, "team lead may only manage ordinary members of their own team")
+		return
+	}
+	if m.TeamID != req.TeamID && req.TeamID != "" {
+		grants, err := s.store.ListKubeconfigTokens(r.Context(), m.ID, "")
+		if err != nil {
+			writeErr(w, 503, "cannot verify grants")
+			return
+		}
+		for _, g := range grants {
+			if !g.Revoked {
+				writeErr(w, 409, "revoke existing grants before changing team")
+				return
+			}
+		}
+	}
 	if req.DisplayName != "" {
 		m.DisplayName = req.DisplayName
 	}
@@ -644,6 +666,26 @@ func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "cannot delete currently signed-in account")
 		return
 	}
+	member, err := s.store.GetMemberByID(r.Context(), id)
+	if err != nil {
+		writeErr(w, 404, "member not found")
+		return
+	}
+	if !canViewTeam(me, member.TeamID) || (isTeamLead(me) && (member.Role == "admin" || member.Role == "ops")) {
+		writeErr(w, 403, "member access denied")
+		return
+	}
+	grants, err := s.store.ListKubeconfigTokens(r.Context(), id, "")
+	if err != nil {
+		writeErr(w, 503, "cannot verify grants")
+		return
+	}
+	for _, g := range grants {
+		if !g.Revoked {
+			writeErr(w, 409, "revoke existing grants before removing this member")
+			return
+		}
+	}
 	if err := s.store.DeleteMember(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "member not found")
@@ -670,7 +712,7 @@ func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -780,7 +822,7 @@ func (s *Server) handleRefreshCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -820,6 +862,10 @@ func (s *Server) handleListClusterResources(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	namespace := r.URL.Query().Get("namespace")
+	if !s.canReadNamespace(r, id, namespace) {
+		writeErr(w, 403, "resource access denied")
+		return
+	}
 	filterMemberID := r.URL.Query().Get("memberId")
 	filterKind := r.URL.Query().Get("kind")
 
@@ -845,6 +891,10 @@ func (s *Server) handleListClusterResources(w http.ResponseWriter, r *http.Reque
 func (s *Server) handlePodLogs(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	ns := chi.URLParam(r, "namespace")
+	if !s.canReadNamespace(r, id, ns) {
+		writeErr(w, 403, "log access denied")
+		return
+	}
 	pod := chi.URLParam(r, "pod")
 	container := r.URL.Query().Get("container")
 	tail, _ := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64)
@@ -885,17 +935,34 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 	for _, c := range clusters {
 		clusterMap[c.ID] = c
 	}
+	targets, err := store.LoadProductionTargets(r.Context(), s.store)
+	if err != nil {
+		writeErr(w, 503, "cannot load production targets")
+		return
+	}
+	type spaceView struct {
+		*store.Space
+		ProductionReasons []string `json:"productionReasons"`
+	}
+	views := make([]spaceView, 0, len(items))
 	for _, sp := range items {
+		if !canViewTeam(me, sp.TeamID) && (isTeamLead(me) || me.UserID == "" || sp.OwnerMemberID != me.UserID || sp.TeamID != me.TeamID) {
+			continue
+		}
+		var reasons []string
+		if c := clusterMap[sp.ClusterID]; c != nil {
+			reasons = targets.Reasons(c, sp)
+		} else {
+			reasons = []string{"unknown"}
+		}
+		views = append(views, spaceView{sp, reasons})
 		sp.TeamName = teamNames[sp.TeamID]
 		if c, ok := clusterMap[sp.ClusterID]; ok {
 			sp.ClusterName = c.Name
 			sp.ClusterEnv = c.Env
 		}
 	}
-	if items == nil {
-		items = []*store.Space{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": views})
 }
 
 func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
@@ -918,6 +985,7 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		Guardrails        *store.SpaceGuardrails  `json:"guardrails"`
 		StrictGuardrails  *bool                   `json:"strictGuardrails"`
 		TTLDays           int                     `json:"ttlDays"`
+		Environment       string                  `json:"environment"`
 		AutoSleepSchedule string                  `json:"autoSleepSchedule"`
 		SourceRef         string                  `json:"sourceRef"`
 		Annotations       map[string]string       `json:"annotations"`
@@ -997,6 +1065,7 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		Quota:             req.Quota,
 		Guardrails:        guardrails,
 		StrictGuardrails:  strict,
+		Environment:       strings.ToLower(strings.TrimSpace(req.Environment)),
 		AutoSleepSchedule: strings.TrimSpace(req.AutoSleepSchedule),
 		TTLExpiresAt:      ttlExp,
 		SourceRef:         strings.TrimSpace(req.SourceRef),
@@ -1005,6 +1074,20 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		OwnerUsername:     me.Username,
 	}
 
+	if !validEnvironment(sp.Environment) {
+		writeErr(w, 400, "invalid environment")
+		return
+	}
+	if store.ProductionEnv(c.Env) || store.ProductionEnv(sp.Environment) {
+		if !isGlobalAdmin(me) {
+			writeErr(w, 403, "production space creation requires administrator or operations role")
+			return
+		}
+		if sp.AutoSleepSchedule != "" {
+			writeErr(w, 409, "production spaces cannot be scheduled to sleep")
+			return
+		}
+	}
 	if createNS {
 		if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), c, sp); err != nil {
 			writeErr(w, http.StatusBadGateway, fmt.Sprintf("initialize space namespace/quota/limitrange: %v", err))
@@ -1051,14 +1134,18 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		RegistryID        *string                  `json:"registryId"`
 		RegistryURL       string                   `json:"registryUrl"`
 		Quota             *store.ResourceQuotaSpec `json:"quota"`
-		Guardrails        *json.RawMessage          `json:"guardrails"`
+		Guardrails        *json.RawMessage         `json:"guardrails"`
 		StrictGuardrails  *bool                    `json:"strictGuardrails"`
 		TTLDays           *int                     `json:"ttlDays"`
+		Environment       *string                  `json:"environment"`
 		AutoSleepSchedule *string                  `json:"autoSleepSchedule"`
 		SourceRef         *string                  `json:"sourceRef"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !s.manageSpaceEnvironment(w, r, sp, req.Environment, req.AutoSleepSchedule, req.TeamID) {
 		return
 	}
 	if strings.TrimSpace(req.Name) != "" {
@@ -1158,6 +1245,14 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	sp, err := s.store.GetSpace(r.Context(), id)
+	if err != nil {
+		writeErr(w, 404, "space not found")
+		return
+	}
+	if !s.requireNormalSpace(w, r, sp) {
+		return
+	}
 	// Automatically revoke all issued AI tokens bound to this Space to avoid orphaned credentials.
 	if toks, err := s.store.ListKubeconfigTokens(r.Context(), "", id); err == nil {
 		for _, tk := range toks {
@@ -1262,6 +1357,9 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 	space, err := s.store.GetSpace(r.Context(), req.SpaceID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	if !s.checkGrant(w, r, space, member, perms) {
 		return
 	}
 	cluster, err := s.store.GetCluster(r.Context(), space.ClusterID)
@@ -1372,6 +1470,15 @@ func (s *Server) handleUpdateTokenPermissions(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	sp, spaceErr := s.store.GetSpace(r.Context(), tok.SpaceID)
+	member, memberErr := s.store.GetMemberByID(r.Context(), tok.MemberID)
+	if spaceErr != nil || memberErr != nil || tok.Revoked || tok.ClusterID != sp.ClusterID || tok.Namespace != sp.Namespace || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(time.Now())) {
+		writeErr(w, 409, "authorization is inactive or no longer matches the target")
+		return
+	}
+	if !s.checkGrant(w, r, sp, member, perms) {
+		return
+	}
 	cluster, err := s.store.GetCluster(r.Context(), tok.ClusterID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "cluster not found")
@@ -1395,6 +1502,10 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	tok, _ := s.store.GetKubeconfigToken(r.Context(), id)
+	if tok == nil || !canViewTeam(identityFromCtx(r.Context()), tok.TeamID) {
+		writeErr(w, 403, "grant access denied")
+		return
+	}
 	if err := s.store.RevokeKubeconfigToken(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "token not found")
 		return
@@ -1411,8 +1522,14 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") { writeErr(w, http.StatusForbidden, "audit permission required"); return }
-	if id := r.URL.Query().Get("taskId"); id != "" && !store.ValidTaskID(id) { writeErr(w, http.StatusBadRequest, "invalid task identifier"); return }
+	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
+		writeErr(w, http.StatusForbidden, "audit permission required")
+		return
+	}
+	if id := r.URL.Query().Get("taskId"); id != "" && !store.ValidTaskID(id) {
+		writeErr(w, http.StatusBadRequest, "invalid task identifier")
+		return
+	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	teamID := q.Get("teamId")
@@ -1456,7 +1573,7 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreatePlugin(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -1515,7 +1632,7 @@ func (s *Server) handleCreatePlugin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -1617,11 +1734,19 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if clean == "" || clean == "." {
 		clean = "index.html"
 	}
+	if clean == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	if f, err := dist.Open(clean); err == nil {
 		_ = f.Close()
 		http.FileServer(http.FS(dist)).ServeHTTP(w, r)
 		return
 	}
+	if strings.HasPrefix(clean, "assets/") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
 	indexBytes, err := fs.ReadFile(dist, "index.html")
 	if err != nil {
 		http.Error(w, "index.html missing", http.StatusInternalServerError)

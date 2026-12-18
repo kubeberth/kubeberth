@@ -150,9 +150,10 @@ export const CommandPalette: React.FC<{
   onClose: () => void;
   spaces: Space[];
   pendingRequests: ResourceRequest[];
+  globalAdmin: boolean;
   onNavigate: (tab: string) => void;
   onSelectSpace: (spaceId: string) => void;
-}> = ({ open, onClose, spaces, pendingRequests, onNavigate, onSelectSpace }) => {
+}> = ({ open, onClose, spaces, pendingRequests, globalAdmin, onNavigate, onSelectSpace }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
@@ -172,6 +173,8 @@ export const CommandPalette: React.FC<{
     const list: Array<{ id: string; group: string; title: string; subtitle?: string; icon: React.ReactNode; action: () => void }> = [];
 
     const navs = [
+      { id:'nav-production',title:lang==='zh'?'生产应用':'Production', tab:'production',icon:<Layers className="w-4 h-4 text-indigo-500"/>},
+      { id:'nav-audit',title:lang==='zh'?'操作审计':'Audit log', tab:'audit',icon:<ShieldCheck className="w-4 h-4 text-indigo-500"/>},
       { id: 'nav-overview', title: t.nav.overview, tab: 'overview', icon: <LayoutDashboard className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-spaces', title: t.nav.spaces, tab: 'spaces', icon: <Layers className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-releases', title: t.nav.releases, tab: 'releases', icon: <Rocket className="w-4 h-4 text-rose-500" /> },
@@ -182,6 +185,7 @@ export const CommandPalette: React.FC<{
       { id: 'nav-plugins', title: t.nav.plugins, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
     ];
     for (const n of navs) {
+      if (!globalAdmin && ['plugins','clusters','pools'].includes(n.tab)) continue;
       list.push({
         id: n.id,
         group: t.nav.coreSection,
@@ -212,11 +216,11 @@ export const CommandPalette: React.FC<{
       list.push({
         id: `rq-${r.id}`,
         group: t.approvals.tabPending,
-        title: `${r.id} · ${r.type} (${r.spaceName || r.namespace})`,
+        title: `${r.id} · ${lang==='zh' ? ({production_change:'生产变更',release_prod:'生产发布',storage:'存储卷',route:'访问入口',quota:'资源配额',nodeport:'端口'}[r.type] || r.type):r.type} (${r.spaceName || r.namespace})`,
         subtitle: `@${r.username}: ${r.reason}`,
         icon: <CheckSquare className="w-4 h-4 text-amber-500" />,
         action: () => {
-          onNavigate('approvals');
+          onNavigate('approvals?q='+encodeURIComponent(r.id));
           onClose();
         },
       });
@@ -224,8 +228,8 @@ export const CommandPalette: React.FC<{
 
     list.push({
       id: 'act-theme',
-      group: 'Preferences',
-      title: theme === 'light' ? `${t.nav.themeDark} (Obsidian Dark)` : `${t.nav.themeLight} (Ceramic Light)`,
+      group: lang === 'zh' ? '偏好设置' : 'Preferences',
+      title: theme === 'light' ? t.nav.themeDark : t.nav.themeLight,
       icon: theme === 'light' ? <Moon className="w-4 h-4 text-indigo-500" /> : <Sun className="w-4 h-4 text-amber-400" />,
       action: () => {
         toggleTheme();
@@ -234,8 +238,8 @@ export const CommandPalette: React.FC<{
     });
     list.push({
       id: 'act-lang',
-      group: 'Preferences',
-      title: lang === 'zh' ? 'Switch to English' : '切换为中文界面',
+      group: lang === 'zh' ? '偏好设置' : 'Preferences',
+      title: lang === 'zh' ? '切换到英文' : '切换为中文界面',
       icon: <Globe className="w-4 h-4 text-cyan-500" />,
       action: () => {
         setLang(lang === 'zh' ? 'en' : 'zh');
@@ -247,7 +251,7 @@ export const CommandPalette: React.FC<{
     return list.filter(
       (x) => x.title.toLowerCase().includes(q) || (x.subtitle && x.subtitle.toLowerCase().includes(q)) || x.group.toLowerCase().includes(q)
     );
-  }, [query, spaces, pendingRequests, theme, lang, t]);
+  }, [query, spaces, pendingRequests, theme, lang, t, globalAdmin, onNavigate, onSelectSpace, onClose]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -335,9 +339,9 @@ export const CommandPalette: React.FC<{
             </div>
             <div className="px-4 py-2 border-t border-slate-100 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
               <span className="flex items-center gap-1.5">
-                <Command className="w-3 h-3" /> KubeBerth Command Palette
+                <Command className="w-3 h-3" /> {lang==='zh'?'快速查找':'KubeBerth Command Palette'}
               </span>
-              <span>↑↓ Navigate · ↵ Select</span>
+              <span>{lang==='zh'?'↑↓ 选择 · 回车打开':'↑↓ Navigate · ↵ Select'}</span>
             </div>
           </motion.div>
         </motion.div>

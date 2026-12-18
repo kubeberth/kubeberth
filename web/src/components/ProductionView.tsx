@@ -1,0 +1,735 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, Box, History, RefreshCw, RotateCcw } from 'lucide-react';
+import {
+  api,
+  ProductionChange,
+  ProductionWorkload,
+  ReleaseTrack,
+  ResourceItem,
+  Space,
+  SpaceDiagnosis,
+  SpaceSnapshot,
+  SpaceTopology,
+} from '../api';
+import { useI18n } from '../i18n';
+import { formatTime } from '../utils';
+import { isProduction, productionMessage, ProductionReview } from './ProductionReview';
+
+interface Props {
+  spaces: Space[];
+  selectedClusterId: string;
+  spaceId?: string;
+  initialView?: string;
+  canExecute: boolean;
+  onRefreshGlobal: () => void;
+}
+
+export function ProductionView(props: Props) {
+  const { lang } = useI18n();
+  const zh = lang === 'zh';
+  const listed = props.spaces.filter(
+    (sp) => isProduction(sp) && (!props.selectedClusterId || props.selectedClusterId === sp.clusterId)
+  );
+  const [tracks, setTracks] = useState<ReleaseTrack[]>([]);
+  const [error, setError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    api
+      .listReleaseTracks()
+      .then((res) => {
+        if (active) {
+          setTracks(res.items || []);
+          setError(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setTracks([]);
+          setError(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [refresh]);
+  const update = () => {
+    setRefresh((n) => n + 1);
+    props.onRefreshGlobal();
+  };
+  const space = listed.find((sp) => sp.id === props.spaceId);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center flex-wrap gap-3">
+          {props.spaceId && (
+            <a className="kb-btn-secondary" href="#/production">
+              <ArrowLeft size={15} />
+              {zh ? '全部生产空间' : 'All production spaces'}
+            </a>
+          )}
+          <h1 className="font-bold text-xl break-all">{space?.name || (zh ? '生产应用' : 'Production')}</h1>
+          {space && (
+            <span className="rounded-md bg-indigo-100 px-2 py-1 text-xs font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+              {zh ? '生产 · 工具写入受限' : 'Production · Tool writes restricted'}
+            </span>
+          )}
+        </div>
+        <button className="kb-btn-secondary" onClick={update}>
+          <RefreshCw size={15} />
+          {zh ? '刷新' : 'Refresh'}
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="text-amber-700 dark:text-amber-300">
+          {zh ? '发布记录暂不可用，请稍后刷新。' : 'Could not load releases. Refresh to retry.'}
+        </p>
+      )}
+      {space ? (
+        <ProductionSpace
+          key={space.id}
+          space={space}
+          refresh={refresh}
+          update={update}
+          initialView={props.initialView}
+          canExecute={props.canExecute}
+          tracks={tracks.filter((t) => t.prodSpaceId === space.id)}
+        />
+      ) : props.spaceId ? (
+        <p className="kb-card p-5">
+          {zh
+            ? '此生产空间不在当前查看范围内，请核对集群和权限。'
+            : 'This production space is outside your current scope. Check the cluster and permissions.'}
+        </p>
+      ) : !listed.length ? (
+        <div className="kb-card p-6 space-y-3">
+          <h2 className="font-semibold">{zh ? '当前范围内没有生产空间' : 'No production spaces in this scope'}</h2>
+          <p className="text-sm">
+            {zh
+              ? '在项目空间中指定生产用途，或在版本发布中绑定生产目标。生产集群中的空间会自动列入。'
+              : 'Mark a space for production or bind it as a release target. Spaces on production clusters are included automatically.'}
+          </p>
+          <a className="kb-btn-primary" href="#/spaces">
+            {zh ? '查看项目空间' : 'View spaces'}
+          </a>
+        </div>
+      ) : (
+        <>
+          <p className="text-sm text-slate-600 dark:text-zinc-300">
+            {zh
+              ? '按生产空间查看工作负载。实际运行情况以集群最新采集为准，业务访问需另行验证。'
+              : 'Browse workloads by production space. Verify business availability separately.'}
+          </p>
+          <div className="grid gap-4 xl:grid-cols-2">
+            {listed.map((sp) => (
+              <SpaceCard
+                key={sp.id}
+                space={sp}
+                tracks={tracks.filter((t) => t.prodSpaceId === sp.id)}
+                refresh={refresh}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SpaceMeta({ space }: { space: Space }) {
+  const zh = useI18n().lang === 'zh';
+  const env = space.clusterEnv || '';
+  const labels: Record<string, string> = zh
+    ? {
+        dev: '开发',
+        test: '测试',
+        staging: '预发布',
+        prod: '生产',
+        production: '生产',
+        track: '发布目标',
+        space: '手动指定',
+        cluster: '生产集群',
+        unknown: '环境待确认',
+      }
+    : { track: 'Release target', space: 'Explicit', cluster: 'Production cluster', unknown: 'Check environment' };
+  return (
+    <div className="space-y-1 text-sm text-slate-600 dark:text-zinc-300 break-words">
+      <p>
+        {space.teamName || space.teamId} · {space.clusterName || space.clusterId} ({labels[env] || env || '—'}) ·{' '}
+        {space.namespace}
+      </p>
+      <p>
+        {zh ? '生产依据' : 'Protected by'}　{(space.productionReasons || []).map((r) => labels[r] || r).join(' / ')}
+        {' · '}{zh ? '空间负责人' : 'Space owner'}　{space.ownerUsername || (zh ? '未指定' : 'Not assigned')}
+      </p>
+      {env === 'dev' && (
+        <p className="text-amber-800 dark:text-amber-300">
+          {zh
+            ? '此生产目标位于开发集群，仍按生产规则保护。'
+            : 'This target is protected even on a development cluster.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Status({ item }: { item: ProductionWorkload }) {
+  const zh = useI18n().lang === 'zh';
+  const labels = {
+    ready: zh ? '副本已就绪' : 'Ready',
+    stopped: zh ? '已停止' : 'Stopped',
+    updating: zh ? '更新中' : 'Updating',
+    not_ready: zh ? '未就绪' : 'Not ready',
+  };
+  return (
+    <span
+      className={
+        item.status === 'ready' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
+      }
+    >
+      {labels[item.status]} · {item.ready}/{item.desired}
+    </span>
+  );
+}
+
+function SpaceCard({ space, tracks, refresh }: { space: Space; tracks: ReleaseTrack[]; refresh: number }) {
+  const zh = useI18n().lang === 'zh';
+  const [list, setList] = useState<ProductionWorkload[]>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setList(undefined);
+    setFailed(false);
+    api
+      .productionWorkloads(space.id)
+      .then((data) => {
+        if (active) setList(data.items || []);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [space.id, refresh]);
+  return (
+    <article className="kb-card space-y-3 p-5">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <h2 className="text-base font-semibold break-all">{space.name}</h2>
+        <a href={'#/production/' + space.id} className="kb-btn-primary">
+          {zh ? '管理应用' : 'Manage applications'}
+        </a>
+      </div>
+      <SpaceMeta space={space} />
+      <div className="text-sm divide-y divide-slate-200 dark:divide-white/10">
+        {!list ? (
+          <p>{failed ? (zh ? '采集失败，状态未知' : 'Status unavailable') : zh ? '采集中…' : 'Loading…'}</p>
+        ) : !list.length ? (
+          <p>{zh ? '未发现 Deployment 或 StatefulSet' : 'No Deployments or StatefulSets found'}</p>
+        ) : (
+          list.map((item) => (
+            <div key={item.kind + item.name} className="py-2 flex items-center gap-2 flex-wrap justify-between">
+              <span className="break-all">
+                {item.name} <small>{item.kind}</small>
+              </span>
+              <Status item={item} />
+            </div>
+          ))
+        )}
+      </div>
+      {tracks.map((t) => (
+        <div key={t.id} className="text-xs break-words">
+          {zh ? '发布通道' : 'Release track'} · {t.name} ·{' '}
+          {(t.releases || [])
+            .filter((v) => v.prodStatus === 'deployed')
+            .sort((a, b) => (b.prodDeployedAt || '').localeCompare(a.prodDeployedAt || ''))[0]?.version ||
+            (zh ? '无已下发记录' : 'No applied version')}
+        </div>
+      ))}
+    </article>
+  );
+}
+
+interface DetailProps {
+  space: Space;
+  tracks: ReleaseTrack[];
+  initialView?: string;
+  canExecute: boolean;
+  refresh: number;
+  update: () => void;
+}
+function ProductionSpace({ space, tracks, initialView, canExecute, refresh, update }: DetailProps) {
+  const zh = useI18n().lang === 'zh';
+  const [items, setItems] = useState<ProductionWorkload[]>([]);
+  const [sample, setSample] = useState('');
+  const [err, setErr] = useState('');
+  const [tab, setTab] = useState(
+    initialView === 'restore' ? 'restore' : initialView === 'diagnosis' ? 'diagnosis' : 'runtime'
+  );
+  const [snaps, setSnaps] = useState<SpaceSnapshot[]>();
+  const [snapFailed, setSnapFailed] = useState(false);
+  const [topology, setTopology] = useState<SpaceTopology>();
+  const [change, setChange] = useState<ProductionChange>();
+  const [counts, setCounts] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState('');
+  const [watch, setWatch] = useState<ProductionChange>();
+  const seq = useRef(0);
+  const fetchWorkloads = useCallback(async () => {
+    const n = ++seq.current;
+    try {
+      const res = await api.productionWorkloads(space.id);
+      if (n !== seq.current) return;
+      setItems(res.items || []);
+      setSample(res.sampledAt);
+      setErr('');
+      return res.items;
+    } catch (e) {
+      if (n === seq.current) {
+        setErr(productionMessage(e, zh));
+        setItems([]);
+        setSample('');
+      }
+    }
+  }, [space.id, zh]);
+
+  useEffect(() => {
+    let active = true;
+    fetchWorkloads();
+    setSnapFailed(false);
+    setSnaps(undefined);
+    setTopology(undefined);
+    api
+      .listSpaceSnapshots(space.id)
+      .then((data) => {
+        if (active) setSnaps(data.items || []);
+      })
+      .catch(() => {
+        if (active) setSnapFailed(true);
+      });
+    api
+      .spaceTopology(space.id)
+      .then((data) => {
+        if (active) setTopology(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      seq.current++;
+    };
+  }, [space.id, refresh, fetchWorkloads]);
+
+  useEffect(() => {
+    if (!watch) return;
+    let active = true,
+      attempts = 0;
+    let timer: number;
+    const check = async () => {
+      const result = await fetchWorkloads();
+      if (!active) return;
+      const target =
+        watch.action === 'restore' ? result : result?.filter((i) => i.kind === watch.kind && i.name === watch.name);
+      if (
+        target?.length &&
+        target.every((i) => i.status === 'ready' && (watch.action !== 'scale' || i.desired === watch.replicas))
+      ) {
+        setNotice(zh ? '副本已就绪。请继续验证实际业务访问。' : 'Replicas ready. Verify business availability.');
+        setWatch(undefined);
+      } else if (++attempts >= 24) {
+        setNotice(
+          zh
+            ? '两分钟内未确认就绪，请检查事件和日志。'
+            : 'Readiness not confirmed in two minutes. Check events and logs.'
+        );
+        setWatch(undefined);
+      } else timer = window.setTimeout(check, 5000);
+    };
+    timer = window.setTimeout(check, 5000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [watch, fetchWorkloads, zh]);
+  const started = (requested: boolean, op: ProductionChange) => {
+    setChange(undefined);
+    setCounts({});
+    setNotice(
+      requested
+        ? zh
+          ? '已提交给管理员或运维审批。'
+          : 'Request sent to administrators and operators.'
+        : zh
+          ? '配置已下发，正在检查副本就绪情况。'
+          : 'Change submitted. Checking replicas.'
+    );
+    if (!requested) setWatch(op);
+    update();
+  };
+  const entries = topology?.nodes?.filter((n) => n.layer === 'entry') || [];
+  const tabs = [
+    ['runtime', zh ? '运行情况' : 'Runtime'],
+    ['diagnosis', zh ? '诊断与日志' : 'Events & logs'],
+    ['restore', zh ? '配置恢复' : 'Restore'],
+  ];
+  return (
+    <div className="space-y-4 text-sm">
+      <div className="kb-card p-4 space-y-3">
+        <SpaceMeta space={space} />
+        <div className="flex flex-wrap gap-3 items-center justify-between">
+          <div className="space-y-1">
+            {tracks.map((t) => {
+              const rel = [...(t.releases || [])]
+                .filter((v) => v.prodDeployedAt)
+                .sort((a, b) => (b.prodDeployedAt || '').localeCompare(a.prodDeployedAt || ''))[0];
+              return (
+                <p key={t.id} className="break-words">
+                  {t.name} ·{' '}
+                  {rel
+                    ? [
+                        rel.version,
+                        formatTime(rel.prodDeployedAt!),
+                        '@' + (rel.prodDeployedBy || '—'),
+                        rel.prodStatus === 'rolled_back'
+                          ? zh
+                            ? '已恢复配置'
+                            : 'Configuration restored'
+                          : zh
+                            ? '已下发'
+                            : 'Applied',
+                      ].join(' · ')
+                    : zh
+                      ? '暂无生产发布记录'
+                      : 'No production release yet'}
+                </p>
+              );
+            })}
+            {!tracks.length && (
+              <p>
+                {zh
+                  ? '未关联发布通道，以下为集群实况。'
+                  : 'No linked release track. Live workloads are shown below.'}
+              </p>
+            )}
+            <p className="text-slate-600 dark:text-zinc-300">
+              {zh ? '业务访问未验证' : 'Business availability unverified'} ·{' '}
+              {topology
+                ? (zh ? '访问入口 ' : 'Routes ') + entries.length
+                : zh
+                  ? '入口信息暂不可用'
+                  : 'Route status unavailable'}
+            </p>
+            {entries.map((n) => (
+              <div className="break-all" key={n.id}>
+                {n.name} · {n.status} · {n.accessUrl || n.detail}
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <a className="kb-btn-secondary" href={'#/spaces/' + space.id}>
+              {zh ? '空间详情' : 'Space'}
+            </a>
+            <a className="kb-btn-secondary" href={'#/audit?space=' + space.id}>
+              {zh ? '操作审计' : 'Audit'}
+            </a>
+            <a className="kb-btn-secondary" href="#/releases">
+              {zh ? '版本发布' : 'Releases'}
+            </a>
+          </div>
+        </div>
+      </div>
+      <div className="flex gap-2 flex-wrap">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            aria-pressed={tab === id}
+            className={tab === id ? 'kb-btn-primary' : 'kb-btn-secondary'}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {notice && (
+        <div
+          role="status"
+          className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200"
+        >
+          {notice}{' '}
+          <a className="underline" href="#/approvals/history">
+            {zh ? '查看申请记录' : 'Review history'}
+          </a>
+        </div>
+      )}
+      {err && (
+        <p className="text-rose-600 dark:text-rose-300" role="alert">
+          {err}
+        </p>
+      )}
+      {!canExecute && (
+        <p className="text-slate-600 dark:text-zinc-300">
+          {zh
+            ? '团队负责人可预览并提交变更申请，管理员或运维审批后执行。'
+            : 'Team leads can request changes. Administrators or operators review and execute.'}
+        </p>
+      )}
+      {tab === 'runtime' && (
+        <>
+          <div className="flex justify-between gap-2 items-center flex-wrap">
+            <h2 className="font-semibold">{zh ? '生产工作负载' : 'Production workloads'}</h2>
+            <span className="text-xs text-slate-600 dark:text-zinc-300">
+              {sample ? (zh ? '采集于 ' : 'As of ') + formatTime(sample) : !err && (zh ? '正在采集…' : 'Loading…')}
+            </span>
+          </div>
+          {!items.length && sample && (
+            <p>
+              {zh ? '当前空间没有可管理的 Deployment 或 StatefulSet。' : 'No supported workloads in this space.'}
+            </p>
+          )}
+          {items.map((w) => {
+            const key = w.kind + '/' + w.name;
+            const next = Number(counts[key] ?? w.desired);
+            const disabled = Boolean(watch || w.managedBy);
+            return (
+              <article className="kb-card p-5 space-y-3" key={key}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex gap-2 items-center">
+                    <Box size={17} />
+                    <strong className="break-all">{w.name}</strong>
+                    <small>{w.kind}</small>
+                  </div>
+                  <Status item={w} />
+                </div>
+                <div className="text-xs break-all font-mono text-slate-600 dark:text-zinc-300">
+                  {w.images?.join(', ')}
+                </div>
+                <div>
+                  {zh ? '已更新' : 'Updated'} {w.updated} · {zh ? '可用' : 'Available'} {w.available} ·{' '}
+                  {zh ? '期望' : 'Desired'} {w.desired}
+                </div>
+                {w.managedBy ? (
+                  <p>
+                    {zh
+                      ? '此对象由外部控制器管理，请在来源系统修改。'
+                      : 'Change this resource in its owning controller.'}{' '}
+                    {w.managedBy}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-3 items-center border-t pt-3 border-slate-200 dark:border-white/10">
+                    <button
+                      className="kb-btn-secondary"
+                      disabled={disabled || !!w.restartBlocked || w.desired < 1}
+                      onClick={() => setChange({ action: 'restart', kind: w.kind, name: w.name })}
+                    >
+                      <RefreshCw size={15} />
+                      {zh ? '预览滚动重启' : 'Preview restart'}
+                    </button>
+                    <label className="flex gap-2 items-center">
+                      {zh ? '目标副本数' : 'Target replicas'}
+                      <input
+                        type="number"
+                        className="kb-input !w-24"
+                        min={1}
+                        max={space.quota?.maxPods || undefined}
+                        step={1}
+                        value={counts[key] ?? w.desired}
+                        onChange={(e) => setCounts({ ...counts, [key]: e.target.value })}
+                      />
+                    </label>
+                    <button
+                      className="kb-btn-secondary"
+                      disabled={disabled || !Number.isInteger(next) || next === w.desired || next < 1}
+                      onClick={() => setChange({ action: 'scale', kind: w.kind, name: w.name, replicas: next })}
+                    >
+                      {zh ? '预览调整' : 'Preview scaling'}
+                    </button>
+                    <button
+                      className="text-indigo-700 dark:text-indigo-300 hover:underline"
+                      onClick={() => setTab('diagnosis')}
+                    >
+                      {zh ? '查看诊断' : 'Diagnostics'}
+                    </button>
+                  </div>
+                )}
+                {!!w.restartBlocked && (
+                  <p>
+                    {zh
+                      ? '当前更新策略或暂停状态不支持滚动重启。'
+                      : 'Rolling restart unavailable with the current strategy or pause state.'}
+                  </p>
+                )}
+              </article>
+            );
+          })}
+        </>
+      )}
+      {tab === 'diagnosis' && <Diagnostics space={space} refresh={refresh} />}
+      {tab === 'restore' && (
+        <div className="kb-card p-5 space-y-4">
+          <h2 className="font-semibold flex gap-2 items-center">
+            <History size={17} />
+            {zh ? '空间配置快照' : 'Space configuration snapshots'}
+          </h2>
+          <p className="text-amber-800 dark:text-amber-200">
+            {zh
+              ? '此操作影响整个空间内快照列出的对象，不会恢复数据库、卷数据、密钥或路由。'
+              : 'Snapshots affect the listed objects across this space. They do not restore databases, volumes, secrets or routes.'}
+          </p>
+          {snapFailed ? (
+            <p role="alert">{zh ? '无法核对快照，请刷新重试。' : 'Unable to read snapshots.'}</p>
+          ) : !snaps ? (
+            <p>{zh ? '正在检查…' : 'Checking…'}</p>
+          ) : !snaps.length ? (
+            <p>
+              {zh
+                ? '没有可恢复的快照，请核对历史版本或准备重新发布。'
+                : 'No snapshot available. Review previous releases.'}
+            </p>
+          ) : (
+            snaps.map((snap) => {
+              const rel = tracks
+                .flatMap((t) => t.releases)
+                .find((r) => r.prodPreSnapshotId === snap.id && r.prodStatus === 'deployed');
+              return (
+                <div
+                  key={snap.id}
+                  className="flex items-center justify-between gap-3 py-3 flex-wrap border-t border-slate-200 dark:border-white/10"
+                >
+                  <div>
+                    <strong className="break-words">{snap.label}</strong>
+                    <p>
+                      {formatTime(snap.createdAt)} · {snap.resourceCount} {zh ? '项配置' : 'objects'}
+                    </p>
+                  </div>
+                  {snap.resourceCount > 0 ? (
+                    <button
+                      className="kb-btn-secondary"
+                      disabled={!!watch}
+                      onClick={() => setChange({ action: 'restore', snapshotId: snap.id, releaseId: rel?.id })}
+                    >
+                      <RotateCcw size={15} />
+                      {zh ? '预览恢复范围' : 'Review restore scope'}
+                    </button>
+                  ) : (
+                    <span>{zh ? '空快照，无法恢复' : 'Empty snapshot. Restore unavailable.'}</span>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+      {change && (
+        <ProductionReview
+          space={space}
+          canExecute={canExecute}
+          change={change}
+          onClose={() => setChange(undefined)}
+          onDone={started}
+        />
+      )}
+    </div>
+  );
+}
+
+function Diagnostics({ space, refresh }: { space: Space; refresh: number }) {
+  const zh = useI18n().lang === 'zh';
+  const [report, setReport] = useState<SpaceDiagnosis>();
+  const [pods, setPods] = useState<ResourceItem[]>([]);
+  const [pod, setPod] = useState('');
+  const [logs, setLogs] = useState('');
+  const [error, setError] = useState(false);
+  const [read, setRead] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    setReport(undefined);
+    setPod('');
+    setLogs('');
+    setPods([]);
+    Promise.all([api.spaceDiagnose(space.id), api.listClusterResources(space.clusterId, space.namespace)])
+      .then(([r, resources]) => {
+        if (active) {
+          setReport(r);
+          setPods((resources.items || []).filter((i) => i.kind === 'Pod' && i.namespace === space.namespace));
+        }
+      })
+      .catch(() => {
+        if (active) setError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [space.id, space.clusterId, space.namespace, refresh]);
+  useEffect(() => {
+    if (!pod) return;
+    let active = true;
+    setLogs(zh ? '读取中…' : 'Loading…');
+    api
+      .getPodLogs(space.clusterId, space.namespace, pod, 150)
+      .then((res) => {
+        if (active) setLogs(res.logs || (zh ? '暂无日志' : 'No logs'));
+      })
+      .catch(() => {
+        if (active)
+          setLogs(
+            zh ? '未能读取日志，请核对实例状态和权限。' : 'Logs unavailable. Check pod status and permissions.'
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [space.clusterId, space.namespace, pod, read, zh]);
+  if (error)
+    return <p role="alert">{zh ? '无法完整采集当前空间的实例与事件。' : 'Could not load instances and events.'}</p>;
+  if (!report) return <p>{zh ? '正在采集事件…' : 'Loading events…'}</p>;
+  return (
+    <section className="kb-card p-5 space-y-3">
+      <h2 className="font-semibold">{zh ? '空间内实例与事件' : 'Space instances and events'}</h2>
+      <p>
+        {zh ? '就绪实例' : 'Ready pods'} {report.readyPods}/{report.totalPods} · {zh ? '告警事件' : 'Warnings'}{' '}
+        {report.warningEvents?.length || 0} · {formatTime(report.diagnosedAt)}
+      </p>
+      {report.unhealthyPods?.map((p, i) => (
+        <p className="break-all text-amber-800 dark:text-amber-300" key={i}>
+          {p.podName} · {p.issue} · {p.restartCount} {zh ? '次重启' : 'restarts'}
+        </p>
+      ))}
+      {report.warningEvents?.map((e, i) => (
+        <div key={i} className="flex items-start gap-2 break-words">
+          <AlertTriangle className="shrink-0" size={15} />
+          <span>
+            {e.object} · {e.reason} · {e.message}
+          </span>
+        </div>
+      ))}
+      {report.services?.map((s) => (
+        <div key={s.serviceName}>
+          {s.serviceName} · {s.readyCount} {zh ? '个就绪后端' : 'ready endpoints'}
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-2 items-center">
+        <label className="grow min-w-0">
+          {zh ? '实例日志' : 'Pod logs'}
+          <select className="kb-input mt-1 w-full" value={pod} onChange={(e) => setPod(e.target.value)}>
+            <option value="">{zh ? '选择当前空间的实例' : 'Select a pod in this space'}</option>
+            {pods.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="kb-btn-secondary self-end"
+          disabled={!pod}
+          onClick={() => setRead((n) => n + 1)}
+        >
+          {zh ? '刷新日志' : 'Refresh logs'}
+        </button>
+      </div>
+      {!!pod && (
+        <pre className="max-h-80 overflow-auto text-xs rounded-xl p-4 bg-slate-950 text-slate-100">{logs}</pre>
+      )}
+    </section>
+  );
+}

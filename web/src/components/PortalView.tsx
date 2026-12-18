@@ -33,6 +33,11 @@ interface Props {
 export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
+  const zh = lang === 'zh';
+  const roles: Record<string, string> = {
+    admin: '管理员', ops: '运维', lead: '团队负责人', dev: '开发', qa: '测试', pm: '产品经理',
+  };
+  const roleLabel = (role: string) => zh ? roles[role] || role : role.toUpperCase();
 
   const [portalData, setPortalData] = useState<PortalMeResponse | null>(null);
   const [checking, setChecking] = useState(true);
@@ -155,6 +160,8 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
     setPortalData(null);
   };
 
+  const canCreateTemplate = portalData && ['admin', 'ops', 'lead'].includes(portalData.user.role);
+  const myGrants = portalData?.myTokens.filter((tk) => !tk.revoked) || [];
   const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<INVITE_CODE>'} --username ${portalData?.user?.username || 'alice'} --space my-app`;
 
   return (
@@ -174,11 +181,13 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={onBackToConsole} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
-            <ArrowLeft className="w-3.5 h-3.5" />
-            {t.portal.backConsole}
-          </button>
-          <button onClick={toggleTheme} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+          {(!portalData || canCreateTemplate) && (
+            <button onClick={onBackToConsole} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              <ArrowLeft className="w-3.5 h-3.5" />
+              {t.portal.backConsole}
+            </button>
+          )}
+          <button aria-label={theme === 'light' ? t.nav.themeDark : t.nav.themeLight} onClick={toggleTheme} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
           </button>
           <button onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
@@ -186,7 +195,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
             {lang === 'zh' ? 'EN' : '中文'}
           </button>
           {portalData && (
-            <button onClick={handleLogout} className="kb-btn-secondary py-1.5 px-2.5 text-xs text-rose-600">
+            <button aria-label={t.nav.logout} onClick={handleLogout} className="kb-btn-secondary py-1.5 px-2.5 text-xs text-rose-600">
               <LogOut className="w-3.5 h-3.5" />
             </button>
           )}
@@ -196,14 +205,16 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
         {/* Hero Banner */}
         <div className="text-center space-y-2 max-w-2xl mx-auto">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/25">
-            <Sparkles className="w-3.5 h-3.5" />
-            {t.portal.badge}
-          </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             {t.portal.title}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400">{t.portal.subtitle}</p>
+          {(!portalData || portalData.templates.length > 0) && (
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400">
+              {!portalData ? t.portal.subtitle : zh
+                ? '选择模板申请开发环境，按接入配置连接开发工具。'
+                : 'Choose a template to request an environment, then connect your development tools.'}
+            </p>
+          )}
         </div>
 
         {checking ? (
@@ -222,8 +233,10 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   }`}
                 >
                   {inviteInfo.valid
-                    ? `Team: ${inviteInfo.teamName} · Role: ${inviteInfo.role.toUpperCase()} · ${inviteInfo.templateCount} sandbox template(s) ready`
-                    : 'Invite code expired or usage limit reached'}
+                    ? zh
+                      ? `团队 ${inviteInfo.teamName} · 角色 ${roleLabel(inviteInfo.role)} · 可用模板 ${inviteInfo.templateCount} 个`
+                      : `Team: ${inviteInfo.teamName} · Role: ${roleLabel(inviteInfo.role)} · Templates: ${inviteInfo.templateCount}`
+                    : zh ? '邀请码已过期或达到使用上限，请联系团队管理员。' : 'Invite code expired or usage limit reached'}
                 </div>
               )}
               {errMsg && (
@@ -255,7 +268,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                 <div>
                   <label className="kb-label">{t.portal.displayName}</label>
                   <input
-                    placeholder="Alice (PM)"
+                    placeholder={zh ? '张三' : 'Alice (PM)'}
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     className="kb-input"
@@ -265,7 +278,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   <label className="kb-label">{t.portal.password}</label>
                   <input
                     type="password"
-                    placeholder="Min 6 chars (optional)"
+                    placeholder={zh ? '至少 6 个字符，选填' : 'Min 6 chars (optional)'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="kb-input"
@@ -287,23 +300,32 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400">
-                  Team: {portalData.team?.name || portalData.user.teamId} · Role: {portalData.user.role}
+                  {t.common.team} {portalData.team?.name || portalData.user.teamId || '—'} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
                 </div>
               </div>
-              <div className="flex items-center gap-2 text-xs kb-mono bg-slate-100 dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10">
-                <Terminal className="w-3.5 h-3.5 text-indigo-500" />
-                <span className="truncate max-w-xs sm:max-w-md">{cliExample}</span>
-                <button
-                  onClick={async () => {
-                    await copyToClipboard(cliExample);
-                    setCopiedCli(true);
-                    setTimeout(() => setCopiedCli(false), 1800);
-                  }}
-                  className="text-indigo-600 dark:text-indigo-400 cursor-pointer"
-                >
-                  {copiedCli ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+              {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
+                <details className="min-w-0 max-w-full text-xs text-slate-600 dark:text-zinc-300">
+                  <summary className="cursor-pointer">
+                    <Terminal className="inline w-3.5 h-3.5 text-indigo-500 mx-1" />
+                    {t.portal.cliTip}
+                  </summary>
+                  <p className="my-2">{zh ? '请将示例中的邀请码、用户名和空间名称替换为实际值。' : 'Replace the invite code, username and space name with your own values.'}</p>
+                  <div className="flex items-center gap-2 text-xs kb-mono bg-slate-100 dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10">
+                    <span className="break-all">{cliExample}</span>
+                    <button
+                      aria-label={copiedCli ? t.common.copied : t.common.copy}
+                      onClick={async () => {
+                        await copyToClipboard(cliExample);
+                        setCopiedCli(true);
+                        setTimeout(() => setCopiedCli(false), 1800);
+                      }}
+                      className="text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                    >
+                      {copiedCli ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </details>
+              )}
             </div>
 
             {errMsg && (
@@ -316,6 +338,77 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               <HolographicAccessCard pack={issuedPack} onClose={() => setIssuedPack(null)} />
             )}
 
+            {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="kb-card p-5 space-y-3">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-indigo-500" />
+                    {t.portal.mySandboxes} ({portalData.mySpaces.length})
+                  </h3>
+                  {portalData.mySpaces.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4">{zh ? '暂无开发环境' : 'No development environments yet.'}</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {portalData.mySpaces.map((sp) => (
+                        <div
+                          key={sp.id}
+                          className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between"
+                        >
+                          <div>
+                            <div className="text-sm font-semibold">{sp.name}</div>
+                            <div className="text-[11px] kb-mono text-slate-500">
+                              {sp.clusterName || sp.clusterId} · {t.common.namespace} {sp.namespace}
+                              {sp.ttlExpiresAt && (
+                                <div>{zh ? '到期时间' : 'Expires'} {formatTime(sp.ttlExpiresAt)}</div>
+                              )}
+                            </div>
+                          </div>
+                          <span className="text-[10px] kb-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                            {sp.quota.cpuLimit} CPU / {sp.quota.memoryLimit}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="kb-card p-5 space-y-3">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-cyan-500" />
+                    {zh ? '我的接入授权' : 'My access grants'} ({myGrants.length})
+                  </h3>
+                  {myGrants.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-4">{zh ? '暂无接入授权' : 'No access grants yet.'}</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {myGrants.map((tk) => (
+                        <div
+                          key={tk.id}
+                          className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold truncate">{tk.name}</div>
+                            <div className="text-[11px] kb-mono text-slate-500">
+                              {tk.spaceName || tk.namespace} · {tk.expiresAt
+                                ? `${zh ? '到期时间' : 'Expires'} ${formatTime(tk.expiresAt)}`
+                                : zh ? '长期有效' : 'No expiry'}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => handleRenew(tk.id)}
+                            className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                          >
+                            <RotateCw className="w-3 h-3" />
+                            {t.portal.renewToken}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Self-Service Sandbox Vending */}
             <SpotlightCard className="p-5">
               <div className="space-y-4">
@@ -325,8 +418,22 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                 </div>
 
                 {portalData.templates.length === 0 ? (
-                  <div className="text-xs text-slate-500 dark:text-zinc-400 py-4">
-                    No Space Templates configured yet. Ask your administrator to create one under Teams & Access → Space Templates.
+                  <div className="space-y-2 text-sm text-slate-600 dark:text-zinc-300">
+                    <p>{zh ? '当前团队还没有可申请的开发环境。' : 'Your team has no development environments available to request.'}</p>
+                    {canCreateTemplate ? (
+                      <a href="#/teams/templates" className="kb-btn-primary">
+                        {zh ? '前往创建模板' : 'Create a template'}
+                      </a>
+                    ) : (
+                      <p>
+                        {zh ? '请联系团队管理员创建模板。' : 'Ask your team administrator to create a template.'}
+                        {(portalData.team?.approverName || portalData.team?.approverContact) && (
+                          <span className="block mt-1 break-words">
+                            {zh ? '团队审批人' : 'Team approver'} {[portalData.team.approverName, portalData.team.approverContact].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <form onSubmit={handleVend} className="space-y-4">
@@ -348,9 +455,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                             <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">{tpl.description || tpl.clusterName}</div>
                             <div className="flex flex-wrap gap-1.5 mt-2 text-[10px] kb-mono text-indigo-700 dark:text-indigo-300">
                               <span>CPU {tpl.quota.cpuLimit}</span>
-                              <span>· Mem {tpl.quota.memoryLimit}</span>
-                              <span>· TTL {tpl.ttlDays}d</span>
-                              <span>· Max {tpl.maxActivePerMember}</span>
+                              <span>· {zh ? '内存' : 'Memory'} {tpl.quota.memoryLimit}</span>
+                              <span>· {zh ? `有效期 ${tpl.ttlDays} 天` : `TTL ${tpl.ttlDays}d`}</span>
+                              <span>· {zh ? `每人最多 ${tpl.maxActivePerMember} 个` : `Max ${tpl.maxActivePerMember} per member`}</span>
                             </div>
                           </button>
                         );
@@ -359,19 +466,19 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                       <div>
-                        <label className="kb-label">Sandbox App Name *</label>
+                        <label className="kb-label">{zh ? '应用名称' : 'Application name'} *</label>
                         <input
                           required
-                          placeholder="e.g. demo-crm"
+                          placeholder={zh ? '例如 demo-crm' : 'e.g. demo-crm'}
                           value={sandboxName}
                           onChange={(e) => setSandboxName(e.target.value)}
                           className="kb-input"
                         />
                       </div>
                       <div>
-                        <label className="kb-label">Description (optional)</label>
+                        <label className="kb-label">{zh ? '用途说明（选填）' : 'Description (optional)'}</label>
                         <input
-                          placeholder="Prototype for Q3 review"
+                          placeholder={zh ? '例如 产品原型评审' : 'Prototype for Q3 review'}
                           value={sandboxDesc}
                           onChange={(e) => setSandboxDesc(e.target.value)}
                           className="kb-input"
@@ -386,73 +493,6 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                 )}
               </div>
             </SpotlightCard>
-
-            {/* My Active Sandboxes & Tokens */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="kb-card p-5 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-indigo-500" />
-                  {t.portal.mySandboxes} ({portalData.mySpaces.length})
-                </h3>
-                {portalData.mySpaces.length === 0 ? (
-                  <div className="text-xs text-slate-400 py-4">{t.common.empty}</div>
-                ) : (
-                  <div className="space-y-2">
-                    {portalData.mySpaces.map((sp) => (
-                      <div
-                        key={sp.id}
-                        className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between"
-                      >
-                        <div>
-                          <div className="text-sm font-semibold">{sp.name}</div>
-                          <div className="text-[11px] kb-mono text-slate-500">
-                            ns/{sp.namespace} · {sp.clusterName}
-                          </div>
-                        </div>
-                        <span className="text-[10px] kb-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                          {sp.quota.cpuLimit} CPU / {sp.quota.memoryLimit}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="kb-card p-5 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-cyan-500" />
-                  My AI Access Tokens ({portalData.myTokens.filter((tk) => !tk.revoked).length})
-                </h3>
-                {portalData.myTokens.filter((tk) => !tk.revoked).length === 0 ? (
-                  <div className="text-xs text-slate-400 py-4">{t.common.empty}</div>
-                ) : (
-                  <div className="space-y-2">
-                    {portalData.myTokens
-                      .filter((tk) => !tk.revoked)
-                      .map((tk) => (
-                        <div
-                          key={tk.id}
-                          className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold truncate">{tk.name}</div>
-                            <div className="text-[11px] kb-mono text-slate-500">
-                              ns/{tk.namespace} · {tk.tokenPrefix} · {tk.expiresAt ? formatTime(tk.expiresAt) : '∞'}
-                            </div>
-                          </div>
-                          <button
-                            onClick={() => handleRenew(tk.id)}
-                            className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
-                          >
-                            <RotateCw className="w-3 h-3" />
-                            {t.portal.renewToken}
-                          </button>
-                        </div>
-                      ))}
-                  </div>
-                )}
-              </div>
-            </div>
           </div>
         )}
       </main>

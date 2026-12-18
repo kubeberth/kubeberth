@@ -103,6 +103,8 @@ export interface Cluster {
 }
 
 export interface Space {
+  environment?: string;
+  productionReasons?: string[] | null;
   id: string;
   clusterId: string;
   clusterName?: string;
@@ -124,6 +126,7 @@ export interface Space {
   ttlExpiresAt?: string;
   sourceRef?: string;
   ownerUsername?: string;
+  ownerMemberId?: string;
   createdAt: string;
 }
 
@@ -256,13 +259,49 @@ export interface IssueTokenResponse {
   mcpUrl: string;
 }
 
+export interface ProductionWorkload {
+  kind: 'Deployment' | 'StatefulSet';
+  name: string;
+  images: string[];
+  desired: number;
+  ready: number;
+  updated: number;
+  available: number;
+  generation: number;
+  observedGeneration: number;
+  status: 'stopped' | 'updating' | 'not_ready' | 'ready';
+  managedBy?: string;
+  restartBlocked?: string;
+}
+
+export type ProductionChange =
+  | { action: 'restart'; kind: ProductionWorkload['kind']; name: string }
+  | { action: 'scale'; kind: ProductionWorkload['kind']; name: string; replicas: number }
+  | { action: 'restore'; snapshotId: string; releaseId?: string };
+
+export interface ProductionPlan {
+  change: ProductionChange;
+  revision: string;
+  objects: string[];
+  workload?: ProductionWorkload;
+  snapshotLabel?: string;
+}
+export interface ProductionInput {
+  change: ProductionChange;
+  revision: string;
+  reason: string;
+}
+
 export interface ResourceRequest {
+  change?: ProductionChange;
+  previewRevision?: string;
+  executionReason?: string;
   taskId?: string;
   taskTokenId?: string;
   id: string;
-  type: 'storage' | 'route' | 'nodeport' | 'quota' | 'release_prod';
+  type: 'storage' | 'route' | 'nodeport' | 'quota' | 'release_prod' | 'production_change';
   protocol?: 'http' | 'tcp';
-  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'executing' | 'failed';
   riskTier?: 'green' | 'yellow' | 'red';
   autoApproved?: boolean;
   leaseHours?: number;
@@ -401,6 +440,8 @@ export interface AuditTaskDetail {
 }
 
 export interface AuditEvent {
+  source?: string;
+  requestId?: string;
   taskId?: string;
   tokenId: string;
   id: number;
@@ -432,6 +473,8 @@ export interface StaticPVInfo {
 }
 
 export interface StorageLedgerItem {
+  requestedCapacity?: string;
+  pendingReason?: string;
   clusterId: string;
   clusterName: string;
   spaceId?: string;
@@ -856,6 +899,7 @@ export const api = {
     return req<{ items: Space[] }>(`/spaces${qs ? `?${qs}` : ''}`);
   },
   createSpace: (body: {
+    environment?: string;
     clusterId: string;
     teamId: string;
     name: string;
@@ -872,6 +916,7 @@ export const api = {
   updateSpace: (
     id: string,
     body: {
+      environment?: string;
       name?: string;
       description?: string;
       teamId?: string;
@@ -884,6 +929,14 @@ export const api = {
     }
   ) => req<Space>(`/spaces/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSpace: (id: string) => req(`/spaces/${id}`, { method: 'DELETE' }),
+  productionWorkloads: (id: string) =>
+    req<{items: ProductionWorkload[]; sampledAt: string}>(`/spaces/${id}/production`),
+  previewProduction: (id: string, change: ProductionChange) =>
+    req<ProductionPlan>(`/spaces/${id}/production/preview`, { method: 'POST', body: JSON.stringify({ change }) }),
+  executeProduction: (id: string, body: ProductionInput) =>
+    req<{operationId: string; appliedResources: number; workload?: ProductionWorkload}>(`/spaces/${id}/production/execute`, { method: 'POST', body: JSON.stringify(body) }),
+  requestProduction: (id: string, body: ProductionInput) =>
+    req<ResourceRequest>(`/spaces/${id}/production/requests`, { method: 'POST', body: JSON.stringify(body) }),
   spaceTopology: (id: string) => req<SpaceTopology>(`/spaces/${id}/topology`),
   spaceDiagnose: (id: string) => req<SpaceDiagnosis>(`/spaces/${id}/diagnose`),
   allocateSpaceVolume: (id: string, body: { claimName: string; size: string; storageClass?: string; staticPvName?: string }) =>

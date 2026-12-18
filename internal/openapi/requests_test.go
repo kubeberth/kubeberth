@@ -16,7 +16,7 @@ func postAs(t *testing.T, handler http.HandlerFunc, preset string, frozen bool, 
 	tc := &tokenContext{
 		Token:   &store.KubeconfigToken{Permissions: store.PermissionsFromPreset(preset)},
 		Cluster: &store.Cluster{ID: "dev", Env: "dev", PoolConfig: store.DefaultClusterPoolConfig()},
-		Space:   &store.Space{ID: "app", Frozen: frozen},
+		Space:   &store.Space{ID: "app", ClusterID: "dev", Frozen: frozen},
 	}
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	w := httptest.NewRecorder()
@@ -60,5 +60,23 @@ func TestBuildRequiresAppName(t *testing.T) {
 	w := postAs(t, h.handleCreateBuild, "deploy", false, `{"gitUrl":"https://example.org/repo.git","appName":" "}`)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "appName") {
 		t.Fatalf("got HTTP %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestSharedProductionTargetNeverAutoApproved(t *testing.T) {
+	repo := store.NewMemoryStore()
+	defer repo.Close()
+	ctx := context.Background()
+	h := NewHandler(repo, nil, nil, nil, nil, "")
+	if err := repo.CreateReleaseTrack(ctx, &store.ReleaseTrack{ID: "r", ProdSpaceID: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	w := postAs(t, h.handleCreateRequest, "deploy", false, `{"type":"storage","volumeName":"test","size":"1Gi"}`)
+	var result struct{ RiskTier, Status string }
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.RiskTier != "red" || result.Status != "pending" {
+		t.Fatalf("unexpected production policy %d %v", w.Code, result)
+	}
+	if w := postAs(t, h.handleCreateBuild, "deploy", false, `{}`); w.Code != 403 {
+		t.Fatalf("production build allowed: %d", w.Code)
 	}
 }

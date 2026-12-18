@@ -998,6 +998,10 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "target cluster not found")
 		return
 	}
+	if store.ProductionEnv(cluster.Env) {
+		writeErr(w, 403, "self-service environments require a non-production cluster")
+		return
+	}
 	member, err := s.store.GetMemberByID(r.Context(), me.UserID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "member not found")
@@ -1128,6 +1132,13 @@ func (s *Server) handlePortalRenewToken(w http.ResponseWriter, r *http.Request) 
 	sp, err := s.store.GetSpace(r.Context(), oldTok.SpaceID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	if oldTok.Revoked || oldTok.TeamID != sp.TeamID || oldTok.ClusterID != sp.ClusterID || oldTok.Namespace != sp.Namespace {
+		writeErr(w, 403, "cannot renew a revoked or moved grant")
+		return
+	}
+	if !s.checkGrant(w, r, sp, member, oldTok.Permissions) {
 		return
 	}
 	cluster, err := s.store.GetCluster(r.Context(), sp.ClusterID)
@@ -1342,7 +1353,7 @@ func (s *Server) handleOffboardMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "member not found")
 		return
 	}
-	if isTeamLead(me) && m.TeamID != me.TeamID {
+	if isTeamLead(me) && (m.TeamID != me.TeamID || me.TeamID == "" || m.Role == "admin" || m.Role == "ops") {
 		writeErr(w, http.StatusForbidden, "team lead can only offboard members in their own team")
 		return
 	}

@@ -259,6 +259,8 @@ func (s *Server) installParsedPlugin(
 			return nil, fmt.Errorf("connect cluster %s: %w", cl.Name, err)
 		}
 
+		registryPort := ""
+		isRegistry := entry.ID == "local-registry" || entry.Name == "local-registry"
 		for _, mRef := range entry.Manifests {
 			var rawYAML string
 			if mRef.Path != "" {
@@ -282,6 +284,12 @@ func (s *Server) installParsedPlugin(
 			}
 			rawYAML = plugincenter.RewriteManifestImages(rawYAML, entry.Images, useChinaMirror)
 			rawYAML = plugincenter.ApplyConfigOverrides(rawYAML, cfg)
+			if isRegistry && mRef.Path == "manifests/install.yaml" {
+				rawYAML, registryPort, err = plugincenter.ConfigureRegistryPort(rawYAML, cfg["servicePort"])
+				if err != nil {
+					return nil, err
+				}
+			}
 			resList, err := plugincenter.ApplyYAMLManifests(ctx, cc.RestConfig, rawYAML, entry.TargetNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("apply plugin manifest (%s%s): %w", mRef.Path, mRef.URL, err)
@@ -290,19 +298,34 @@ func (s *Server) installParsedPlugin(
 		}
 
 		// Auto-register in-cluster Zot Registry when `local-registry` plugin is installed!
-		if entry.ID == "local-registry" || entry.Name == "local-registry" {
-			port := strings.TrimSpace(cfg["servicePort"])
-			if port == "" {
-				port = "5000"
+		if isRegistry {
+			if registryPort == "" {
+				return nil, fmt.Errorf("registry endpoint could not be verified")
 			}
-			regURL := fmt.Sprintf("kubeberth-registry.%s.svc.cluster.local:%s",
-				fallbackStr(entry.TargetNamespace, "kubeberth-system"), port)
-			regs, _ := s.store.ListRegistries(ctx)
+			host := fmt.Sprintf("kubeberth-registry.%s.svc.cluster.local:", fallbackStr(entry.TargetNamespace, "kubeberth-system"))
+			regURL := host + registryPort
+			regs, err := s.store.ListRegistries(ctx)
+			if err != nil {
+				return nil, err
+			}
 			exists := false
 			for _, rg := range regs {
-				if strings.Contains(rg.URL, "kubeberth-registry.") {
+				if rg.URL == regURL {
 					exists = true
-					autoRegisteredRegistry = rg.URL
+					autoRegisteredRegistry = regURL
+					break
+				}
+				if strings.HasPrefix(rg.URL, host) && rg.Description == "Auto-registered by KubeBerth local-registry (Zot) plugin" {
+					saved, err := s.store.GetRegistry(ctx, rg.ID)
+					if err != nil {
+						return nil, err
+					}
+					saved.URL = regURL
+					if err := s.store.UpdateRegistry(ctx, saved); err != nil {
+						return nil, err
+					}
+					exists = true
+					autoRegisteredRegistry = regURL
 					break
 				}
 			}
@@ -316,9 +339,10 @@ func (s *Server) installParsedPlugin(
 					IsDefault:   len(regs) == 0,
 					Description: "Auto-registered by KubeBerth local-registry (Zot) plugin",
 				}
-				if err := s.store.CreateRegistry(ctx, newReg); err == nil {
-					autoRegisteredRegistry = regURL
+				if err := s.store.CreateRegistry(ctx, newReg); err != nil {
+					return nil, err
 				}
+				autoRegisteredRegistry = regURL
 			}
 		}
 
@@ -465,6 +489,10 @@ func (s *Server) sweepAutoSleepSpaces(ctx context.Context) {
 		if isWithinAutoSleepWindow(nowHM, sched) {
 			cl, err := s.store.GetCluster(ctx, sp.ClusterID)
 			if err != nil {
+				continue
+			}
+			reasons, err := store.ProductionReasons(ctx, s.store, cl, sp)
+			if err != nil || len(reasons) > 0 {
 				continue
 			}
 			saved, err := s.k8sMgr.SleepSpace(ctx, cl, sp.Namespace)

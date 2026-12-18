@@ -7,18 +7,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
 
 // --- Cluster Pool Settings & Global Resource Pool Ledgers ---
 
 func (s *Server) handleUpdateClusterPoolConfig(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -252,6 +252,15 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []*store.ResourceRequest{}
 	}
+	if !isAdminOrOps(me) {
+		own := make([]*store.ResourceRequest, 0)
+		for _, it := range items {
+			if me.UserID != "" && it.MemberID == me.UserID {
+				own = append(own, it)
+			}
+		}
+		items = own
+	}
 	if q.Get("withHealth") == "true" {
 		clusterCache := map[string]*store.Cluster{}
 		for _, reqObj := range items {
@@ -297,6 +306,17 @@ func (s *Server) handleAdminCreateRequest(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "space not found")
 		return
 	}
+	if !canViewTeam(me, sp.TeamID) {
+		writeErr(w, 403, "space access denied")
+		return
+	}
+	if !isGlobalAdmin(me) {
+		p, err := s.protected(r.Context(), sp)
+		if err != nil || p {
+			writeErr(w, 403, "use a production change request")
+			return
+		}
+	}
 	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "cluster not found")
@@ -327,14 +347,23 @@ func (s *Server) handleAdminCreateRequest(w http.ResponseWriter, r *http.Request
 		Subdomain:   strings.ToLower(strings.TrimSpace(body.Subdomain)),
 		TargetQuota: body.TargetQuota,
 	}
- unlock, err := store.LockResourceOperations(r.Context(), s.store, c.ID)
- if err != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
- defer unlock()
- existing, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "")
- if err != nil { writeErr(w,http.StatusInternalServerError,"cannot check existing requests"); return }
- for _, ex := range existing {
-  if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, reqObj) { writeJSON(w,http.StatusOK,ex); return }
- }
+	unlock, err := store.LockResourceOperations(r.Context(), s.store, c.ID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
+		return
+	}
+	defer unlock()
+	existing, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "cannot check existing requests")
+		return
+	}
+	for _, ex := range existing {
+		if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, reqObj) {
+			writeJSON(w, http.StatusOK, ex)
+			return
+		}
+	}
 	if err := s.store.CreateResourceRequest(r.Context(), reqObj); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -352,15 +381,25 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
- initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
- if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
- unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
- if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
- defer unlock()
+	initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+	if lockErr != nil {
+		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+	if lockErr != nil {
+		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
+		return
+	}
+	defer unlock()
 
 	reqObj, err := s.store.GetResourceRequest(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	if (reqObj.Type == productionRequest || reqObj.Type == "release_prod") && !isGlobalAdmin(me) {
+		writeErr(w, 403, "production review requires administrator or operations role")
 		return
 	}
 	if reqObj.Status != "pending" {
@@ -372,6 +411,10 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if reqObj.Type == productionRequest {
+		s.approveProduction(w, r, reqObj)
+		return
+	}
 	var opts struct {
 		// Storage options
 		ClaimName    string `json:"claimName"`
@@ -400,21 +443,44 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
- // An approved allocation belongs to its original request/member. Do not let
- // an AlreadyExists response silently transfer its attribution to another user.
- if reqObj.Type == "storage" || reqObj.Type == "nodeport" {
-  allocated, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "approved")
-  if err != nil { writeErr(w,http.StatusInternalServerError,"cannot check existing allocations"); return }
-  candidate := *reqObj
-  if reqObj.Type == "storage" && strings.TrimSpace(opts.ClaimName) != "" { candidate.VolumeName = k8s.SanitizeName(opts.ClaimName) }
-  if reqObj.Type == "nodeport" && strings.TrimSpace(opts.ServiceName) != "" { candidate.ServiceName = strings.TrimSpace(opts.ServiceName) }
-  for _, ex := range allocated {
-   previous := *ex
-   previous.MemberID = candidate.MemberID
-   if previous.Type == "storage" && previous.ClaimName != "" { previous.VolumeName = previous.ClaimName }
-   if store.SameRequestTarget(&previous, &candidate) { writeErr(w,http.StatusConflict,"resource already allocated by another request"); return }
-  }
- }
+	if sp.ClusterID != reqObj.ClusterID || sp.TeamID != reqObj.TeamID || sp.Namespace != reqObj.Namespace {
+		writeErr(w, 409, "request scope changed, resubmit for review")
+		return
+	}
+	if !isGlobalAdmin(me) {
+		protected, err := s.protected(r.Context(), sp)
+		if err != nil || protected {
+			writeErr(w, 403, "production approval requires an administrator or operator")
+			return
+		}
+	}
+	// An approved allocation belongs to its original request/member. Do not let
+	// an AlreadyExists response silently transfer its attribution to another user.
+	if reqObj.Type == "storage" || reqObj.Type == "nodeport" {
+		allocated, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "approved")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "cannot check existing allocations")
+			return
+		}
+		candidate := *reqObj
+		if reqObj.Type == "storage" && strings.TrimSpace(opts.ClaimName) != "" {
+			candidate.VolumeName = k8s.SanitizeName(opts.ClaimName)
+		}
+		if reqObj.Type == "nodeport" && strings.TrimSpace(opts.ServiceName) != "" {
+			candidate.ServiceName = strings.TrimSpace(opts.ServiceName)
+		}
+		for _, ex := range allocated {
+			previous := *ex
+			previous.MemberID = candidate.MemberID
+			if previous.Type == "storage" && previous.ClaimName != "" {
+				previous.VolumeName = previous.ClaimName
+			}
+			if store.SameRequestTarget(&previous, &candidate) {
+				writeErr(w, http.StatusConflict, "resource already allocated by another request")
+				return
+			}
+		}
+	}
 	cc, err := s.k8sMgr.GetClient(c)
 	if err != nil && reqObj.Type != "quota" && reqObj.Type != "release_prod" {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -635,15 +701,25 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
- initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
- if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
- unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
- if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
- defer unlock()
+	initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+	if lockErr != nil {
+		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+	if lockErr != nil {
+		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
+		return
+	}
+	defer unlock()
 
 	reqObj, err := s.store.GetResourceRequest(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	if (reqObj.Type == productionRequest || reqObj.Type == "release_prod") && !isGlobalAdmin(me) {
+		writeErr(w, 403, "production review requires administrator or operations role")
 		return
 	}
 	if reqObj.Status != "pending" {
@@ -653,6 +729,17 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 	if isTeamLead(me) && reqObj.TeamID != me.TeamID {
 		writeErr(w, http.StatusForbidden, "team lead can only reject requests in their own team")
 		return
+	}
+	if !isGlobalAdmin(me) {
+		sp, err := s.store.GetSpace(r.Context(), reqObj.SpaceID)
+		if err != nil || !canViewTeam(me, sp.TeamID) {
+			writeErr(w, 403, "space access denied")
+			return
+		}
+		if prod, err := s.protected(r.Context(), sp); err != nil || prod {
+			writeErr(w, 403, "production review requires administrator or operations role")
+			return
+		}
 	}
 	var body struct {
 		Reason string `json:"reason"`
@@ -689,23 +776,46 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
- initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
- if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
- unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
- if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
- defer unlock()
+	initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+	if lockErr != nil {
+		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+	if lockErr != nil {
+		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
+		return
+	}
+	defer unlock()
 
- me := identityFromCtx(r.Context())
- if isTeamLead(me) && initial.TeamID != me.TeamID { writeErr(w,http.StatusForbidden,"team lead can only delete requests in their own team"); return }
- if initial.Type == "release_prod" && initial.ReleaseID != "" {
-  rel, err := s.store.GetAppRelease(r.Context(), initial.ReleaseID)
-  if err != nil { writeErr(w,http.StatusConflict,"release requires reconciliation"); return }
-  if rel.ProdApprovalRequestID == initial.ID && rel.ProdStatus == "approval_pending" {
-   rel.ProdStatus = "pending"
-   rel.ProdApprovalRequestID = ""
-   if err := s.store.UpdateAppRelease(r.Context(),rel); err != nil { writeErr(w,http.StatusInternalServerError,"cannot clear release approval"); return }
-  }
- }
+	me := identityFromCtx(r.Context())
+	if isTeamLead(me) && initial.TeamID != me.TeamID {
+		writeErr(w, http.StatusForbidden, "team lead can only delete requests in their own team")
+		return
+	}
+	if initial.Type == productionRequest {
+		writeErr(w, 409, "production change records must be retained")
+		return
+	}
+	if initial.Type == "release_prod" && !isGlobalAdmin(me) {
+		writeErr(w, 403, "production review requires administrator or operations role")
+		return
+	}
+	if initial.Type == "release_prod" && initial.ReleaseID != "" {
+		rel, err := s.store.GetAppRelease(r.Context(), initial.ReleaseID)
+		if err != nil {
+			writeErr(w, http.StatusConflict, "release requires reconciliation")
+			return
+		}
+		if rel.ProdApprovalRequestID == initial.ID && rel.ProdStatus == "approval_pending" {
+			rel.ProdStatus = "pending"
+			rel.ProdApprovalRequestID = ""
+			if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
+				writeErr(w, http.StatusInternalServerError, "cannot clear release approval")
+				return
+			}
+		}
+	}
 	if err := s.store.DeleteResourceRequest(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
 		return

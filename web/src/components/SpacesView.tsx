@@ -47,15 +47,18 @@ import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
 import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
+import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
 
 interface Props {
+  canExecute: boolean;
   selectedClusterId: string;
   clusters: Cluster[];
   teams: Team[];
   plugins: Plugin[];
   registries: RegistryConfig[];
   initialSpaceId?: string;
+  routeSpaceId?: string;
   onClearInitialSpace?: () => void;
   onGoIssuePack: (spaceId: string) => void;
   onRefreshGlobal: () => void;
@@ -63,11 +66,13 @@ interface Props {
 
 export const SpacesView: React.FC<Props> = ({
   selectedClusterId,
+  canExecute,
   clusters,
   teams,
   plugins,
   registries,
   initialSpaceId,
+  routeSpaceId,
   onClearInitialSpace,
   onGoIssuePack,
   onRefreshGlobal,
@@ -88,6 +93,13 @@ export const SpacesView: React.FC<Props> = ({
   const [spaceRequests, setSpaceRequests] = useState<ResourceRequest[]>([]);
   const [spaceAudit, setSpaceAudit] = useState<AuditEvent[]>([]);
   const [kindFilter, setKindFilter] = useState('');
+  useEffect(() => {
+    if (!routeSpaceId) setActiveSpace(null);
+  }, [routeSpaceId]);
+  useEffect(() => {
+    if (initialSpaceId && teamFilter && !spaces.some(sp=>sp.id===initialSpaceId)) setTeamFilter('');
+  }, [initialSpaceId]);
+
   const [wbLoading, setWbLoading] = useState(false);
 
   // Diagnostics Drawer / Modal
@@ -100,7 +112,11 @@ export const SpacesView: React.FC<Props> = ({
   // Create Space modal
   const [showCreate, setShowCreate] = useState(false);
   const [nsManual, setNsManual] = useState(false);
-  const [form, setForm] = useState({
+  const [environment, setEnvironment] = useState('');
+  const [restoreSnapshot,setRestoreSnapshot] = useState<string>();
+  const zh = lang === 'zh';
+  const defaults = {
+    environment: '',
     clusterId: '',
     teamId: 'default',
     name: '',
@@ -117,7 +133,21 @@ export const SpacesView: React.FC<Props> = ({
     blockDirectExposure: true,
     blockHostPath: true,
     blockStatefulDelete: true,
-  });
+  };
+  const [form, setForm] = useState(defaults);
+  const openCreate = () => {
+    setNsManual(false);
+    setErrMsg('');
+    setForm({...defaults, teamId:teamFilter || teams[0]?.id || '', clusterId:selectedClusterId || clusters[0]?.id || ''});
+    setShowCreate(true);
+  };
+  const environmentChoices = [
+    ['',zh?'未指定':'Unspecified'], ['dev',zh?'开发':'Development'], ['test',zh?'测试':'Test'],
+    ['staging',zh?'预发布':'Staging'], ['prod',zh?'生产':'Production'],
+  ];
+  const purpose = (space:Space) => isProduction(space) ? (zh?'生产':'Production') :
+    environmentChoices.find(([key])=>key===(space.environment||''))?.[1] || space.environment;
+
 
   // Space Settings editor
   const [editGuardrails, setEditGuardrails] = useState<SpaceGuardrails>({
@@ -188,11 +218,11 @@ export const SpacesView: React.FC<Props> = ({
       setSpaces(list);
       if (activeSpace) {
         const updated = list.find((s) => s.id === activeSpace.id);
-        if (updated) setActiveSpace(updated);
+        setActiveSpace(current => current?.id === activeSpace.id ? updated || null : current);
       }
       if (initialSpaceId) {
         const found = list.find((s) => s.id === initialSpaceId);
-        if (found) {
+        if (found && window.location.hash.split('?')[0] === `#/spaces/${found.id}`) {
           setActiveSpace(found);
           setSpaceTab('overview');
           onClearInitialSpace?.();
@@ -255,6 +285,9 @@ export const SpacesView: React.FC<Props> = ({
       storageLimit: activeSpace.quota?.storageLimit || '',
       maxPods: activeSpace.quota?.maxPods || 0,
     });
+    setEnvironment(activeSpace.environment || '');
+    setKindFilter('');
+    setRestoreSnapshot(undefined);
     setEditRegistryId(activeSpace.registryId || '');
     const ctrl = new AbortController();
     loadWorkbench(activeSpace, ctrl.signal);
@@ -276,6 +309,7 @@ export const SpacesView: React.FC<Props> = ({
 
   const handleToggleFreeze = async () => {
     if (!activeSpace) return;
+    if (activeSpace.frozen && !confirm(zh ? '解除写入锁后，已授权的工具可能恢复写入。确认继续？' : 'Authorized tools may resume writing. Remove the lock?')) return;
     setSaving(true);
     try {
       const updated = await api.freezeSpace(activeSpace.id, !activeSpace.frozen);
@@ -293,6 +327,7 @@ export const SpacesView: React.FC<Props> = ({
     if (!activeSpace) return;
     setSaving(true);
     try {
+      if (!activeSpace.sleeping && !confirm(zh ? '确认暂停「' + activeSpace.name + '」内的所有应用？Deployment 和 StatefulSet 将缩减到 0 个副本。' : 'Scale every Deployment and StatefulSet in ' + activeSpace.name + ' to zero?')) return;
       const updated = activeSpace.sleeping
         ? await api.wakeSpace(activeSpace.id)
         : await api.sleepSpace(activeSpace.id);
@@ -449,6 +484,7 @@ export const SpacesView: React.FC<Props> = ({
     try {
       const created = await api.createSpace({
         clusterId: form.clusterId || clusters[0]?.id,
+        environment: form.environment,
         teamId: form.teamId || 'default',
         name: form.name,
         namespace: form.namespace || `dev-${form.name}`,
@@ -475,6 +511,7 @@ export const SpacesView: React.FC<Props> = ({
       await loadSpaces();
       onRefreshGlobal();
       setActiveSpace(created);
+      window.location.hash = '#/spaces/' + created.id;
       setSpaceTab('overview');
     } catch (err: any) {
       setErrMsg(err.message);
@@ -486,10 +523,13 @@ export const SpacesView: React.FC<Props> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSpace) return;
+    if ((environment === 'prod' || activeSpace.environment === 'prod') && environment !== (activeSpace.environment || '') &&
+        !confirm(zh ? '确认更改此空间的生产用途？生产集群或发布目标仍会受到保护。' : 'Change the explicit production setting? Cluster and track protection still apply.')) return;
     setSaving(true);
     setSettingsSaved(false);
     try {
       const updated = await api.updateSpace(activeSpace.id, {
+        environment: canExecute ? environment : undefined,
         guardrails: { ...editGuardrails, allowedSecrets: editGuardrails.allowedSecrets?.filter(Boolean), allowedServiceAccounts: editGuardrails.allowedServiceAccounts?.filter(Boolean) },
         registryId: editRegistryId,
         quota: {
@@ -500,6 +540,7 @@ export const SpacesView: React.FC<Props> = ({
         },
       });
       setActiveSpace({ ...activeSpace, ...updated });
+      onRefreshGlobal();
       setSettingsSaved(true);
       setTimeout(() => setSettingsSaved(false), 3000);
       loadSpaces();
@@ -526,6 +567,7 @@ export const SpacesView: React.FC<Props> = ({
 
   // --- Space Workbench Detail View ---
   if (activeSpace) {
+    const production = isProduction(activeSpace);
     const filteredRes = kindFilter ? resources.filter((r) => r.kind === kindFilter) : resources;
     const kinds = Array.from(new Set(resources.map((r) => r.kind))).sort();
 
@@ -537,14 +579,14 @@ export const SpacesView: React.FC<Props> = ({
       { id: 'requests', label: `${t.spaces.tabRequests} (${spaceRequests.length})` },
       { id: 'audit', label: t.spaces.tabAudit },
       { id: 'settings', label: t.spaces.tabSettings },
-    ];
+    ].filter(tb => !production || (tb.id !== 'builds' && (canExecute || !['vault','settings'].includes(tb.id))));
 
     return (
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
         {/* Workbench Header Bar */}
         <div className="kb-card p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <button onClick={() => setActiveSpace(null)} className="kb-btn-secondary px-2.5 py-1.5 text-xs">
+            <button onClick={() => {setActiveSpace(null);setKindFilter('');window.location.hash='#/spaces';}} className="kb-btn-secondary px-2.5 py-1.5 text-xs">
               <ArrowLeft className="w-4 h-4" />
               {t.spaces.backToList}
             </button>
@@ -557,7 +599,7 @@ export const SpacesView: React.FC<Props> = ({
                 <span className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                   {activeSpace.clusterName || activeSpace.clusterId}
                 </span>
-                {activeSpace.frozen && (
+                {(activeSpace.frozen || production) && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
                     <Lock className="w-3 h-3" /> {t.spaces.frozenBadge}
                   </span>
@@ -570,7 +612,7 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               {activeSpace.registryUrl && (
                 <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">
-                  Registry: {activeSpace.registryUrl}
+                  {zh?'镜像仓库':'Registry'} · {activeSpace.registryUrl}
                 </div>
               )}
             </div>
@@ -581,6 +623,7 @@ export const SpacesView: React.FC<Props> = ({
               <Stethoscope className={`w-3.5 h-3.5 text-cyan-600 ${diagLoading ? 'animate-pulse' : ''}`} />
               {t.spaces.diagnoseBtn}
             </button>
+            {production ? <a href={'#/production/'+activeSpace.id} className="kb-btn-primary">{zh?'管理生产应用':'Manage production'}</a> : <>
             <button onClick={handleToggleFreeze} disabled={saving} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
               {activeSpace.frozen ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-rose-600" />}
               {activeSpace.frozen ? t.spaces.unfreezeBtn : t.spaces.freezeBtn}
@@ -597,7 +640,9 @@ export const SpacesView: React.FC<Props> = ({
               <KeyRound className="w-3.5 h-3.5" />
               {t.spaces.issuePackBtn}
             </button>
-            <button onClick={() => loadWorkbench(activeSpace)} className="kb-btn-secondary p-1.5">
+            </>}
+            {production && activeSpace.sleeping && canExecute && <button onClick={handleToggleSleep} disabled={saving} className="kb-btn-secondary">{t.spaces.wakeBtn}</button>}
+            <button aria-label={t.common.refresh} onClick={() => loadWorkbench(activeSpace)} className="kb-btn-secondary p-1.5">
               <RefreshCw className={`w-3.5 h-3.5 ${wbLoading ? 'animate-spin' : ''}`} />
             </button>
           </div>
@@ -653,30 +698,10 @@ export const SpacesView: React.FC<Props> = ({
         {/* Tab 1: React Flow Animated Particle Topology + Live Resources */}
         {spaceTab === 'overview' && (
           <div className="space-y-4">
-            <div className="kb-card p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
-                {topology && (
-                  <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
-                    <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
-                    <span>Routes {topology.summary.routeCount}</span>
-                    <span>PVCs {topology.summary.pvcCount}</span>
-                    <span>Secrets {vaultSecrets.length}</span>
-                  </div>
-                )}
-              </div>
-              <SpaceTopologyCanvas
-                space={activeSpace}
-                topology={topology}
-                vaultSecrets={vaultSecrets}
-                onInspectLogs={(name) => openPodLogs(name)}
-              />
-            </div>
-
             <div className="kb-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {t.spaces.resourcesTitle} ({filteredRes.length})
+                  {t.spaces.resourcesTitle} ({kindFilter ? filteredRes.length+' / '+resources.length : resources.length})
                 </h2>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
@@ -711,8 +736,8 @@ export const SpacesView: React.FC<Props> = ({
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-left text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-white/10">
-                        <th className="pb-2 pr-3 font-medium">Kind</th>
-                        <th className="pb-2 pr-3 font-medium">Name</th>
+                        <th className="pb-2 pr-3 font-medium">{zh?'类型':'Kind'}</th>
+                        <th className="pb-2 pr-3 font-medium">{zh?'名称':'Name'}</th>
                         <th className="pb-2 pr-3 font-medium">{t.common.status}</th>
                         <th className="pb-2 pr-3 font-medium">{t.spaces.creator}</th>
                         <th className="pb-2 text-right font-medium">{t.common.actions}</th>
@@ -764,6 +789,26 @@ export const SpacesView: React.FC<Props> = ({
                 </div>
               )}
             </div>
+            <details className="kb-card p-4 space-y-3" open={!production}>
+              <summary className="cursor-pointer font-semibold text-sm">{zh?'应用依赖图':'Application dependencies'}</summary>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
+                {topology && (
+                  <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
+                    <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
+                    <span>Routes {topology.summary.routeCount}</span>
+                    <span>PVCs {topology.summary.pvcCount}</span>
+                    <span>Secrets {vaultSecrets.length}</span>
+                  </div>
+                )}
+              </div>
+              <SpaceTopologyCanvas
+                space={activeSpace}
+                topology={topology}
+                vaultSecrets={vaultSecrets}
+                onInspectLogs={(name) => openPodLogs(name)}
+              />
+            </details>
           </div>
         )}
 
@@ -831,7 +876,7 @@ export const SpacesView: React.FC<Props> = ({
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">{t.spaces.snapDesc}</p>
               </div>
-              <button onClick={() => { setSnapForm({ label: '', note: '' }); setShowSnapModal(true); }} disabled={saving} className="kb-btn-primary text-xs">
+              <button onClick={() => { setSnapForm({ label: '', note: '' }); setShowSnapModal(true); }} disabled={saving || (production && !canExecute)} className="kb-btn-primary text-xs">
                 <Camera className="w-4 h-4" />
                 {t.spaces.snapCreateBtn}
               </button>
@@ -854,27 +899,28 @@ export const SpacesView: React.FC<Props> = ({
                         <History className="w-3.5 h-3.5 text-indigo-500" />
                         <span className="font-semibold text-sm text-slate-900 dark:text-white kb-mono">{sn.label}</span>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 kb-mono text-slate-600 dark:text-zinc-300">
-                          {sn.resourceCount} manifests
+                          {sn.resourceCount} {zh?'项配置':'objects'}{sn.resourceCount===0 && (zh?' · 无法恢复':' · Restore unavailable')}
                         </span>
                       </div>
                       <div className="text-slate-400 dark:text-zinc-500 mt-1 kb-mono">
-                        {sn.id} · by @{sn.createdBy} · {formatTime(sn.createdAt)}
+                        {zh?'创建人':'By'} @{sn.createdBy} · {formatTime(sn.createdAt)}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => handleRollback(sn.id)} disabled={saving} className="kb-btn-secondary py-1.5 px-3 text-xs">
+                      <button onClick={() => production ? setRestoreSnapshot(sn.id) : handleRollback(sn.id)} disabled={saving || sn.resourceCount < 1 || (!production && activeSpace.frozen)} className="kb-btn-secondary py-1.5 px-3 text-xs">
                         <RotateCcw className="w-3.5 h-3.5 text-indigo-500" />
-                        {t.spaces.snapRollbackBtn}
+                        {production ? (canExecute ? zh?'预览配置恢复':'Review restore' : zh?'申请恢复':'Request restore') : t.spaces.snapRollbackBtn}
                       </button>
-                      <button
+                      {!production && <button aria-label={t.common.delete}
                         onClick={async () => {
+                          if (!confirm(t.common.confirmDelete)) return;
                           await api.deleteSpaceSnapshot(activeSpace.id, sn.id);
                           loadWorkbench(activeSpace);
                         }}
                         className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 ))}
@@ -952,16 +998,16 @@ export const SpacesView: React.FC<Props> = ({
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="px-2 py-0.5 rounded-md kb-mono bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
-                          {r.type}
+                          {zh ? ({storage:'存储卷',route:'访问入口',quota:'调整配额',nodeport:'开放端口',release_prod:'生产发布',production_change:'生产变更'}[r.type]||r.type) : r.type}
                           {r.protocol ? `/${r.protocol}` : ''}
                         </span>
                         {r.riskTier && (
                           <span className="px-2 py-0.5 rounded-full kb-mono bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300 uppercase">
-                            {r.riskTier}
+                            {zh ? ({red:'人工审批',yellow:'临时授权',green:'自动审批'}[r.riskTier]||r.riskTier) : r.riskTier}
                           </span>
                         )}
                         <span className="font-medium text-slate-900 dark:text-zinc-100">
-                          {r.volumeName || r.serviceName || r.id}
+                          {r.trackName ? r.trackName+' · '+r.releaseVersion : r.volumeName || r.serviceName || r.resourceName || r.id}
                         </span>
                       </div>
                       <div className="text-slate-500 dark:text-zinc-400 mt-1">
@@ -969,7 +1015,7 @@ export const SpacesView: React.FC<Props> = ({
                       </div>
                     </div>
                     <span className="px-2.5 py-0.5 rounded-full kb-mono bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200">
-                      {r.status}
+                      {zh ? ({approved:'已通过',rejected:'已驳回',pending:'待审批',expired:'已到期',executing:'执行中',failed:'执行失败'}[r.status]||r.status) : r.status}
                     </span>
                   </div>
                 ))}
@@ -995,7 +1041,7 @@ export const SpacesView: React.FC<Props> = ({
                             : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300'
                         }`}
                       >
-                        {ev.denied ? 'BLOCKED' : ev.verb.toUpperCase()}
+                        {ev.denied ? (zh?'已拦截':'Blocked') : zh ? ({create:'创建',delete:'删除',update:'更新',patch:'修改',restart:'滚动重启',restore:'恢复配置',scale:'调整副本'} as Record<string,string>)[ev.verb] || ev.verb : ev.verb.toUpperCase()}
                       </span>
                       <span className="kb-mono text-slate-800 dark:text-zinc-200 shrink-0">@{ev.username}</span>
                       <span className="kb-mono text-slate-500 dark:text-zinc-400 shrink-0">{ev.resource}</span>
@@ -1012,6 +1058,12 @@ export const SpacesView: React.FC<Props> = ({
         {/* Tab 7: Guardrails, Quota & Registry */}
         {spaceTab === 'settings' && (
           <form onSubmit={handleSaveSettings} className="kb-card p-5 space-y-5 max-w-2xl">
+            {canExecute && <div><label className="kb-label">{zh?'空间用途':'Environment'}
+              <select className="kb-input" value={environment} onChange={e=>setEnvironment(e.target.value)}>
+                {environmentChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+              </select>
+            </label><p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'明确指定生产、发布通道的生产目标，以及生产集群内的空间均受保护。':'Manual designation, release destinations and production clusters all confer protection.'}</p></div>}
+
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
                 <Shield className="w-4 h-4 text-indigo-500" />
@@ -1119,11 +1171,11 @@ export const SpacesView: React.FC<Props> = ({
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                {diagReport.summary}
+                {zh ? '实例就绪 '+diagReport.readyPods+'/'+diagReport.totalPods+' · 服务 '+diagReport.services.length+' · 告警事件 '+diagReport.warningEvents.length+'。请另行核对存储绑定和业务访问。' : diagReport.summary}
               </div>
               {diagReport.hints.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">Root-Cause Hints</div>
+                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">{zh?'排查提示':'Diagnostic hints'}</div>
                   {diagReport.hints.map((h, i) => (
                     <div key={i} className="text-xs text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950 p-2.5 rounded-lg border border-slate-200/70 dark:border-white/10">
                       • {h}
@@ -1149,7 +1201,7 @@ export const SpacesView: React.FC<Props> = ({
               ))}
               {diagReport.services && diagReport.services.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">Services ({diagReport.services.length})</div>
+                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">{zh?'服务':'Services'} ({diagReport.services.length})</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {diagReport.services.map((sv) => (
                       <div key={sv.serviceName} className="flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200/80 dark:border-white/10 text-xs">
@@ -1164,7 +1216,7 @@ export const SpacesView: React.FC<Props> = ({
               )}
               {diagReport.warningEvents && diagReport.warningEvents.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">Warning Events ({diagReport.warningEvents.length})</div>
+                  <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">{zh?'告警事件':'Warning events'} ({diagReport.warningEvents.length})</div>
                   <div className="space-y-1.5 max-h-48 overflow-y-auto">
                     {diagReport.warningEvents.map((ev, idx) => (
                       <div key={idx} className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-400/20 text-xs space-y-0.5">
@@ -1181,6 +1233,9 @@ export const SpacesView: React.FC<Props> = ({
             </div>
           </div>
         )}
+
+        {restoreSnapshot && <ProductionReview space={activeSpace} change={{action:'restore',snapshotId:restoreSnapshot}} canExecute={canExecute} onClose={()=>setRestoreSnapshot(undefined)}
+          onDone={requested=>{setRestoreSnapshot(undefined);setSnapMsg(requested?(zh?'已提交申请':'Requested'):(zh?'已下发，请验证工作负载和业务访问。':'Applied. Verify rollout and service.'));loadWorkbench(activeSpace);onRefreshGlobal();}}/>}
 
         {/* Create Snapshot Modal */}
         {showSnapModal && (
@@ -1410,7 +1465,7 @@ export const SpacesView: React.FC<Props> = ({
             <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
             {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
           </select>
-          <button onClick={() => setShowCreate(true)} className="kb-btn-primary">
+          <button onClick={openCreate} className="kb-btn-primary">
             <Plus className="w-4 h-4" />
             {t.spaces.createBtn}
           </button>
@@ -1422,8 +1477,8 @@ export const SpacesView: React.FC<Props> = ({
       ) : spaces.length === 0 ? (
         <div className="kb-card p-10 text-center">
           <Layers className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto mb-2" />
-          <p className="text-sm text-slate-500 dark:text-zinc-400">{t.spaces.noSpaces}</p>
-          <button onClick={() => setShowCreate(true)} className="kb-btn-primary mt-4">
+          <p className="text-sm text-slate-500 dark:text-zinc-400">{teamFilter ? (zh?'当前团队暂无匹配的项目空间。':'No spaces for this team.') : t.spaces.noSpaces}</p>
+          <button onClick={openCreate} className="kb-btn-primary mt-4">
             <Plus className="w-4 h-4" />
             {t.spaces.createBtn}
           </button>
@@ -1434,6 +1489,7 @@ export const SpacesView: React.FC<Props> = ({
             <SpotlightCard
               key={sp.id}
               onClick={() => {
+                window.location.hash = '#/spaces/' + sp.id;
                 setActiveSpace(sp);
                 setSpaceTab('overview');
               }}
@@ -1443,10 +1499,10 @@ export const SpacesView: React.FC<Props> = ({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <h3 className="font-semibold text-base text-slate-900 dark:text-white truncate">{sp.name}</h3>
-                    <div className="text-xs kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">ns/{sp.namespace}</div>
+                    <div className="text-xs kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">{purpose(sp)} · {sp.namespace}{sp.ownerUsername && ' · @'+sp.ownerUsername}</div>
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    {sp.frozen ? (
+                    {isProduction(sp) || sp.frozen ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
                         <Lock className="w-3 h-3" /> {t.spaces.frozenBadge}
                       </span>
@@ -1456,7 +1512,7 @@ export const SpacesView: React.FC<Props> = ({
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
-                        <ShieldCheck className="w-3 h-3" /> {t.spaces.guardrailsOn}
+                        <ShieldCheck className="w-3 h-3" /> {sp.strictGuardrails || sp.guardrails?.restrictEgress || sp.guardrails?.restrictSecrets || sp.guardrails?.restrictServiceAccounts || sp.guardrails?.disableServiceAccountAutomount ? t.spaces.guardrailsOn : t.spaces.guardrailsOff}
                       </span>
                     )}
                   </div>
@@ -1470,17 +1526,18 @@ export const SpacesView: React.FC<Props> = ({
                   </span>
                   {sp.teamName && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300">{sp.teamName}</span>}
                   {sp.quota?.cpuLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">CPU ≤ {sp.quota.cpuLimit}</span>}
-                  {sp.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">Mem ≤ {sp.quota.memoryLimit}</span>}
+                  {sp.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">{zh?'内存':'Mem'} ≤ {sp.quota.memoryLimit}</span>}
                 </div>
               </div>
 
               <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-white/10 text-xs">
                 <span className="kb-mono text-slate-400 dark:text-zinc-500">{formatTime(sp.createdAt)}</span>
                 <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                  {isProduction(sp) ? <a className="text-sm font-semibold text-indigo-700 dark:text-indigo-300" href={'#/production/'+sp.id}>{zh?'管理生产应用':'Manage production'} →</a> : <>
                   <button onClick={() => onGoIssuePack(sp.id)} className="text-indigo-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer">
                     {t.spaces.issuePackBtn}
                   </button>
-                  <button
+                  <button disabled={sp.frozen} aria-label={t.common.delete}
                     onClick={async () => {
                       if (confirm(t.common.confirmDelete)) {
                         await api.deleteSpace(sp.id);
@@ -1492,6 +1549,7 @@ export const SpacesView: React.FC<Props> = ({
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
+                  </>}
                 </div>
               </div>
             </SpotlightCard>
@@ -1505,21 +1563,28 @@ export const SpacesView: React.FC<Props> = ({
           <form onSubmit={handleCreateSpace} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.spaces.modalCreateTitle}</h3>
-              <button type="button" onClick={() => setShowCreate(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setShowCreate(false)} aria-label={t.common.close} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-xl p-2.5">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{t.common.cluster}</label>
-                <select value={form.clusterId} onChange={(e) => setForm({ ...form, clusterId: e.target.value })} className="kb-input">
+                <select required aria-label={t.common.cluster} value={form.clusterId} onChange={(e) => setForm({ ...form, clusterId: e.target.value, autoSleepSchedule:'' })} className="kb-input">
                   {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
                 </select>
               </div>
               <div>
                 <label className="kb-label">{t.common.team}</label>
-                <select value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} className="kb-input">
+                <select required aria-label={t.common.team} value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} className="kb-input">
                   {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
                 </select>
+              </div>
+              <div>
+                <label className="kb-label">{zh?'空间用途':'Environment'}
+                  <select className="kb-input" value={form.environment} onChange={e=>setForm({...form,environment:e.target.value,autoSleepSchedule:e.target.value==='prod'?'':form.autoSleepSchedule})}>
+                    {environmentChoices.filter(([id])=>id!=='prod'||canExecute).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>
               </div>
               <div>
                 <label className="kb-label">{t.spaces.fieldName}</label>
@@ -1529,7 +1594,7 @@ export const SpacesView: React.FC<Props> = ({
                   onChange={(e) => {
                     const name = e.target.value;
                     const slug = name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
-                    setForm({ ...form, name, namespace: nsManual ? form.namespace : slug ? `dev-${slug}` : '' });
+                    setForm({ ...form, name, namespace: nsManual ? form.namespace : slug ? (form.environment || clusters.find(c=>c.id===form.clusterId)?.env || 'dev')+'-'+slug : '' });
                   }}
                   className="kb-input"
                   placeholder={t.spaces.fieldNamePh}
@@ -1553,7 +1618,7 @@ export const SpacesView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{t.spaces.fieldRegistry}</label>
                 <select value={form.registryId} onChange={(e) => setForm({ ...form, registryId: e.target.value })} className="kb-input">
-                  <option value="">(Optional)</option>
+                  <option value="">{zh?'可选':'Optional'}</option>
                   {registries.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               </div>
@@ -1562,8 +1627,8 @@ export const SpacesView: React.FC<Props> = ({
                 <input type="number" value={form.ttlDays} onChange={(e) => setForm({ ...form, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">定时休眠 / Auto-Sleep (HH:MM)</label>
-                <input placeholder="22:00 (可选)" value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
+                <label className="kb-label">{zh?'定时休眠（时:分）':'Auto-sleep (HH:MM)'}</label>
+                <input placeholder={zh?'22:00（可选）':'22:00 (optional)'} disabled={form.environment==='prod'||clusters.some(c=>c.id===form.clusterId&&c.env==='prod')} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
             <div className="grid grid-cols-4 gap-2">

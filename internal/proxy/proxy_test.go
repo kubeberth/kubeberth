@@ -23,6 +23,7 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 
 	var gotImpUser, gotAuth, gotPath, gotBody string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestRBAC(w,r){return}
 		gotImpUser = r.Header.Get("Impersonate-User")
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path

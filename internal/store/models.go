@@ -155,32 +155,33 @@ type Cluster struct {
 
 // Space (项目空间) is an isolated application sandbox mapped 1:1 to a K8s Namespace under a Team.
 type Space struct {
-	ID               string            `json:"id"`
-	ClusterID        string            `json:"clusterId"`
-	ClusterName      string            `json:"clusterName,omitempty"`
-	ClusterEnv       string            `json:"clusterEnv,omitempty"`
-	TeamID           string            `json:"teamId"`
-	TeamName         string            `json:"teamName,omitempty"`
-	Name             string            `json:"name"`
-	Namespace        string            `json:"namespace"`
-	Description      string            `json:"description"`
-	RegistryID       string            `json:"registryId,omitempty"`
-	RegistryURL      string            `json:"registryUrl"`
-	RegistrySecret   string            `json:"registrySecret,omitempty"`
-	Quota            ResourceQuotaSpec `json:"quota"`
-	Guardrails       SpaceGuardrails   `json:"guardrails"`
-	StrictGuardrails bool              `json:"strictGuardrails"`
+	Environment       string            `json:"environment,omitempty"` // Explicit environment; empty keeps legacy spaces unclassified.
+	ID                string            `json:"id"`
+	ClusterID         string            `json:"clusterId"`
+	ClusterName       string            `json:"clusterName,omitempty"`
+	ClusterEnv        string            `json:"clusterEnv,omitempty"`
+	TeamID            string            `json:"teamId"`
+	TeamName          string            `json:"teamName,omitempty"`
+	Name              string            `json:"name"`
+	Namespace         string            `json:"namespace"`
+	Description       string            `json:"description"`
+	RegistryID        string            `json:"registryId,omitempty"`
+	RegistryURL       string            `json:"registryUrl"`
+	RegistrySecret    string            `json:"registrySecret,omitempty"`
+	Quota             ResourceQuotaSpec `json:"quota"`
+	Guardrails        SpaceGuardrails   `json:"guardrails"`
+	StrictGuardrails  bool              `json:"strictGuardrails"`
 	Frozen            bool              `json:"frozen"`                      // v0.2: Production Lock (read-only for AI tokens)
 	Sleeping          bool              `json:"sleeping"`                    // v0.2: Sleep Mode (workloads scaled to 0)
 	AutoSleepSchedule string            `json:"autoSleepSchedule,omitempty"` // v0.4/v1.0: Daily auto-sleep HH:MM (e.g. "22:00")
 	SleepReplicas     map[string]int32  `json:"sleepReplicas,omitempty"`     // Saved replicas before sleeping
-	TTLExpiresAt     *time.Time        `json:"ttlExpiresAt,omitempty"`   // Optional space TTL expiration reminder
-	SourceRef        string            `json:"sourceRef,omitempty"`      // Optional Git repo URL
-	Annotations      map[string]string `json:"annotations,omitempty"`
-	OwnerMemberID    string            `json:"ownerMemberId"`
-	OwnerUsername    string            `json:"ownerUsername,omitempty"`
-	CreatedAt        time.Time         `json:"createdAt"`
-	UpdatedAt        time.Time         `json:"updatedAt"`
+	TTLExpiresAt      *time.Time        `json:"ttlExpiresAt,omitempty"`      // Optional space TTL expiration reminder
+	SourceRef         string            `json:"sourceRef,omitempty"`         // Optional Git repo URL
+	Annotations       map[string]string `json:"annotations,omitempty"`
+	OwnerMemberID     string            `json:"ownerMemberId"`
+	OwnerUsername     string            `json:"ownerUsername,omitempty"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
 }
 
 // SpaceSnapshot stores a point-in-time YAML manifest backup of workloads, Services & ConfigMaps.
@@ -260,22 +261,34 @@ type KubeconfigToken struct {
 }
 
 // ResourceRequest represents an infrastructure resource request submitted by AI (via OpenAPI) or admin.
+type ProductionChange struct {
+	Action     string `json:"action"`
+	Kind       string `json:"kind,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Replicas   int32  `json:"replicas,omitempty"`
+	SnapshotID string `json:"snapshotId,omitempty"`
+	ReleaseID  string `json:"releaseId,omitempty"`
+}
+
 type ResourceRequest struct {
-	TaskTokenID string `json:"taskTokenId,omitempty"`
-	TaskID      string `json:"taskId,omitempty"`
-	ID          string `json:"id"`
-	Type        string `json:"type"`   // storage | route | nodeport | quota
-	Status      string `json:"status"` // pending | approved | rejected | expired
-	ClusterID   string `json:"clusterId"`
-	ClusterName string `json:"clusterName,omitempty"`
-	TeamID      string `json:"teamId"`
-	TeamName    string `json:"teamName,omitempty"`
-	SpaceID     string `json:"spaceId"`
-	SpaceName   string `json:"spaceName,omitempty"`
-	Namespace   string `json:"namespace"`
-	MemberID    string `json:"memberId"`
-	Username    string `json:"username"`
-	Reason      string `json:"reason"`
+	Change          *ProductionChange `json:"change,omitempty"`
+	PreviewRevision string            `json:"previewRevision,omitempty"`
+	ExecutionReason string            `json:"executionReason,omitempty"`
+	TaskTokenID     string            `json:"taskTokenId,omitempty"`
+	TaskID          string            `json:"taskId,omitempty"`
+	ID              string            `json:"id"`
+	Type            string            `json:"type"`   // storage | route | nodeport | quota
+	Status          string            `json:"status"` // pending | approved | rejected | expired
+	ClusterID       string            `json:"clusterId"`
+	ClusterName     string            `json:"clusterName,omitempty"`
+	TeamID          string            `json:"teamId"`
+	TeamName        string            `json:"teamName,omitempty"`
+	SpaceID         string            `json:"spaceId"`
+	SpaceName       string            `json:"spaceName,omitempty"`
+	Namespace       string            `json:"namespace"`
+	MemberID        string            `json:"memberId"`
+	Username        string            `json:"username"`
+	Reason          string            `json:"reason"`
 
 	// v0.2 Tri-color risk tier & lease tracking
 	RiskTier     string     `json:"riskTier,omitempty"` // green | yellow | red
@@ -351,6 +364,8 @@ type ResourceAttribution struct {
 }
 
 type AuditEvent struct {
+	Source      string    `json:"source,omitempty"`
+	RequestID   string    `json:"requestId,omitempty"`
 	TaskID      string    `json:"taskId,omitempty"`
 	ID          int64     `json:"id"`
 	ClusterID   string    `json:"clusterId"`

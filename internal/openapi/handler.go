@@ -94,6 +94,10 @@ func (h *Handler) authMiddleware(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "target space not found"})
 			return
 		}
+		if !store.GrantMatchesSpace(tok, space) {
+			writeJSON(w, 403, map[string]any{"error": "Space assignment changed. Ask the team owner to review the grant."})
+			return
+		}
 		team, _ := h.store.GetTeam(r.Context(), space.TeamID)
 		_ = h.store.TouchKubeconfigToken(r.Context(), tok.ID)
 
@@ -119,6 +123,12 @@ func (h *Handler) resolveBaseURL(r *http.Request) string {
 
 func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 	tc := getTokenCtx(r)
+	reasons, err := store.ProductionReasons(r.Context(), h.store, tc.Cluster, tc.Space)
+	if err != nil {
+		writeJSON(w, 503, map[string]any{"error": "cannot verify production protection"})
+		return
+	}
+
 	spaces := []*store.Space{tc.Space}
 
 	type spaceVolume struct {
@@ -194,12 +204,12 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 			"description":      tc.Space.Description,
 			"guardrails":       tc.Space.Guardrails,
 			"strictGuardrails": tc.Space.StrictGuardrails,
-			"frozen":           tc.Space.Frozen,
-			"sleeping":         tc.Space.Sleeping,
-			"ttlExpiresAt":     tc.Space.TTLExpiresAt,
-			"quota":            tc.Space.Quota,
-			"registryUrl":      tc.Space.RegistryURL,
-			"sourceRef":        tc.Space.SourceRef,
+			"frozen":           tc.Space.Frozen, "productionReasons": reasons, "directWritesRestricted": tc.Space.Frozen || len(reasons) > 0,
+			"sleeping":     tc.Space.Sleeping,
+			"ttlExpiresAt": tc.Space.TTLExpiresAt,
+			"quota":        tc.Space.Quota,
+			"registryUrl":  tc.Space.RegistryURL,
+			"sourceRef":    tc.Space.SourceRef,
 		},
 		"cluster": map[string]any{
 			"id":                     tc.Cluster.ID,
@@ -313,14 +323,17 @@ func (h *Handler) handleGetRequest(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 	taskID, taskErr := store.TaskIDFromRequest(r)
-	if taskErr != nil { writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"}); return }
+	if taskErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"})
+		return
+	}
 	tc := getTokenCtx(r)
 	if !tc.Token.Permissions.AllowWrite {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "write permission required to submit resource requests"})
 		return
 	}
 	if tc.Space.Frozen {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("Space %q is frozen under Production Lock. Ask your administrator to unfreeze it first.", tc.Space.Name)})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("Space %q is frozen under Production Lock. Ask a team lead to request a production change or submit the tested version for release approval.", tc.Space.Name)})
 		return
 	}
 
@@ -425,32 +438,46 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 	baseURL := h.resolveBaseURL(r)
 
 	unlock, err := store.LockResourceOperations(r.Context(), h.store, tc.Cluster.ID)
- if err != nil { writeJSON(w, http.StatusConflict, map[string]any{"error":"resource operation in progress; retry later"}); return }
- defer unlock()
- candidate := &store.ResourceRequest{ClusterID:tc.Cluster.ID, SpaceID:tc.Space.ID, MemberID:tc.Token.MemberID, Type:body.Type, Protocol:body.Protocol, VolumeName:body.VolumeName, ServiceName:body.ServiceName, ServicePort:body.ServicePort, Subdomain:body.Subdomain, TargetQuota:body.TargetQuota}
- existing, err := h.store.ListResourceRequests(r.Context(), tc.Cluster.ID, tc.Space.ID, "")
- if err != nil { writeJSON(w, http.StatusInternalServerError, map[string]any{"error":"cannot check existing requests"}); return }
- for _, ex := range existing {
-  if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, candidate) {
-   next := "wait_for_approval"
-   if ex.Status == "approved" { next = "use_resource" }
-   if taskID != "" {
-    if err := h.store.RecordAuditEvent(r.Context(), &store.AuditEvent{TaskID:taskID, ClusterID:tc.Cluster.ID, TeamID:tc.Space.TeamID, SpaceID:tc.Space.ID, Namespace:tc.Space.Namespace, MemberID:tc.Token.MemberID, Username:tc.Token.Username, TokenID:tc.Token.ID, TokenName:tc.Token.Name, Verb:"reuse", Resource:"requests", Name:ex.ID, StatusCode:http.StatusOK}); err != nil { writeJSON(w,http.StatusInternalServerError,map[string]any{"error":"cannot record request reuse"}); return }
-   }
-   writeJSON(w, http.StatusOK, map[string]any{"reused":true,"requestId":ex.ID,"taskId":taskID,"request":ex,"status":ex.Status,"riskTier":ex.RiskTier,"nextAction":next,"approver":map[string]string{"name":approverName,"contact":approverContact},"pollUrl":fmt.Sprintf("%s/openapi/v1/requests/%s",baseURL,ex.ID)})
-   return
-  }
- }
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "resource operation in progress; retry later"})
+		return
+	}
+	defer unlock()
+	candidate := &store.ResourceRequest{ClusterID: tc.Cluster.ID, SpaceID: tc.Space.ID, MemberID: tc.Token.MemberID, Type: body.Type, Protocol: body.Protocol, VolumeName: body.VolumeName, ServiceName: body.ServiceName, ServicePort: body.ServicePort, Subdomain: body.Subdomain, TargetQuota: body.TargetQuota}
+	existing, err := h.store.ListResourceRequests(r.Context(), tc.Cluster.ID, tc.Space.ID, "")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "cannot check existing requests"})
+		return
+	}
+	for _, ex := range existing {
+		if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, candidate) {
+			next := "wait_for_approval"
+			if ex.Status == "approved" {
+				next = "use_resource"
+			}
+			if taskID != "" {
+				if err := h.store.RecordAuditEvent(r.Context(), &store.AuditEvent{TaskID: taskID, ClusterID: tc.Cluster.ID, TeamID: tc.Space.TeamID, SpaceID: tc.Space.ID, Namespace: tc.Space.Namespace, MemberID: tc.Token.MemberID, Username: tc.Token.Username, TokenID: tc.Token.ID, TokenName: tc.Token.Name, Verb: "reuse", Resource: "requests", Name: ex.ID, StatusCode: http.StatusOK}); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "cannot record request reuse"})
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"reused": true, "requestId": ex.ID, "taskId": taskID, "request": ex, "status": ex.Status, "riskTier": ex.RiskTier, "nextAction": next, "approver": map[string]string{"name": approverName, "contact": approverContact}, "pollUrl": fmt.Sprintf("%s/openapi/v1/requests/%s", baseURL, ex.ID)})
+			return
+		}
+	}
 
- if body.Type == "storage" {
-  for _, ex := range existing {
-   if ex.Status == "approved" && ex.Type == "storage" && ex.VolumeName == body.VolumeName { writeJSON(w,http.StatusConflict,map[string]any{"error":"resource already allocated by another request"}); return }
-  }
- }
+	if body.Type == "storage" {
+		for _, ex := range existing {
+			if ex.Status == "approved" && ex.Type == "storage" && ex.VolumeName == body.VolumeName {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "resource already allocated by another request"})
+				return
+			}
+		}
+	}
 
 	reqObj := &store.ResourceRequest{
 		TaskTokenID: tc.Token.ID,
-		TaskID: taskID,
+		TaskID:      taskID,
 		ID:          "req-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
 		Type:        body.Type,
 		Protocol:    body.Protocol,
@@ -540,6 +567,13 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) classifyRisk(ctx context.Context, c *store.Cluster, sp *store.Space, r *store.ResourceRequest) (string, int) {
 	pol := c.PoolConfig.ApprovalPolicy
+	// A production destination on a shared development cluster still needs human review.
+	if store.ProductionEnv(c.Env) || store.ProductionEnv(sp.Environment) {
+		return "red", 0
+	}
+	if targets, err := store.LoadProductionTargets(ctx, h.store); err != nil || targets[sp.ID] {
+		return "red", 0
+	}
 	// Non-dev environments always require Red manual approval
 	if pol.RequireManualForNonDev && !strings.EqualFold(c.Env, "dev") {
 		return "red", 0
@@ -720,8 +754,16 @@ func (h *Handler) handleGetBuild(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 	taskID, taskErr := store.TaskIDFromRequest(r)
-	if taskErr != nil { writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"}); return }
+	if taskErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"})
+		return
+	}
 	tc := getTokenCtx(r)
+	reasons, checkErr := store.ProductionReasons(r.Context(), h.store, tc.Cluster, tc.Space)
+	if checkErr != nil || len(reasons) > 0 {
+		writeJSON(w, 403, map[string]any{"error": "Build in an authorized development space, then submit a tested version for release approval.", "nextAction": "use_development_space"})
+		return
+	}
 	if !tc.Token.Permissions.AllowWrite || tc.Space.Frozen {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "write permission required and Space must not be frozen"})
 		return
@@ -774,8 +816,8 @@ func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 
 	buildID := "bld-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
 	rec := &store.BuildRecord{
-		TaskTokenID: tc.Token.ID,
-		TaskID: taskID,
+		TaskTokenID:    tc.Token.ID,
+		TaskID:         taskID,
 		ID:             buildID,
 		ClusterID:      tc.Cluster.ID,
 		SpaceID:        tc.Space.ID,

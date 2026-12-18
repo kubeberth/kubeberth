@@ -1,3 +1,4 @@
+import { UsageByMember } from './UsageByMember';
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -19,34 +20,71 @@ import {
   StorageLedgerItem,
 } from '../api';
 import { useI18n } from '../i18n';
+import { ResourceGovernance } from './ResourceGovernance';
 import { SpotlightCard } from './ui/Primitives';
+
+type PoolTab = 'usage' | 'storage' | 'routes' | 'registries';
 
 interface Props {
   selectedClusterId: string;
   clusters: Cluster[];
   registries: RegistryConfig[];
+  initialTab?: PoolTab;
+  initialSpaceId?: string;
+  initialResource?: string;
+  teamNames?: Record<string, string>;
+  ownerNames?: Record<string, string>;
   onNavigate: (tab: string) => void;
   onRefreshGlobal: () => void;
 }
+
+interface Ledger {
+  clusterId: string;
+  tab: 'storage' | 'routes';
+  storage?: StorageLedgerItem[];
+  staticPvs?: StaticPVInfo[];
+  routes?: RouteLedgerItem[];
+  failed?: boolean;
+}
+
+const statusLabels: Record<string, string> = {
+  bound: '已绑定',
+  pending: '等待绑定',
+  lost: '绑定丢失',
+  accepted: '网关已接收',
+  programmed: '网关已接收',
+  unprogrammed: '等待网关确认',
+  rejected: '网关已拒绝',
+};
+
+const formatCapacity = (quantity: string) => quantity.replace(/^(\d+(?:\.\d+)?)([KMGTPE]i)$/, '$1 $2B');
 
 export const ResourcePoolsView: React.FC<Props> = ({
   selectedClusterId,
   clusters,
   registries,
+  initialTab = 'usage',
+  initialSpaceId = '',
+  initialResource = '',
+  teamNames,
+  ownerNames,
   onNavigate,
   onRefreshGlobal,
 }) => {
-  const { t } = useI18n();
-  const [tab, setTab] = useState<'storage' | 'routes' | 'registries'>('storage');
+  const { t, lang } = useI18n();
+  const zh = lang === 'zh';
+  const [tab, setTab] = useState<PoolTab>(initialTab);
+  const [spaceId, setSpaceId] = useState(initialSpaceId);
+  const [resource, setResource] = useState(initialResource);
   const [managedOnly, setManagedOnly] = useState(true);
-  const [loading, setLoading] = useState(false);
+  const [ledger, setLedger] = useState<Ledger | null>(null);
+  const [reload, setReload] = useState(0);
 
   const poolClusterId = selectedClusterId || clusters[0]?.id || '';
   const activeCluster = clusters.find((c) => c.id === poolClusterId);
-
-  const [storageItems, setStorageItems] = useState<StorageLedgerItem[]>([]);
-  const [staticPvs, setStaticPvs] = useState<StaticPVInfo[]>([]);
-  const [routeItems, setRouteItems] = useState<RouteLedgerItem[]>([]);
+  const showLedger = tab === 'storage' || tab === 'routes';
+  const current = ledger?.clusterId === poolClusterId && ledger.tab === tab ? ledger : null;
+  const loading = showLedger && !!poolClusterId && !current;
 
   // Add Registry modal
   const [showAddRegistry, setShowAddRegistry] = useState(false);
@@ -64,27 +102,33 @@ export const ResourcePoolsView: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState('');
 
-  const loadPools = async () => {
-    if (!poolClusterId) return;
-    setLoading(true);
-    try {
-      const [sp, rp] = await Promise.all([
-        api.clusterStoragePool(poolClusterId),
-        api.clusterRoutePool(poolClusterId),
-      ]);
-      setStorageItems(sp.items || []);
-      setStaticPvs(sp.availableStaticPVs || []);
-      setRouteItems(rp.items || []);
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    setTab(initialTab);
+    setSpaceId(initialSpaceId);
+    setResource(initialResource);
+  }, [initialTab, initialSpaceId, initialResource]);
 
   useEffect(() => {
-    if (poolClusterId && tab !== 'registries') loadPools();
-  }, [poolClusterId, tab]);
+    setLedger(null);
+    if (!poolClusterId || (tab !== 'storage' && tab !== 'routes')) return;
+    let cancelled = false;
+    const base = { clusterId: poolClusterId, tab } as const;
+    const load = async () => {
+      try {
+        if (tab === 'storage') {
+          const data = await api.clusterStoragePool(poolClusterId);
+          if (!cancelled) setLedger({ ...base, storage: data.items, staticPvs: data.availableStaticPVs });
+        } else {
+          const data = await api.clusterRoutePool(poolClusterId);
+          if (!cancelled) setLedger({ ...base, routes: data.items });
+        }
+      } catch {
+        if (!cancelled) setLedger({ ...base, failed: true });
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [poolClusterId, tab, reload]);
 
   const handleAddRegistry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,9 +156,32 @@ export const ResourcePoolsView: React.FC<Props> = ({
     }
   };
 
-  const visibleStorage = managedOnly
+  const clearFilters = () => {
+    setSpaceId('');
+    setResource('');
+  };
+  const filtered = !!(spaceId || resource);
+  const storageItems = current?.storage ?? [];
+  const staticPvs = current?.staticPvs ?? [];
+  const managedStorage = managedOnly
     ? storageItems.filter((it) => it.managedBy === 'kubeberth' || Boolean(it.spaceId))
     : storageItems;
+  const routes = current?.routes ?? [];
+  const spaces = new Map<string, string>();
+  const names = new Set<string>();
+  for (const item of tab === 'storage' ? managedStorage : routes) {
+    if (item.spaceId) spaces.set(item.spaceId, item.spaceName || item.namespace || item.spaceId);
+    if (!spaceId || item.spaceId === spaceId) names.add('claimName' in item ? item.claimName : item.routeName);
+  }
+  const visibleStorage = managedStorage.filter(it =>
+    (!spaceId || it.spaceId === spaceId) && (!resource || it.claimName === resource));
+  const routeItems = routes.filter(it =>
+    (!spaceId || it.spaceId === spaceId) && (!resource || it.routeName === resource));
+  const unknown = zh ? '未知' : 'Unknown';
+  const statusText = (phase?: string) => {
+    if (!phase) return unknown;
+    return zh ? statusLabels[phase.toLowerCase()] || phase : phase;
+  };
 
   const phaseBadge = (phase: string) => {
     const low = (phase || '').toLowerCase();
@@ -124,12 +191,16 @@ export const ResourcePoolsView: React.FC<Props> = ({
     if (low === 'pending' || low === 'unprogrammed') {
       return 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300';
     }
-    return 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300';
+    if (low === 'lost' || low === 'rejected') {
+      return 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300';
+    }
+    return 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300';
   };
 
   const tabs = [
-    { id: 'storage', label: `${t.approvals.tabStorage} (${visibleStorage.length})` },
-    { id: 'routes', label: `${t.approvals.tabRoutes} (${routeItems.length})` },
+    { id: 'usage', label: zh ? '资源用量' : 'Resource usage' },
+    { id: 'storage', label: t.approvals.tabStorage },
+    { id: 'routes', label: t.approvals.tabRoutes },
     { id: 'registries', label: `${t.clusters.tabRegistries} (${registries.length})` },
   ] as const;
 
@@ -138,7 +209,11 @@ export const ResourcePoolsView: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.approvals.poolsTitle}</h1>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.poolsSubtitle}</p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+            {tab === 'usage'
+              ? (zh ? '按项目空间、团队或负责人查看资源申请量与实际用量。' : 'Compare requests and actual usage by space, team or owner.')
+              : t.approvals.poolsSubtitle}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           {tab === 'registries' ? (
@@ -146,8 +221,8 @@ export const ResourcePoolsView: React.FC<Props> = ({
               <Plus className="w-4 h-4" />
               {t.clusters.addRegistry}
             </button>
-          ) : (
-            <button onClick={loadPools} className="kb-btn-secondary">
+          ) : showLedger && (
+            <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary">
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               {t.common.refresh}
             </button>
@@ -157,14 +232,18 @@ export const ResourcePoolsView: React.FC<Props> = ({
 
       {/* Magnetic Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
           {tabs.map((tb) => {
             const active = tab === tb.id;
             return (
               <button
                 key={tb.id}
-                onClick={() => setTab(tb.id)}
-                className={`relative px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                aria-pressed={active}
+                onClick={() => {
+                  if (!active) clearFilters();
+                  setTab(tb.id);
+                }}
+                className={`relative px-3.5 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   active ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
                 }`}
               >
@@ -184,46 +263,106 @@ export const ResourcePoolsView: React.FC<Props> = ({
         {tab === 'storage' && (
           <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
             <input type="checkbox" checked={managedOnly} onChange={(e) => setManagedOnly(e.target.checked)} />
-            {t.approvals.managedOnly} ({storageItems.length} total)
+            {t.approvals.managedOnly}
           </label>
         )}
       </div>
 
-      {/* Tab 1: Storage Volume Ledger & Static PV Pool */}
-      {tab === 'storage' && (
+      {tab === 'usage' && (
+        <><ResourceGovernance clusterId={selectedClusterId} teamNames={teamNames} ownerNames={ownerNames} /><UsageByMember clusterId={selectedClusterId}/></>
+      )}
+
+      {showLedger && !poolClusterId && (
+        <p className="kb-card p-4 text-sm">{zh ? '暂无可查看的集群。' : 'No clusters are available.'}</p>
+      )}
+      {loading && <p role="status" className="kb-card p-4 text-sm">{t.common.loading}</p>}
+      {current?.failed && (
+        <p role="alert" className="kb-card p-4 text-sm text-rose-700 dark:text-rose-300">
+          {zh ? '无法读取当前集群的资源，请检查集群连接和权限后刷新。' : 'Unable to load resources. Check cluster connectivity and permissions, then refresh.'}
+        </p>
+      )}
+      {current && !current.failed && (
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-0 w-full sm:w-56">
+            <span className="kb-label">{t.common.space}</span>
+            <select className="kb-input" value={spaceId} onChange={e => { setSpaceId(e.target.value); setResource(''); }}>
+              <option value="">{t.common.all}</option>
+              {spaceId && !spaces.has(spaceId) && <option value={spaceId}>{spaceId}</option>}
+              {[...spaces].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          <label className="min-w-0 w-full sm:w-64">
+            <span className="kb-label">
+              {tab === 'storage' ? (zh ? '存储卷声明名称' : 'Claim name') : (zh ? '路由名称' : 'Route name')}
+            </span>
+            <select className="kb-input" value={resource} onChange={e => setResource(e.target.value)}>
+              <option value="">{t.common.all}</option>
+              {resource && !names.has(resource) && <option value={resource}>{resource}</option>}
+              {[...names].sort().map(name => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={clearFilters} disabled={!filtered} className="kb-btn-secondary">
+            {zh ? '清空筛选' : 'Clear filters'}
+          </button>
+        </div>
+      )}
+
+      {/* PVC ledger and unallocated static volumes */}
+      {current?.tab === 'storage' && !current.failed && (
         <div className="space-y-4">
           <div className="kb-card p-4">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 mb-3">
               <HardDrive className="w-4 h-4 text-indigo-500" />
-              {t.approvals.storageAllocated} ({activeCluster?.name || '-'})
+              {t.approvals.storageAllocated} · {activeCluster?.name || poolClusterId} ({visibleStorage.length})
             </h2>
+            <p className="mb-3 text-sm text-slate-600 dark:text-zinc-300">
+              {zh ? '申请容量来自存储卷声明（PVC）。已绑定表示卷已分配，实际写入量需另行查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
+            </p>
             {visibleStorage.length === 0 ? (
-              <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
+              <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
+                {filtered || (managedOnly && storageItems.length)
+                  ? (zh ? '没有符合筛选条件的存储卷声明。' : 'No claims match these filters.')
+                  : (zh ? '当前集群暂无存储卷声明。' : 'No storage claims in this cluster.')}
+              </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
-                      <th className="pb-2 font-medium whitespace-nowrap">PVC</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">{t.common.space} / NS</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">Capacity</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">StorageClass</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">Phase</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '存储卷声明（PVC）' : 'PVC'}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t.common.space} / {t.common.namespace}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '申请容量' : 'Requested capacity'}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '存储类型' : 'Storage class'}</th>
+                      <th className="pb-2 font-medium whitespace-nowrap">{t.common.status}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-sm [&_td]:pr-4">
                     {visibleStorage.map((it) => (
-                      <tr key={`${it.namespace}-${it.claimName}`} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                      <tr key={`${it.namespace}/${it.claimName}`} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                         <td className="py-2.5 font-semibold text-slate-800 dark:text-zinc-100 kb-mono whitespace-nowrap">{it.claimName}</td>
                         <td className="py-2.5 text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                           {it.spaceName ? `${it.spaceName} (${it.namespace})` : it.namespace}
                         </td>
-                        <td className="py-2.5 text-slate-700 dark:text-zinc-300 kb-mono">{it.capacity}</td>
+                        <td className="py-2.5 text-slate-700 dark:text-zinc-300 whitespace-nowrap">
+                          {it.requestedCapacity ? <span title={it.requestedCapacity}>{formatCapacity(it.requestedCapacity)}</span> : unknown}
+                          {!it.requestedCapacity && it.capacity && (
+                            <div className="text-xs text-slate-500 dark:text-zinc-400">
+                              {zh ? '接口返回容量' : 'Reported capacity'} {formatCapacity(it.capacity)}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2.5 text-slate-500 dark:text-zinc-400 kb-mono">{it.storageClass || '-'}</td>
                         <td className="py-2.5">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${phaseBadge(it.phase)}`}>
-                            {it.phase}
+                          <span title={it.phase} className={`px-2 py-0.5 rounded-full text-sm whitespace-nowrap font-medium ${phaseBadge(it.phase)}`}>
+                            {statusText(it.phase)}
                           </span>
+                          {it.phase === 'Pending' && <div className="text-xs mt-1 max-w-60 whitespace-normal text-slate-600 dark:text-zinc-300">
+                            {it.pendingReason === 'WaitForFirstConsumer'
+                              ? (zh ? '等待应用首次使用此卷，挂载并调度后再检查绑定状态。' : 'Waiting for a workload to use this claim. Check after scheduling.')
+                              : it.pendingReason === 'ProvisioningFailed' || it.pendingReason === 'FailedBinding'
+                                ? (zh ? '最近一次供应或绑定失败，请查看卷事件。' : 'Recent provisioning or binding failure. Check events.')
+                                : it.pendingReason ? (zh ? '正在等待存储供应。' : 'Waiting for storage provisioning.') : (zh ? '当前缺少原因，请查看卷事件。' : 'Reason unavailable. Check claim events.')}
+                          </div>}
                         </td>
                       </tr>
                     ))}
@@ -233,26 +372,30 @@ export const ResourcePoolsView: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="kb-card p-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white mb-2">{t.approvals.staticPvPool}</h2>
+          <details className="kb-card p-4">
+            <summary className="text-sm font-semibold text-slate-900 dark:text-white cursor-pointer">
+              {zh ? '空闲静态卷（PV）' : 'Available static volumes (PV)'} ({staticPvs.length})
+            </summary>
             {staticPvs.length === 0 ? (
-              <div className="text-xs text-slate-500 dark:text-zinc-400 py-3">{t.approvals.noStaticPvs}</div>
+              <div className="text-sm text-slate-500 dark:text-zinc-400 py-3">{zh ? '当前集群未查到空闲静态卷。' : 'No available static volumes found in this cluster.'}</div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-3">
                 {staticPvs.map((pv) => (
                   <div key={pv.name} className="border border-slate-200 dark:border-white/10 rounded-xl p-3 text-xs bg-slate-50/60 dark:bg-zinc-950/60">
                     <div className="font-semibold text-slate-800 dark:text-zinc-100 kb-mono">{pv.name}</div>
-                    <div className="text-slate-500 dark:text-zinc-400 mt-1">{pv.capacity} · {pv.storageClass || 'static'}</div>
+                    <div className="text-slate-500 dark:text-zinc-400 mt-1">
+                      {pv.capacity ? formatCapacity(pv.capacity) : unknown} · {pv.storageClass || (zh ? '未指定存储类型' : 'No storage class')}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </details>
         </div>
       )}
 
-      {/* Tab 2: Pure Gateway API Routes Ledger */}
-      {tab === 'routes' && (
+      {/* Gateway API routes */}
+      {current?.tab === 'routes' && !current.failed && (
         <div className="space-y-4">
           {activeCluster && !activeCluster.poolConfig?.gatewayPlugin && (
             <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -269,38 +412,48 @@ export const ResourcePoolsView: React.FC<Props> = ({
           <div className="kb-card p-4">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 mb-3">
               <Globe className="w-4 h-4 text-cyan-500" />
-              {t.approvals.tabRoutes} ({activeCluster?.name || '-'})
+              {t.approvals.tabRoutes} · {activeCluster?.name || poolClusterId} ({routeItems.length})
             </h2>
             {routeItems.length === 0 ? (
-              <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
+              <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
+                {filtered
+                  ? (zh ? '没有符合筛选条件的路由。' : 'No routes match these filters.')
+                  : activeCluster?.poolConfig?.gatewayPlugin
+                  ? (zh ? '当前集群未查到 HTTP 或 TCP 路由。若已提交申请，请核对审批结果和网关配置。' : 'No HTTP or TCP routes found. If you submitted a request, check its approval and gateway settings.')
+                  : (zh ? '当前集群未查到 HTTP 或 TCP 路由。' : 'No HTTP or TCP routes found in this cluster.')}
+              </p>
             ) : (
               <div className="overflow-x-auto">
+                <p className="mb-3 text-sm text-slate-600 dark:text-zinc-300">
+                  {zh ? '路由状态来自网关控制器。请另行验证应用能否通过所列地址访问。' : 'Route status comes from the gateway controller. Verify access to the application separately.'}
+                </p>
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
-                      <th className="pb-2 font-medium whitespace-nowrap">Kind</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">Access URL</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">Backend Service</th>
-                      <th className="pb-2 font-medium whitespace-nowrap">{t.common.space} / NS</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '路由名称与类型' : 'Route and type'}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '访问地址' : 'Access URL'}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{zh ? '目标服务' : 'Backend service'}</th>
+                      <th className="pb-2 pr-4 font-medium whitespace-nowrap">{t.common.space} / {t.common.namespace}</th>
                       <th className="pb-2 font-medium whitespace-nowrap">{t.common.status}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-sm [&_td]:pr-4">
                     {routeItems.map((rt, idx) => (
                       <tr key={`${rt.namespace}-${rt.routeName}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                         <td className="py-2.5 whitespace-nowrap">
+                          <div className="font-medium mb-1">{rt.routeName}</div>
                           <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono font-semibold text-[11px]">
                             {rt.kind}
                           </span>
                         </td>
-                        <td className="py-2.5 kb-mono text-cyan-600 dark:text-cyan-400 whitespace-nowrap">{rt.accessUrl}</td>
+                        <td className="py-2.5 kb-mono text-cyan-600 dark:text-cyan-400 whitespace-nowrap">{rt.accessUrl || unknown}</td>
                         <td className="py-2.5 kb-mono text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                           {rt.serviceName}:{rt.servicePort}
                         </td>
-                        <td className="py-2.5 text-slate-600 dark:text-zinc-400 whitespace-nowrap">{rt.spaceName || rt.namespace}</td>
+                        <td className="py-2.5 text-slate-600 dark:text-zinc-400 whitespace-nowrap">{rt.spaceName ? `${rt.spaceName} (${rt.namespace})` : rt.namespace}</td>
                         <td className="py-2.5 whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium kb-mono ${phaseBadge(rt.status || 'Unprogrammed')}`}>
-                            {rt.status || 'Unprogrammed'}
+                          <span title={rt.status} className={`px-2 py-0.5 rounded-full text-sm font-medium ${phaseBadge(rt.status || '')}`}>
+                            {statusText(rt.status)}
                           </span>
                         </td>
                       </tr>
@@ -313,7 +466,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tab 3: Container Registries */}
+      {/* Container registries */}
       {tab === 'registries' && (
         <div className="space-y-4">
           <div className="kb-card p-4 text-xs text-slate-600 dark:text-zinc-300 flex items-center gap-2.5">

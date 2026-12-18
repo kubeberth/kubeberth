@@ -24,6 +24,10 @@ interface Props {
 
 export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => {
   const { t, lang } = useI18n();
+  const zh = lang === 'zh';
+  const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
+  const envLabel = (env: string) => (zh ? environments[env] || env : env) || (zh ? '未指定' : 'Unspecified');
+  const statusLabels: Record<string, string> = { connected: '已连接', disconnected: '已断开', error: '连接异常', pending: '连接中' };
 
   const [showAddCluster, setShowAddCluster] = useState(false);
   const [clForm, setClForm] = useState({ name: '', env: 'dev', description: '', kubeconfig: '' });
@@ -164,9 +168,15 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
       </div>
 
       {/* Multi-Cluster Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className={clusters.length > 1 ? 'grid grid-cols-1 md:grid-cols-2 gap-4' : 'grid grid-cols-1'}>
+        {clusters.length === 0 && (
+          <div className="kb-card p-6 text-center text-sm text-slate-500 dark:text-zinc-400">
+            {zh ? '暂无集群。可接入已有集群，或在新主机上安装。' : 'Connect an existing cluster or install one on a new host.'}
+          </div>
+        )}
         {clusters.map((c) => {
           const pol = c.poolConfig?.approvalPolicy;
+          const manual = pol?.requireManualForNonDev && c.env?.toLowerCase() !== 'dev';
           return (
             <SpotlightCard key={c.id} className="p-4">
               <div className="space-y-3">
@@ -176,10 +186,9 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                       <Server className="w-4 h-4 text-indigo-500" />
                       <h3 className="font-semibold text-base text-slate-900 dark:text-white">{c.name}</h3>
                       <span className="px-2 py-0.5 text-[10px] kb-mono font-semibold rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
-                        {c.env}
+                        {zh ? '集群环境' : 'Environment'} · {envLabel(c.env)}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-zinc-400 kb-mono mt-1">{c.apiServerUrl}</div>
                   </div>
                   <span
                     className={`px-2 py-0.5 text-[11px] rounded-full font-medium ${
@@ -188,22 +197,64 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                         : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
                     }`}
                   >
-                    {c.status}
+                    {zh ? statusLabels[c.status] || c.status : c.status}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 dark:text-zinc-400 bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 rounded-xl p-3">
-                  <div>K8s: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">{c.k8sVersion || '-'}</strong></div>
-                  <div>Arch: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">{c.arch || 'amd64'}</strong></div>
-                  <div>SC: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">{c.defaultStorageClass || '-'}</strong></div>
-                  <div>Gateway: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">{c.poolConfig?.gatewayPlugin || 'None'}</strong></div>
-                  <div>Domain: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">*.{c.poolConfig?.baseDomain || 'dev.local'}</strong></div>
-                  <div>TCP Pool: <strong className="text-slate-800 dark:text-zinc-100 kb-mono">{c.poolConfig?.nodePortStart || 30100}-{c.poolConfig?.nodePortEnd || 30500}</strong></div>
-                  <div>Green Auto: <strong className="text-emerald-600 dark:text-emerald-400 kb-mono">≤{pol?.autoApproveStorageMaxGi ?? 10}Gi</strong></div>
-                  <div>Yellow Lease: <strong className="text-amber-600 dark:text-amber-400 kb-mono">{pol?.defaultLeaseHours ?? 24}h</strong></div>
+                {c.lastError && <p className="text-sm text-rose-700 dark:text-rose-300 break-words">{c.lastError}</p>}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 dark:text-zinc-300 bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 rounded-xl p-3">
+                  <div className="space-y-1">
+                    <h4 className="font-semibold">{zh ? '网关' : 'Gateway'}</h4>
+                    <p>{c.poolConfig?.gatewayPlugin
+                      ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${c.poolConfig.gatewayPlugin}`
+                      : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
+                    {clusters.length === 1 ? (
+                      <a href="#/plugins" className="inline-block text-xs text-indigo-700 dark:text-indigo-300 hover:underline">
+                        {zh ? '查看网关探测结果' : 'View gateway detection results'}
+                      </a>
+                    ) : (
+                      <p className="text-xs text-slate-500 dark:text-zinc-400">
+                        {zh ? '在插件中心选择该集群，查看网关探测结果。' : 'Select this cluster in Plugins to check its gateway.'}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="font-semibold">{zh ? '审批规则' : 'Approval rules'}</h4>
+                    {!pol ? (
+                      <p>{zh ? '暂无规则信息' : 'No policy information available'}</p>
+                    ) : manual ? (
+                      <p>{zh ? '非开发集群的资源申请需人工审批。' : 'Resource requests on non-development clusters require manual approval.'}</p>
+                    ) : (
+                      <>
+                        <p>{pol.autoApproveStorageMaxGi > 0
+                          ? zh ? `配额内不超过 ${pol.autoApproveStorageMaxGi} GiB 的存储申请可自动审批。`
+                            : `Storage requests up to ${pol.autoApproveStorageMaxGi} GiB within quota can be approved automatically.`
+                          : zh ? '存储申请需人工审批。' : 'Storage requests require manual approval.'}</p>
+                        <p>{zh ? `临时访问默认有效 ${pol.defaultLeaseHours} 小时。` : `Default temporary access duration: ${pol.defaultLeaseHours} hours.`}</p>
+                      </>
+                    )}
+                  </div>
                 </div>
+                <details className="text-xs text-slate-600 dark:text-zinc-400">
+                  <summary className="cursor-pointer font-medium">{zh ? '连接与资源详情' : 'Connection and resource details'}</summary>
+                  <dl className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 break-all">
+                    {[
+                      [zh ? '接口地址' : 'API server', c.apiServerUrl],
+                      [zh ? 'Kubernetes 版本' : 'Kubernetes version', c.k8sVersion],
+                      [zh ? '架构' : 'Architecture', c.arch],
+                      [zh ? '默认存储类型' : 'Default storage class', c.defaultStorageClass],
+                      [zh ? '基础域名' : 'Base domain', c.poolConfig?.baseDomain],
+                      [zh ? 'TCP 端口池' : 'TCP port pool', `${c.poolConfig?.nodePortStart || 30100}–${c.poolConfig?.nodePortEnd || 30500}`],
+                    ].map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="inline">{label} </dt>
+                        <dd className="inline text-slate-800 dark:text-zinc-100 kb-mono">{value || '—'}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
 
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
                   <button
                     onClick={async () => {
                       await api.refreshCluster(c.id);
@@ -239,36 +290,6 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
         })}
       </div>
 
-      {/* Clean-Host Single-Binary Bootstrap Guide */}
-      <div className="kb-card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-indigo-500" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              干净裸机一键部署 K8s + Gateway API + Envoy Gateway 指南
-            </h2>
-          </div>
-          <button
-            onClick={async () => {
-              if (await copyToClipboard(bootstrapCmd)) {
-                setCopiedCmd(true);
-                setTimeout(() => setCopiedCmd(false), 2000);
-              }
-            }}
-            className="kb-btn-secondary py-1 px-2.5 text-xs"
-          >
-            {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedCmd ? t.common.copied : t.common.copy}
-          </button>
-        </div>
-        <p className="text-xs text-slate-500 dark:text-zinc-400">
-          在全新 Ubuntu/CentOS 裸机上，仅需将单个 <code className="kb-mono">kubeberth</code> 二进制放到 <code className="kb-mono">/usr/local/bin/kubeberth</code>，执行下方命令即可自动完成国内镜像加速、轻量 k3s、Gateway API v1.2.1 实验版 CRD、Envoy Gateway 真实数据面与 systemd 守护安装（可加 <code className="kb-mono">--dry-run</code> 先预览）。
-        </p>
-        <pre className="p-3.5 rounded-xl bg-slate-950 text-zinc-200 text-xs kb-mono overflow-x-auto border border-white/10">
-          {bootstrapCmd}
-        </pre>
-      </div>
-
       {/* Pool, Gateway API & Tri-Color Approval Policy Modal */}
       {editingCluster && poolForm && (
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -290,7 +311,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 className="kb-input"
               >
                 <option value="">{t.clusters.noGateway}</option>
-                <option value="gateway-api">Kubernetes Gateway API (Standard HTTPRoute v1 + TCPRoute v1alpha2)</option>
+                <option value="gateway-api">Kubernetes Gateway API (HTTPRoute v1 + TCPRoute v1alpha2)</option>
                 <option value="envoy-gateway">Envoy Gateway (Gateway API)</option>
                 <option value="kong">Kong Gateway (Gateway API)</option>
                 <option value="istio">Istio Gateway (Gateway API)</option>
@@ -300,15 +321,15 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">Gateway Name</label>
+                <label className="kb-label">{zh ? '网关名称' : 'Gateway name'}</label>
                 <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
               </div>
               <div>
-                <label className="kb-label">Gateway Namespace</label>
+                <label className="kb-label">{zh ? '网关命名空间' : 'Gateway namespace'}</label>
                 <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
               </div>
               <div>
-                <label className="kb-label">Gateway HTTP Port (非80可填 8081)</label>
+                <label className="kb-label">{zh ? '网关 HTTP 端口' : 'Gateway HTTP port'}</label>
                 <input
                   type="number"
                   min={1}
@@ -328,7 +349,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <input value={poolForm.publicHost} onChange={(e) => setPoolForm({ ...poolForm, publicHost: e.target.value })} className="kb-input kb-mono" placeholder="203.0.113.10" />
               </div>
               <div>
-                <label className="kb-label">TCP / NodePort Pool Start</label>
+                <label className="kb-label">{zh ? 'TCP / NodePort 起始端口' : 'TCP / NodePort range start'}</label>
                 <input
                   type="number"
                   min={30000}
@@ -339,7 +360,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 />
               </div>
               <div>
-                <label className="kb-label">TCP / NodePort Pool End</label>
+                <label className="kb-label">{zh ? 'TCP / NodePort 结束端口' : 'TCP / NodePort range end'}</label>
                 <input
                   type="number"
                   min={30000}
@@ -473,54 +494,77 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
 
             {!bootJob ? (
               <form onSubmit={handleStartBootstrap} className="space-y-3.5">
+                <details className="text-xs text-slate-600 dark:text-zinc-300 space-y-2">
+                  <summary className="cursor-pointer font-medium">
+                    <Terminal className="inline w-4 h-4 text-indigo-500 mx-1" />
+                    {zh ? '在新主机上用命令行安装' : 'Install on a new host from the command line'}
+                  </summary>
+                  <p>{zh
+                    ? '在全新的 Ubuntu 或 CentOS 主机上，将 kubeberth 放入 /usr/local/bin/。替换示例中的服务器地址后，运行命令安装 k3s、Gateway API 和 Envoy Gateway。可在初始化命令中加入 --dry-run 预览。'
+                    : 'On a fresh Ubuntu or CentOS host, place kubeberth in /usr/local/bin/. Replace the server address to install k3s, Gateway API and Envoy Gateway. Add --dry-run to the initialization command to preview changes.'}</p>
+                  <pre className="p-3 rounded-xl bg-slate-950 text-zinc-200 text-xs kb-mono overflow-x-auto">{bootstrapCmd}</pre>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (await copyToClipboard(bootstrapCmd)) {
+                        setCopiedCmd(true);
+                        setTimeout(() => setCopiedCmd(false), 2000);
+                      }
+                    }}
+                    className="kb-btn-secondary py-1 px-2.5 text-xs"
+                  >
+                    {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedCmd ? t.common.copied : t.common.copy}
+                  </button>
+                </details>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="kb-label">部署方式 / Mode</label>
+                    <label className="kb-label">{zh ? '安装方式' : 'Deployment method'}</label>
                     <select
                       value={bootForm.mode}
                       onChange={(e) => setBootForm({ ...bootForm, mode: e.target.value as 'local' | 'ssh' })}
                       className="kb-input"
                     >
-                      <option value="ssh">远程 Linux 裸机 (SSH)</option>
-                      <option value="local">本机初始化 (Local Linux Host)</option>
+                      <option value="ssh">{zh ? '远程 Linux 主机（SSH）' : 'Remote Linux host (SSH)'}</option>
+                      <option value="local">{zh ? '本机安装（Linux）' : 'Local Linux host'}</option>
                     </select>
                   </div>
                   <div>
-                    <label className="kb-label">环境 / Env</label>
+                    <label className="kb-label">{zh ? '集群环境' : 'Environment'}</label>
                     <select value={bootForm.env} onChange={(e) => setBootForm({ ...bootForm, env: e.target.value })} className="kb-input">
-                      <option value="dev">dev</option>
-                      <option value="test">test</option>
-                      <option value="staging">staging</option>
-                      <option value="prod">prod</option>
+                      <option value="dev">{envLabel('dev')}</option>
+                      <option value="test">{envLabel('test')}</option>
+                      <option value="staging">{envLabel('staging')}</option>
+                      <option value="prod">{envLabel('prod')}</option>
                     </select>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="kb-label">集群名称 / Cluster Name *</label>
+                    <label className="kb-label">{zh ? '集群名称 *' : 'Cluster name *'}</label>
                     <input required value={bootForm.clusterName} onChange={(e) => setBootForm({ ...bootForm, clusterName: e.target.value })} className="kb-input" />
                   </div>
                   <div>
-                    <label className="kb-label">公网 IP / 域名 (生成 nip.io 路由)</label>
+                    <label className="kb-label">{zh ? '公网 IP 或域名（生成 nip.io 路由）' : 'Public IP or domain (nip.io routes)'}</label>
                     <input placeholder="203.0.113.10" value={bootForm.publicHost} onChange={(e) => setBootForm({ ...bootForm, publicHost: e.target.value })} className="kb-input kb-mono" />
                   </div>
                 </div>
                 {bootForm.mode === 'ssh' && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-white/10">
                     <div className="sm:col-span-2">
-                      <label className="kb-label">SSH Host *</label>
+                      <label className="kb-label">{zh ? 'SSH 主机 *' : 'SSH host *'}</label>
                       <input required placeholder="203.0.113.10" value={bootForm.sshHost} onChange={(e) => setBootForm({ ...bootForm, sshHost: e.target.value })} className="kb-input kb-mono" />
                     </div>
                     <div>
-                      <label className="kb-label">Port</label>
+                      <label className="kb-label">{zh ? '端口' : 'Port'}</label>
                       <input type="number" value={bootForm.sshPort} onChange={(e) => setBootForm({ ...bootForm, sshPort: Number(e.target.value) })} className="kb-input kb-mono" />
                     </div>
                     <div>
-                      <label className="kb-label">User</label>
+                      <label className="kb-label">{zh ? '用户名' : 'User'}</label>
                       <input value={bootForm.sshUser} onChange={(e) => setBootForm({ ...bootForm, sshUser: e.target.value })} className="kb-input kb-mono" />
                     </div>
                     <div className="col-span-2 sm:col-span-4">
-                      <label className="kb-label">SSH Password</label>
+                      <label className="kb-label">{zh ? 'SSH 密码' : 'SSH password'}</label>
                       <input type="password" required value={bootForm.sshPassword} onChange={(e) => setBootForm({ ...bootForm, sshPassword: e.target.value })} className="kb-input" />
                     </div>
                   </div>
@@ -558,7 +602,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                   <button type="button" onClick={() => setShowBootstrap(false)} className="kb-btn-secondary">{t.common.cancel}</button>
                   <button type="submit" disabled={saving} className="kb-btn-primary">
                     <Rocket className="w-4 h-4" />
-                    开始一键初始化并自动纳管
+                    {zh ? '开始安装并接入集群' : 'Install and connect cluster'}
                   </button>
                 </div>
               </form>
@@ -575,7 +619,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                         : 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300'
                     }`}
                   >
-                    {bootJob.status}
+                    {zh ? { running: '安装中', succeeded: '安装成功', failed: '安装失败' }[bootJob.status] : bootJob.status}
                   </span>
                 </div>
                 <pre className="text-[11px] kb-mono bg-slate-950 text-emerald-300 p-3.5 rounded-xl overflow-auto max-h-80 leading-relaxed">
@@ -605,21 +649,21 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">集群名称 / Name</label>
+                <label className="kb-label">{zh ? '集群名称' : 'Cluster name'}</label>
                 <input required value={clForm.name} onChange={(e) => setClForm({ ...clForm, name: e.target.value })} className="kb-input" placeholder="staging-k8s" />
               </div>
               <div>
-                <label className="kb-label">环境 / Environment</label>
+                <label className="kb-label">{zh ? '集群环境' : 'Environment'}</label>
                 <select value={clForm.env} onChange={(e) => setClForm({ ...clForm, env: e.target.value })} className="kb-input">
-                  <option value="dev">dev</option>
-                  <option value="test">test</option>
-                  <option value="staging">staging</option>
-                  <option value="prod">prod</option>
+                  <option value="dev">{envLabel('dev')}</option>
+                  <option value="test">{envLabel('test')}</option>
+                  <option value="staging">{envLabel('staging')}</option>
+                  <option value="prod">{envLabel('prod')}</option>
                 </select>
               </div>
             </div>
             <div>
-              <label className="kb-label">Kubeconfig YAML</label>
+              <label className="kb-label">{zh ? '集群连接配置（kubeconfig YAML）' : 'Kubeconfig YAML'}</label>
               <textarea required rows={6} value={clForm.kubeconfig} onChange={(e) => setClForm({ ...clForm, kubeconfig: e.target.value })} className="kb-input kb-mono text-xs" placeholder="apiVersion: v1..." />
             </div>
             <div className="flex justify-end gap-2">

@@ -2,40 +2,133 @@ import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw, FileSpreadsheet } from 'lucide-react';
 import { api, AuditEvent, AuditTaskDetail, Space, KubeconfigToken } from '../api';
 import { useI18n } from '../i18n';
-import { formatTime } from '../utils';
 
-export const AuditView: React.FC<{ selectedClusterId: string }> = ({ selectedClusterId }) => {
+interface Props {
+  selectedClusterId: string;
+  initialSpaceId?: string;
+  initialDenied?: boolean;
+}
+
+const filterVerbs = ['create', 'update', 'patch', 'delete', 'exec', 'portforward', 'reuse', 'restart', 'scale', 'restore'];
+const verbLabels: Record<string, string> = {
+  create: '创建', update: '更新', patch: '局部更新', delete: '删除', exec: '容器内命令',
+  portforward: '端口转发', reuse: '复用', restart: '重启', scale: '扩缩容', restore: '恢复快照',
+  get: '读取', list: '查询列表', watch: '监听', logs: '查看日志',
+};
+const resourceLabels: Record<string, string> = {
+  deployment: '无状态工作负载', deployments: '无状态工作负载', statefulset: '有状态工作负载',
+  statefulsets: '有状态工作负载', services: '服务', spacesnapshot: '空间快照',
+  persistentvolumeclaims: '存储卷', pods: '容器实例', ingresses: '访问入口', gateways: '网关',
+  httproutes: 'HTTP 路由', tcproutes: 'TCP 路由', tlsroutes: 'TLS 路由', configmaps: '配置项',
+  secrets: '密钥', namespaces: '命名空间', jobs: '任务', cronjobs: '定时任务',
+};
+const environmentLabels: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
+
+const shortLabel = (value?: string) => {
+  if (!value || /localhost|(?:\d{1,3}\.){3}\d{1,3}|[\\/?:=&\r\n]/i.test(value)) return '—';
+  return value.length > 28 ? value.slice(0, 12) + '…' + value.slice(-6) : value;
+};
+
+// Command text and arbitrary proxy diagnostics may include private addresses or credentials.
+const safeReason = (event: AuditEvent, zh: boolean) => {
+  const reason = event.detail?.trim();
+  if (!reason) return '';
+  if (event.denied) {
+    if (/production lock|is frozen|生产锁|限制直接写入/i.test(reason)) {
+      return zh ? '生产空间限制直接写入，请从版本发布申请变更。' : 'Direct production changes are restricted. Request a release instead.';
+    }
+    if (/deleting stateful resource/i.test(reason)) {
+      return zh ? '禁止直接删除有状态资源，请联系管理员核实。' : 'Stateful resource deletion is restricted. Contact an administrator.';
+    }
+    if (/persistentvolumeclaim|\bpvc\b|managed storage|存储卷/i.test(reason)) {
+      return zh ? '请先申请存储卷，获批后再挂载。' : 'Request a storage volume and mount it after approval.';
+    }
+    if (/external route|external exposure|managed gateway route|nodeport|loadbalancer|对外访问/i.test(reason)) {
+      return zh ? '禁止直接开放外部访问，请先申请访问入口。' : 'Direct exposure is restricted. Request an external route first.';
+    }
+    if (/invalid task identifier/i.test(reason)) {
+      return zh ? '任务标识格式无效，请核对后重试。' : 'Check the task ID format and try again.';
+    }
+    if (/disabled for this grant/i.test(reason)) {
+      return zh ? '当前授权不允许此操作，请联系团队管理员。' : 'This grant does not allow the operation. Contact your team administrator.';
+    }
+    if (/access (scoped|restricted) to/i.test(reason)) {
+      return zh ? '操作超出授权空间范围，请核对目标命名空间。' : 'The operation is outside the granted space. Check the target namespace.';
+    }
+    if (/secret vault guard/i.test(reason)) {
+      return zh ? '禁止直接读写密钥明文，请使用密钥引用。' : 'Plaintext secret access is restricted. Use a secret reference.';
+    }
+  }
+  if (event.isExec || event.verb === 'exec' || event.subresource === 'exec' || event.subresource === 'attach') {
+    return zh ? '已隐藏命令内容。' : 'Command text hidden.';
+  }
+  // Only display short, plain-language explanations. Never put raw details in tooltips or hidden DOM.
+  const plain = reason.replace(/^(\d{1,6})\/(\d{1,6}) · /, zh ? '已应用 $1 项，共 $2 项 · ' : 'Applied $1 of $2 · ');
+  if (
+    /localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9_-]{24,}|(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i.test(plain) ||
+    /password|passwd|secret|token|credential|api[ _-]?key|authorization|bearer|cookie|口令|密码|令牌|密钥|凭据|命令|脚本/i.test(plain) ||
+    /\b(?:kubectl|curl|wget|bash|sh|sudo|exec|command|docker|powershell|ssh|env|echo|printenv|printf|cat|eval)\b|--\w/i.test(plain) ||
+    !/^[\p{L}\p{N} ._,，。；：！？、（）()·→!%-]{1,180}$/u.test(plain)
+  ) return zh ? '详细内容可能包含敏感信息，已隐藏。' : 'Potentially sensitive details hidden.';
+  return plain;
+};
+
+const resultLabel = (event: AuditEvent, zh: boolean) => {
+  if (event.denied) return zh ? '已拦截' : 'Denied';
+  if (event.source === 'console') {
+    if (event.statusCode === 202) return zh ? '已受理' : 'Accepted';
+    if (event.statusCode === 200) return zh ? '请求已下发，业务状态待验证' : 'Request sent, service health unverified';
+    if (event.statusCode >= 500) return zh ? '执行未完成，请核对实际资源' : 'Execution incomplete. Inspect live resources.';
+  }
+  if (event.statusCode >= 400) return zh ? '请求失败' : 'Request failed';
+  if (event.statusCode >= 200 && event.statusCode < 300) return zh ? '请求成功' : 'Request succeeded';
+  return zh ? '已记录' : 'Recorded';
+};
+
+export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId = '', initialDenied = false }) => {
   const { lang } = useI18n();
   const zh = lang === 'zh';
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [tokens, setTokens] = useState<KubeconfigToken[]>([]);
-  const [spaceId, setSpaceId] = useState('');
+  const [spaceId, setSpaceId] = useState(initialSpaceId);
   const [tokenId, setTokenId] = useState('');
   const [taskId, setTaskId] = useState('');
   const [username, setUsername] = useState('');
   const [verb, setVerb] = useState('');
   const [onlyExec, setOnlyExec] = useState(false);
-  const [onlyDenied, setOnlyDenied] = useState(false);
+  const [onlyDenied, setOnlyDenied] = useState(initialDenied);
+  const [resetVersion, setResetVersion] = useState(0);
+  const previousCluster = useRef(selectedClusterId);
   const [detail, setDetail] = useState<AuditTaskDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const generation = useRef(0);
+  const filters = {
+    clusterId: selectedClusterId || undefined, spaceId: spaceId || undefined, tokenId: tokenId || undefined,
+    taskId: taskId || undefined, username: username || undefined, verb: verb || undefined, onlyExec, onlyDenied,
+  };
   const load = async () => {
     const seq = ++generation.current;
     setLoading(true); setError(''); setDetail(null);
     try {
-      const result = await api.listAudit({ clusterId: selectedClusterId || undefined, spaceId: spaceId || undefined, tokenId: tokenId || undefined, taskId: taskId || undefined, username: username || undefined, verb: verb || undefined, onlyExec, onlyDenied, limit: 200 });
+      const result = await api.listAudit({ ...filters, limit: 200 });
       if (seq === generation.current) setEvents(result.items || []);
     } catch { if (seq === generation.current) { setEvents([]); setError(zh ? '加载失败，请检查审计权限并重试。' : 'Could not load audit. Check your audit permissions and retry.'); } }
     finally { if (seq === generation.current) setLoading(false); }
   };
   useEffect(() => {
     let active = true;
-    ++generation.current; setSpaceId(''); setTokenId(''); setTokens([]); setDetail(null); setEvents([]);
+    if (previousCluster.current !== selectedClusterId) setSpaceId('');
+    previousCluster.current = selectedClusterId;
+    ++generation.current; setTokenId(''); setTokens([]); setDetail(null); setEvents([]);
     api.listSpaces(selectedClusterId || undefined).then(r => { if (active) setSpaces(r.items || []); }).catch(() => { if (active) setSpaces([]); });
     return () => { active = false; ++generation.current; };
   }, [selectedClusterId]);
+  useEffect(() => {
+    setSpaceId(initialSpaceId);
+    setOnlyDenied(initialDenied);
+  }, [initialSpaceId, initialDenied]);
   useEffect(() => {
     let active = true;
     setTokenId(''); setDetail(null);
@@ -43,7 +136,7 @@ export const AuditView: React.FC<{ selectedClusterId: string }> = ({ selectedClu
     api.listTokens(spaceId).then(r => { if (active) setTokens(r.items || []); }).catch(() => { if (active) setTokens([]); });
     return () => { active = false; };
   }, [spaceId]);
-  useEffect(() => { load(); }, [selectedClusterId, spaceId, tokenId, verb, onlyExec, onlyDenied]);
+  useEffect(() => { load(); }, [selectedClusterId, spaceId, tokenId, verb, onlyExec, onlyDenied, resetVersion]);
   const openTask = async (space: string, credential: string, task: string) => {
     if (!space || !credential || !task) return;
     const seq = ++generation.current;
@@ -52,43 +145,193 @@ export const AuditView: React.FC<{ selectedClusterId: string }> = ({ selectedClu
     catch { if (seq === generation.current) setError(zh ? '任务不可用或无访问权限。' : 'Task unavailable or access denied.'); }
     finally { if (seq === generation.current) setLoading(false); }
   };
+  const resetFilters = () => {
+    setSpaceId('');
+    setTokenId('');
+    setTaskId('');
+    setUsername('');
+    setVerb('');
+    setOnlyExec(false);
+    setOnlyDenied(false);
+    setResetVersion(v => v + 1);
+  };
+  const formatDate = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23', timeZoneName: 'short',
+  });
+  const auditTime = (iso: string) => Number.isFinite(Date.parse(iso)) ? formatDate.format(new Date(iso)) : '—';
+  const verbLabel = (v: string) => zh ? verbLabels[v] || shortLabel(v) : shortLabel(v);
+  const operation = (event: AuditEvent) => {
+    const resource = zh ? resourceLabels[event.resource?.toLowerCase()] || shortLabel(event.resource) : shortLabel(event.resource);
+    return [verbLabel(event.verb), resource, event.name && shortLabel(event.name)].filter(Boolean).join(' · ');
+  };
+  const spaceById = new Map(spaces.map(space => [space.id, space]));
   const timeline = detail ? [
-    ...detail.timeline.map(e => ({ ...e, key: `${e.kind}-${e.id}` })),
-    ...detail.items.map(e => ({ key: `proxy-${e.id}`, kind: 'proxy', id: `${e.verb} ${e.resource}/${e.name || ''}`, status: `${e.denied ? (zh ? '拦截' : 'Denied') : (zh ? '结果' : 'Result')} ${e.statusCode}`, actor: e.username, currentStatus: undefined, createdAt: e.createdAt })),
+    ...detail.timeline.map(e => ({ ...e, id: shortLabel(e.id), key: e.kind + '-' + e.id })),
+    ...detail.items.map(e => ({
+      key: 'operation-' + e.id, kind: 'operation', id: operation(e),
+      status: resultLabel(e, zh) + ' · HTTP ' + e.statusCode, actor: e.username, currentStatus: undefined, createdAt: e.createdAt,
+    })),
   ].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : [];
-  const kindLabel = (kind: string) => ({ request: zh ? '申请' : 'Request', approval: zh ? '审批' : 'Approval', lease_expiry: zh ? '租约到期（不代表回收）' : 'Lease elapsed (not reclamation)', build: zh ? '构建' : 'Build', proxy: zh ? '代理操作' : 'Proxy operation' }[kind] || kind);
+  const kinds: Record<string, string> = {
+    request: zh ? '申请' : 'Request', approval: zh ? '审批' : 'Approval',
+    lease_expiry: zh ? '临时访问到期' : 'Lease elapsed', build: zh ? '构建' : 'Build', operation: zh ? '操作' : 'Operation',
+  };
+  const statuses: Record<string, string> = {
+    submitted: zh ? '已提交' : 'Submitted', approved: zh ? '已批准' : 'Approved', rejected: zh ? '已拒绝' : 'Rejected',
+    lease_elapsed_not_reclamation: zh ? '租约到期，资源是否回收待确认' : 'Lease elapsed, reclamation unverified',
+    pending: zh ? '待处理' : 'Pending', expired: zh ? '已到期' : 'Expired', succeeded: zh ? '成功' : 'Succeeded',
+    failed: zh ? '失败' : 'Failed', running: zh ? '进行中' : 'Running', executing: zh ? '执行中' : 'Executing',
+  };
+  const advancedCount = Number(!!tokenId) + Number(!!taskId) + Number(onlyExec);
   return <div className="space-y-5 min-w-0">
-    <div className="flex flex-wrap justify-between gap-3">
-      <div><h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2"><FileSpreadsheet className="w-5 h-5" />{zh ? '任务与操作审计' : 'Task & operation audit'}</h1>
-        <p className="text-sm text-slate-600 dark:text-zinc-300 mt-1">{zh ? '仅按显式标识关联，同一空间内不同凭据的任务独立。历史无标识操作保留。' : 'Explicit correlation only. Tasks are isolated by Space and credential. Unlabelled history is preserved.'}</p></div>
-      <button className="kb-btn-secondary" onClick={async () => { try { await api.exportAuditCSV({ clusterId: selectedClusterId || undefined, spaceId: spaceId || undefined, tokenId: tokenId || undefined, taskId: taskId || undefined, username: username || undefined, verb: verb || undefined, onlyExec, onlyDenied }); } catch { setError(zh ? '导出失败，请重试。' : 'Export failed. Please retry.'); } }}>{zh ? '导出操作 CSV' : 'Export operations CSV'}</button>
-      <button className="kb-btn-secondary" onClick={load} disabled={loading}><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />{zh ? '刷新' : 'Refresh'}</button>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <FileSpreadsheet className="w-5 h-5" />{zh ? '操作审计' : 'Operation audit'}
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-zinc-300 mt-1">
+          {zh ? '按空间、人员和操作查询记录，展开查看原因和处理结果。' : 'Filter by space, actor and action. Expand an operation to review its reason and result.'}
+        </p>
+      </div>
+      <div className="flex gap-2 flex-wrap">
+        <button className="kb-btn-secondary" onClick={async () => {
+          try { await api.exportAuditCSV(filters); }
+          catch { setError(zh ? '导出失败，请重试。' : 'Export failed. Please retry.'); }
+        }}>{zh ? '导出 CSV' : 'Export CSV'}</button>
+        <button className="kb-btn-secondary" onClick={load} disabled={loading}>
+          <RefreshCw className={'w-4 h-4 ' + (loading ? 'animate-spin motion-reduce:animate-none' : '')} />{zh ? '刷新' : 'Refresh'}
+        </button>
+      </div>
     </div>
-    <form className="kb-card p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm" onSubmit={e => { e.preventDefault(); load(); }}>
-      <label>{zh ? '空间' : 'Space'}<select className="kb-input w-full mt-1" value={spaceId} onChange={e => setSpaceId(e.target.value)}><option value="">{zh ? '所有可见空间' : 'All visible Spaces'}</option>{spaces.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-      <label>{zh ? '凭据' : 'Credential'}<select className="kb-input w-full mt-1" value={tokenId} onChange={e => setTokenId(e.target.value)} disabled={!spaceId}><option value="">{zh ? '所有可见凭据' : 'All visible credentials'}</option>{tokens.map(t => <option key={t.id} value={t.id}>{t.name} · {t.username} · {t.id}</option>)}</select></label>
-      <label>{zh ? '任务标识（非敏感）' : 'Task ID (non-sensitive)'}<input className="kb-input w-full mt-1" value={taskId} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" onChange={e => { setTaskId(e.target.value); setDetail(null); }} placeholder="task-42" /></label>
-      <label>{zh ? '操作者' : 'Actor'}<input className="kb-input w-full mt-1" value={username} onChange={e => setUsername(e.target.value)} /></label>
-      <label>{zh ? '操作类型' : 'Verb'}<select className="kb-input w-full mt-1" value={verb} onChange={e => setVerb(e.target.value)}><option value="">{zh ? '全部操作' : 'All verbs'}</option>{['create', 'update', 'patch', 'delete', 'exec', 'portforward', 'reuse'].map(v => <option key={v} value={v}>{v}</option>)}</select></label>
-      <label className="inline-flex gap-2 items-center cursor-pointer"><input type="checkbox" checked={onlyExec} onChange={e => setOnlyExec(e.target.checked)} />{zh ? '仅容器 Exec' : 'Exec only'}</label>
-      <label className="inline-flex gap-2 items-center cursor-pointer"><input type="checkbox" checked={onlyDenied} onChange={e => setOnlyDenied(e.target.checked)} />{zh ? '仅拦截' : 'Denied only'}</label>
-      <div className="flex flex-wrap gap-2 items-end"><button className="kb-btn-primary" type="submit" disabled={loading}>{zh ? '查询操作' : 'Search operations'}</button><button className="kb-btn-secondary" type="button" disabled={loading || !spaceId || !tokenId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)} onClick={() => openTask(spaceId, tokenId, taskId)}>{zh ? '任务详情' : 'Task details'}</button></div>
+    <form className="kb-card p-4 space-y-3 text-sm" onSubmit={e => { e.preventDefault(); load(); }}>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label className="min-w-0">{zh ? '空间' : 'Space'}
+          <select className="kb-input w-full mt-1" value={spaceId} onChange={e => setSpaceId(e.target.value)}>
+            <option value="">{zh ? '所有可见空间' : 'All visible spaces'}</option>
+            {spaceId && !spaceById.has(spaceId) && <option value={spaceId}>{zh ? '指定空间' : 'Selected space'}</option>}
+            {spaces.map(s => <option key={s.id} value={s.id}>{shortLabel(s.name)}{s.clusterName && ' · ' + shortLabel(s.clusterName)}</option>)}
+          </select>
+        </label>
+        <label>{zh ? '操作者' : 'Actor'}
+          <input className="kb-input w-full mt-1" value={username} onChange={e => setUsername(e.target.value)} />
+        </label>
+        <label>{zh ? '操作类型' : 'Action'}
+          <select className="kb-input w-full mt-1" value={verb} onChange={e => setVerb(e.target.value)}>
+            <option value="">{zh ? '全部操作' : 'All actions'}</option>
+            {filterVerbs.map(v => <option key={v} value={v}>{verbLabel(v)}</option>)}
+          </select>
+        </label>
+      </div>
+      <details className="text-sm">
+        <summary className="cursor-pointer text-slate-600 dark:text-zinc-300">
+          {zh ? '高级筛选' : 'Advanced filters'}{advancedCount > 0 && ' (' + advancedCount + ')'}
+        </summary>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-3">
+          <label className="min-w-0">{zh ? '接入凭据' : 'Credential'}
+            <select className="kb-input w-full mt-1" value={tokenId} onChange={e => setTokenId(e.target.value)} disabled={!spaceId}>
+              <option value="">{zh ? '所有可见凭据' : 'All visible credentials'}</option>
+              {tokens.map(t => <option key={t.id} value={t.id}>{shortLabel(t.name)} · {shortLabel(t.username)} · {shortLabel(t.id)}</option>)}
+            </select>
+          </label>
+          <label>{zh ? '任务标识（非敏感）' : 'Task ID (non-sensitive)'}
+            <input className="kb-input w-full mt-1" value={taskId} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" onChange={e => { setTaskId(e.target.value); setDetail(null); }} placeholder="task-42" />
+          </label>
+          <div className="flex flex-wrap gap-3 items-end">
+            <label className="inline-flex gap-2 items-center py-2 cursor-pointer">
+              <input type="checkbox" checked={onlyExec} onChange={e => setOnlyExec(e.target.checked)} />{zh ? '仅看容器内命令' : 'Container commands only'}
+            </label>
+            <button className="kb-btn-secondary" type="button" disabled={loading || !spaceId || !tokenId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)} onClick={() => openTask(spaceId, tokenId, taskId)}>
+              {zh ? '任务详情' : 'Task details'}
+            </button>
+          </div>
+        </div>
+        <p className="text-xs mt-2 text-slate-600 dark:text-zinc-300">
+          {zh ? '任务详情仅关联同一空间、接入凭据和任务标识下的记录。' : 'Task details require the same space, credential and explicit task ID.'}
+        </p>
+      </details>
+      <div className="flex items-center flex-wrap justify-between gap-3">
+        <label className="inline-flex gap-2 items-center cursor-pointer">
+          <input type="checkbox" checked={onlyDenied} onChange={e => setOnlyDenied(e.target.checked)} />{zh ? '仅看已拦截' : 'Denied only'}
+        </label>
+        <div className="flex gap-2">
+          <button className="kb-btn-secondary" type="button" onClick={resetFilters}>{zh ? '重置筛选' : 'Reset filters'}</button>
+          <button className="kb-btn-primary" type="submit" disabled={loading}>{zh ? '查询操作' : 'Search operations'}</button>
+        </div>
+      </div>
     </form>
     {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
     {detail && <section className="kb-card p-4 space-y-3" aria-label={zh ? '任务时间线' : 'Task timeline'}>
-      <h2 className="font-semibold break-all">{zh ? '任务时间线' : 'Task timeline'} · {detail.taskId}</h2>
-      <p className="text-xs text-slate-600 dark:text-zinc-300 break-all">{detail.spaceId} · {detail.tokenId}</p>
-      <p className="text-xs text-slate-600 dark:text-zinc-300">{zh ? '操作最多 500 条；构建来自空间最近 100 条记录。审批展示真实历史决定；申请另列当前状态。' : 'Up to 500 operations; builds from the latest 100 Space records. Approvals show the recorded decision; requests also show their current state.'}</p>
-      {timeline.length === 0 && <p className="text-sm">{zh ? '未找到该任务的显式关联记录。' : 'No explicitly linked records found.'}</p>}
-      <ol className="space-y-3">{timeline.map(e => <li key={e.key} className="border-l-2 border-indigo-300 dark:border-indigo-500 pl-3 text-sm break-words"><time className="text-xs text-slate-600 dark:text-zinc-300">{formatTime(e.createdAt)}</time><div>{kindLabel(e.kind)} · {e.id}</div><div className="font-medium">{({ submitted: zh ? '已提交' : 'Submitted', approved: zh ? '曾批准' : 'Approved', rejected: zh ? '已拒绝' : 'Rejected', lease_elapsed_not_reclamation: zh ? '租约到期，不代表资源已回收' : 'Lease elapsed; resource reclamation is not confirmed' } as Record<string, string>)[e.status] || e.status} · {e.actor || '—'}</div>{e.currentStatus && <div className="text-xs text-slate-600 dark:text-zinc-300">{zh ? '申请当前状态' : 'Current request status'}: {e.currentStatus}</div>}</li>)}</ol>
+      <h2 className="font-semibold break-all">{zh ? '任务时间线' : 'Task timeline'} · {shortLabel(detail.taskId)}</h2>
+      <p className="text-xs text-slate-600 dark:text-zinc-300 break-all">
+        {shortLabel(spaceById.get(detail.spaceId)?.name || detail.spaceId)} · {shortLabel(tokens.find(t => t.id === detail.tokenId)?.name || detail.tokenId)}
+      </p>
+      <p className="text-xs text-slate-600 dark:text-zinc-300">
+        {zh ? '最多显示 500 条操作，构建记录取自空间最近 100 条。审批显示当时的决定，申请另列当前状态。' : 'Up to 500 operations and builds from the latest 100 space records. Approvals show historical decisions. Requests include their current state.'}
+      </p>
+      {timeline.length === 0 && <p className="text-sm">{zh ? '没有与此任务明确关联的记录。' : 'No explicitly linked records found.'}</p>}
+      <ol className="space-y-3">{timeline.map(e => (
+        <li key={e.key} className="border-l-2 border-indigo-300 dark:border-indigo-500 pl-3 text-sm break-words">
+          <time className="text-xs text-slate-600 dark:text-zinc-300">{auditTime(e.createdAt)}</time>
+          <div>{kinds[e.kind] || shortLabel(e.kind)} · {e.id}</div>
+          <div className="font-medium">{statuses[e.status] || e.status} · {shortLabel(e.actor)}</div>
+          {e.currentStatus && <div className="text-xs text-slate-600 dark:text-zinc-300">
+            {zh ? '申请当前状态' : 'Current request status'} · {statuses[e.currentStatus] || shortLabel(e.currentStatus)}
+          </div>}
+        </li>
+      ))}</ol>
     </section>}
     <div className="kb-card p-4 space-y-3" aria-busy={loading}>
-      <p className="text-xs text-slate-600 dark:text-zinc-300">{zh ? '最近最多 200 条匹配操作；点击任务查看完整关联范围。仅申请或构建的任务可通过上方任务详情查询。' : 'Latest 200 matching operations. Select a task to inspect its links. For request/build-only tasks, use Task details above.'}</p>
-      {!loading && events.length === 0 && <p className="text-sm py-6 text-center">{zh ? '没有匹配的操作记录。' : 'No matching operations.'}</p>}
-      {events.map(ev => <article key={ev.id} className="border-t border-slate-200 dark:border-white/10 pt-3 grid sm:grid-cols-2 gap-2 text-sm break-words">
-        <div><time className="text-xs text-slate-600 dark:text-zinc-300">{formatTime(ev.createdAt)}</time><div>{ev.username} · {ev.namespace || '—'}</div><div className="font-medium break-all">{ev.verb} {ev.resource}/{ev.name || '—'}</div></div>
-        <div><span className={ev.statusCode >= 400 ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'}>{ev.denied ? (zh ? '拦截' : 'Denied') : (zh ? '结果' : 'Result')} {ev.statusCode} · {ev.durationMs}ms</span><div>{ev.taskId && ev.spaceId && ev.tokenId ? <button className="text-indigo-700 dark:text-indigo-300 underline cursor-pointer rounded focus-visible:outline focus-visible:outline-2" onClick={() => openTask(ev.spaceId, ev.tokenId, ev.taskId!)}>{ev.taskId} · {ev.tokenName || ev.tokenId}</button> : <span className="text-slate-600 dark:text-zinc-300">{zh ? '无任务标识' : 'No task ID'}</span>}</div></div>
-      </article>)}
+      {!error && <p role="status" className="text-sm text-slate-600 dark:text-zinc-300">
+        {loading ? (zh ? '加载中…' : 'Loading…')
+          : zh ? '已显示 ' + events.length + ' 条匹配记录（最多显示最近 200 条）'
+            : events.length + ' matching records shown (latest 200 at most)'}
+      </p>}
+      {!loading && !error && events.length === 0 && (
+        <p className="text-sm py-6 text-center">{zh ? '没有匹配的操作记录，请调整或重置筛选条件。' : 'No matching operations. Adjust or reset your filters.'}</p>
+      )}
+      {events.map(ev => {
+        const space = spaceById.get(ev.spaceId);
+        const source = ev.source === 'console'
+          ? (zh ? '管理员操作' : 'Administrator action')
+          : ev.source === 'proxy' ? (zh ? '代理操作' : 'Proxy operation')
+          : zh ? '来源未识别' : 'Unidentified source';
+        const reason = safeReason(ev, zh);
+        const scope = [space?.name || ev.namespace, space?.clusterName, space?.clusterEnv && (
+          (zh ? '集群环境 ' : 'Cluster environment ') + (zh ? environmentLabels[space.clusterEnv] || space.clusterEnv : space.clusterEnv)
+        )].filter(Boolean).map(shortLabel).join(' · ');
+        return <article key={ev.id} className="border-t border-slate-200 dark:border-white/10 pt-3 text-sm break-words">
+          <div className="grid gap-2 lg:grid-cols-2">
+            <div className="min-w-0 space-y-1">
+              <p className="font-semibold break-words">{operation(ev)}</p>
+              <p className="text-slate-600 dark:text-zinc-300">{shortLabel(ev.username)} · {source}{scope && ' · ' + scope}</p>
+              <time className="text-xs text-slate-600 dark:text-zinc-300">{auditTime(ev.createdAt)}</time>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <p className={ev.denied || ev.statusCode >= 400 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-800 dark:text-zinc-100'}>
+                <span className="font-semibold">{resultLabel(ev, zh)}</span>
+                {(ev.denied || ev.source === 'console') && reason && ' · ' + reason}
+              </p>
+              <details className="text-xs text-slate-600 dark:text-zinc-300 space-y-1">
+                <summary className="cursor-pointer text-indigo-700 dark:text-indigo-300">
+                  {zh ? '操作详情' : 'Operation details'}
+                </summary>
+                <p>{ev.source === 'console' ? (zh ? '操作原因' : 'Reason') : (zh ? '说明' : 'Details')} · {reason || (zh ? '未记录' : 'Not recorded')}</p>
+                <p>HTTP {ev.statusCode} · {ev.durationMs} {zh ? '毫秒' : 'ms'}</p>
+                {ev.requestId && <p>{zh ? '请求编号' : 'Request ID'} · {shortLabel(ev.requestId)}</p>}
+                {ev.namespace && <p>{zh ? '命名空间' : 'Namespace'} · {shortLabel(ev.namespace)}</p>}
+                {ev.tokenName && <p>{zh ? '接入凭据' : 'Credential'} · {shortLabel(ev.tokenName)}</p>}
+              </details>
+              {ev.taskId && ev.spaceId && ev.tokenId && (
+                <button className="text-indigo-700 dark:text-indigo-300 underline cursor-pointer rounded focus-visible:outline focus-visible:outline-2"
+                  onClick={() => openTask(ev.spaceId, ev.tokenId, ev.taskId!)}>
+                  {zh ? '任务详情' : 'Task details'} · {shortLabel(ev.taskId)}
+                </button>
+              )}
+            </div>
+          </div>
+        </article>;
+      })}
     </div>
   </div>;
 };

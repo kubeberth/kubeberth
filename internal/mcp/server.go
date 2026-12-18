@@ -2,8 +2,12 @@ package mcp
 
 import (
 	"bytes"
+	"context"
+	"net/url"
+
 	"encoding/json"
 	"fmt"
+	"github.com/go-chi/chi/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,7 +194,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, tool := range tools {
 			schema := tool["inputSchema"].(map[string]any)
 			props := schema["properties"].(map[string]any)
-			props["taskId"] = map[string]any{"type":"string", "pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "maxLength":64, "description":"Optional non-sensitive task identifier, scoped to this Space. Never include prompts or credentials."}
+			props["taskId"] = map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "maxLength": 64, "description": "Optional non-sensitive task identifier, scoped to this Space. Never include prompts or credentials."}
 		}
 		writeRPCResult(w, req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -220,10 +224,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawToken, name string, args map[string]any) (string, error) {
 	taskID, err := store.TaskIDFromRequest(r)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	if value, present := args["taskId"]; present {
 		id, ok := value.(string)
-		if !ok || !store.ValidTaskID(id) || (taskID != "" && taskID != id) { return "", fmt.Errorf("invalid or conflicting task identifier") }
+		if !ok || !store.ValidTaskID(id) || (taskID != "" && taskID != id) {
+			return "", fmt.Errorf("invalid or conflicting task identifier")
+		}
 		taskID = id
 	}
 	r = r.Clone(r.Context())
@@ -238,8 +246,15 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		return "", fmt.Errorf("space not found: %w", err)
 	}
 
+	if !store.GrantMatchesSpace(tok, space) {
+		return "", fmt.Errorf("space assignment changed; ask the team owner to review your grant")
+	}
 	switch name {
 	case "get_space_context", "get_berth_context":
+		reasons, err := store.ProductionReasons(ctx, h.repo, cluster, space)
+		if err != nil {
+			return "", fmt.Errorf("cannot verify production protection")
+		}
 		team, _ := h.repo.GetTeam(ctx, space.TeamID)
 		approverName, approverContact := "Cluster Admin", ""
 		if team != nil {
@@ -250,14 +265,14 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		}
 		vault, _ := h.k8sMgr.ListVaultSecrets(ctx, cluster, space.Namespace)
 		out, _ := json.MarshalIndent(map[string]any{
-			"member":          tok.Username,
-			"cluster":         cluster.Name,
-			"env":             cluster.Env,
-			"k8sVersion":      cluster.K8sVersion,
-			"targetArch":      cluster.Arch,
-			"space":           space.Name,
-			"namespace":       space.Namespace,
-			"frozen":          space.Frozen,
+			"member":     tok.Username,
+			"cluster":    cluster.Name,
+			"env":        cluster.Env,
+			"k8sVersion": cluster.K8sVersion,
+			"targetArch": cluster.Arch,
+			"space":      space.Name,
+			"namespace":  space.Namespace,
+			"frozen":     space.Frozen, "directWritesRestricted": space.Frozen || len(reasons) > 0, "productionReasons": reasons,
 			"sleeping":        space.Sleeping,
 			"quota":           space.Quota,
 			"guardrails":      space.Guardrails,
@@ -348,7 +363,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		if reqID == "" {
 			return "", fmt.Errorf("requestId is required")
 		}
-		return h.callOpenAPI(r, rawToken, http.MethodGet, "/requests/"+reqID, nil)
+		return h.callOpenAPI(r, rawToken, http.MethodGet, "/requests/"+url.PathEscape(reqID), nil)
 
 	case "request_storage":
 		if !tok.Permissions.AllowWrite {
@@ -409,7 +424,10 @@ func (h *Handler) callOpenAPI(origReq *http.Request, rawToken, method, path stri
 			return "", err
 		}
 	}
-	subReq := httptest.NewRequest(method, path, &buf).WithContext(origReq.Context())
+	// Carry cancellation and tracing but not the outer POST /mcp route.
+	// Otherwise chi treats the inner status lookup as a POST instead of a GET.
+	ctx := context.WithValue(origReq.Context(), chi.RouteCtxKey, chi.NewRouteContext())
+	subReq := httptest.NewRequest(method, path, &buf).WithContext(ctx)
 	subReq.Host = origReq.Host
 	subReq.Header.Set("Authorization", "Bearer "+rawToken)
 	subReq.Header.Set("Content-Type", "application/json")

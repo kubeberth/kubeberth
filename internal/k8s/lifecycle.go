@@ -25,29 +25,39 @@ func (m *Manager) CaptureSpaceSnapshot(ctx context.Context, c *store.Cluster, na
 	}
 	var docs []string
 
-	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err != nil {
+		return "", 0, fmt.Errorf("cannot capture complete space snapshot: %w", err)
+	} else {
 		for _, d := range deps.Items {
 			clean := d.DeepCopy()
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
 			stripMeta(&clean.ObjectMeta)
 			clean.Status = appsv1.DeploymentStatus{}
-			if b, err := yaml.Marshal(clean); err == nil {
+			if b, err := yaml.Marshal(clean); err != nil {
+				return "", 0, err
+			} else {
 				docs = append(docs, string(b))
 			}
 		}
 	}
-	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err != nil {
+		return "", 0, fmt.Errorf("cannot capture complete space snapshot: %w", err)
+	} else {
 		for _, s := range sts.Items {
 			clean := s.DeepCopy()
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}
 			stripMeta(&clean.ObjectMeta)
 			clean.Status = appsv1.StatefulSetStatus{}
-			if b, err := yaml.Marshal(clean); err == nil {
+			if b, err := yaml.Marshal(clean); err != nil {
+				return "", 0, err
+			} else {
 				docs = append(docs, string(b))
 			}
 		}
 	}
-	if svcs, err := cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+	if svcs, err := cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); err != nil {
+		return "", 0, fmt.Errorf("cannot capture complete space snapshot: %w", err)
+	} else {
 		for _, s := range svcs.Items {
 			clean := s.DeepCopy()
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
@@ -55,12 +65,16 @@ func (m *Manager) CaptureSpaceSnapshot(ctx context.Context, c *store.Cluster, na
 			clean.Spec.ClusterIP = ""
 			clean.Spec.ClusterIPs = nil
 			clean.Status = corev1.ServiceStatus{}
-			if b, err := yaml.Marshal(clean); err == nil {
+			if b, err := yaml.Marshal(clean); err != nil {
+				return "", 0, err
+			} else {
 				docs = append(docs, string(b))
 			}
 		}
 	}
-	if cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+	if cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}); err != nil {
+		return "", 0, fmt.Errorf("cannot capture complete space snapshot: %w", err)
+	} else {
 		for _, cm := range cms.Items {
 			if cm.Name == "kube-root-ca.crt" {
 				continue
@@ -68,7 +82,9 @@ func (m *Manager) CaptureSpaceSnapshot(ctx context.Context, c *store.Cluster, na
 			clean := cm.DeepCopy()
 			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
 			stripMeta(&clean.ObjectMeta)
-			if b, err := yaml.Marshal(clean); err == nil {
+			if b, err := yaml.Marshal(clean); err != nil {
+				return "", 0, err
+			} else {
 				docs = append(docs, string(b))
 			}
 		}
@@ -77,8 +93,60 @@ func (m *Manager) CaptureSpaceSnapshot(ctx context.Context, c *store.Cluster, na
 	return strings.Join(docs, "\n---\n"), len(docs), nil
 }
 
+// SnapshotObjects validates every entry before any write and returns only object
+// identities. Never put ConfigMap data or the raw snapshot in a preview or audit.
+func SnapshotObjects(namespace, manifest string) ([]string, error) {
+	var objects []string
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(manifest, "\n---\n") {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		var header struct {
+			Kind     string            `json:"kind"`
+			Metadata metav1.ObjectMeta `json:"metadata"`
+		}
+		if yaml.Unmarshal([]byte(raw), &header) != nil || header.Metadata.Name == "" ||
+			(header.Metadata.Namespace != "" && header.Metadata.Namespace != namespace) {
+			return nil, fmt.Errorf("invalid object or namespace in snapshot")
+		}
+		var obj any
+		switch header.Kind {
+		case "Deployment":
+			obj = &appsv1.Deployment{}
+		case "StatefulSet":
+			obj = &appsv1.StatefulSet{}
+		case "ConfigMap":
+			obj = &corev1.ConfigMap{}
+		case "Service":
+			obj = &corev1.Service{}
+		default:
+			return nil, fmt.Errorf("unsupported snapshot resource")
+		}
+		name := header.Kind + "/" + header.Metadata.Name
+		if seen[name] || yaml.Unmarshal([]byte(raw), obj) != nil {
+			return nil, fmt.Errorf("invalid or duplicate snapshot object %s", name)
+		}
+		seen[name] = true
+		objects = append(objects, name)
+	}
+	if len(objects) == 0 {
+		return nil, fmt.Errorf("snapshot contains no restorable resources")
+	}
+	return objects, nil
+}
+
 // RollbackSpaceSnapshot re-applies every saved manifest from a snapshot back into the Space.
 func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, namespace, manifestYAML string) (int, error) {
+	return m.RestoreReviewedSnapshot(ctx, c, namespace, manifestYAML, nil)
+}
+
+// RestoreReviewedSnapshot rejects object drift between preview and execution.
+func (m *Manager) RestoreReviewedSnapshot(ctx context.Context, c *store.Cluster, namespace, manifestYAML string, versions map[string]string) (int, error) {
+	objects, err := SnapshotObjects(namespace, manifestYAML)
+	if err != nil {
+		return 0, err
+	}
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return 0, err
@@ -104,14 +172,22 @@ func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, n
 			}
 			obj.Namespace = namespace
 			if prev, err := cc.Clientset.AppsV1().Deployments(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if versions != nil && versions[objects[applied]] != "" {
+					return applied, fmt.Errorf("restore target disappeared, review again")
+				}
 				if _, err := cc.Clientset.AppsV1().Deployments(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
 					return applied, err
 				}
 			} else if err == nil {
+				if versions != nil && versions[objects[applied]] != workload(prev).ReviewVersion() {
+					return applied, fmt.Errorf("restore target changed, review again")
+				}
 				obj.ResourceVersion = prev.ResourceVersion
 				if _, err := cc.Clientset.AppsV1().Deployments(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 					return applied, err
 				}
+			} else {
+				return applied, err
 			}
 			applied++
 		case "StatefulSet":
@@ -121,14 +197,22 @@ func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, n
 			}
 			obj.Namespace = namespace
 			if prev, err := cc.Clientset.AppsV1().StatefulSets(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if versions != nil && versions[objects[applied]] != "" {
+					return applied, fmt.Errorf("restore target disappeared, review again")
+				}
 				if _, err := cc.Clientset.AppsV1().StatefulSets(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
 					return applied, err
 				}
 			} else if err == nil {
+				if versions != nil && versions[objects[applied]] != workload(prev).ReviewVersion() {
+					return applied, fmt.Errorf("restore target changed, review again")
+				}
 				obj.ResourceVersion = prev.ResourceVersion
 				if _, err := cc.Clientset.AppsV1().StatefulSets(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 					return applied, err
 				}
+			} else {
+				return applied, err
 			}
 			applied++
 		case "Service":
@@ -138,15 +222,24 @@ func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, n
 			}
 			obj.Namespace = namespace
 			if prev, err := cc.Clientset.CoreV1().Services(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if versions != nil && versions[objects[applied]] != "" {
+					return applied, fmt.Errorf("restore target disappeared, review again")
+				}
 				if _, err := cc.Clientset.CoreV1().Services(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
 					return applied, err
 				}
 			} else if err == nil {
+				if versions != nil && versions[objects[applied]] != prev.ResourceVersion {
+					return applied, fmt.Errorf("restore target changed, review again")
+				}
 				obj.ResourceVersion = prev.ResourceVersion
 				obj.Spec.ClusterIP = prev.Spec.ClusterIP
+				obj.Spec.ClusterIPs = prev.Spec.ClusterIPs
 				if _, err := cc.Clientset.CoreV1().Services(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 					return applied, err
 				}
+			} else {
+				return applied, err
 			}
 			applied++
 		case "ConfigMap":
@@ -156,17 +249,28 @@ func (m *Manager) RollbackSpaceSnapshot(ctx context.Context, c *store.Cluster, n
 			}
 			obj.Namespace = namespace
 			if prev, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if versions != nil && versions[objects[applied]] != "" {
+					return applied, fmt.Errorf("restore target disappeared, review again")
+				}
 				if _, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
 					return applied, err
 				}
 			} else if err == nil {
+				if versions != nil && versions[objects[applied]] != prev.ResourceVersion {
+					return applied, fmt.Errorf("restore target changed, review again")
+				}
 				obj.ResourceVersion = prev.ResourceVersion
 				if _, err := cc.Clientset.CoreV1().ConfigMaps(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 					return applied, err
 				}
+			} else {
+				return applied, err
 			}
 			applied++
 		}
+	}
+	if applied != len(objects) {
+		return applied, fmt.Errorf("not all snapshot resources were applied")
 	}
 	return applied, nil
 }

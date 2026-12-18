@@ -35,11 +35,13 @@ import {
   TeamInvite,
 } from '../api';
 import { useI18n } from '../i18n';
+import { isProduction } from './ProductionReview';
 import { copyToClipboard, formatTime } from '../utils';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
   registries?: RegistryConfig[];
+  initialTab?: 'templates';
   preselectedSpaceId?: string;
   onClearPreselect?: () => void;
   onRefreshGlobal: () => void;
@@ -53,12 +55,22 @@ const PRESETS: Record<string, Permissions> = {
 
 export const TeamsAccessView: React.FC<Props> = ({
   registries = [],
+  initialTab,
   preselectedSpaceId,
   onClearPreselect,
   onRefreshGlobal,
 }) => {
   const { t, lang } = useI18n();
-  const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites'>('access');
+  const zh = lang === 'zh';
+  const roles: Record<string, string> = {
+    admin: '管理员', ops: '运维', lead: '团队负责人', dev: '开发', qa: '测试', pm: '产品经理',
+  };
+  const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
+  const envLabel = (env?: string) => env ? (zh ? environments[env] || env : env) : (zh ? '未指定' : 'Unspecified');
+  const roleLabel = (role: string) => zh ? roles[role] || role : role.toUpperCase();
+  const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites' | 'settings'>(
+    preselectedSpaceId ? 'access' : initialTab ?? 'members'
+  );
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -150,6 +162,22 @@ export const TeamsAccessView: React.FC<Props> = ({
   const [rotatingId, setRotatingId] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
+  const templateClusters = clusters.filter(c => !['prod', 'production'].includes((c.env || '').trim().toLowerCase()));
+  const templateCluster = templateClusters.find(c => c.id === tplForm.clusterId);
+  const activeMembers = members.filter(m => !m.disabled && m.teamId);
+  const issueMember = activeMembers.find(m => m.id === issueForm.memberId);
+  const teamSpaces = issueMember ? spaces.filter(sp => sp.teamId === issueMember.teamId) : [];
+  const issueSpace = teamSpaces.find(sp => sp.id === issueForm.spaceId);
+  const productionIssue = !!issueSpace && isProduction(issueSpace);
+  const issuePermissions = productionIssue ? PRESETS.readonly : issueForm.permissions;
+  const spacesById = new Map(spaces.map(sp => [sp.id, sp]));
+  const editingSpace = editingToken && spacesById.get(editingToken.spaceId);
+  const productionEdit = !!editingSpace && isProduction(editingSpace);
+  const productionNotice = zh
+    ? '生产目标的开发工具接入仅限只读，由平台管理员或运维授权。请前往“生产应用”提交变更。'
+    : 'Only administrators or operators can grant read-only tool access to production. Submit changes in Production.';
+  const restrictLabel = zh ? '收窄为只读' : 'Restrict to read-only';
+
   const load = async () => {
     setLoading(true);
     try {
@@ -182,17 +210,15 @@ export const TeamsAccessView: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (preselectedSpaceId) {
-      setTab('access');
-      setIssueForm((f) => ({
-        ...f,
-        spaceId: preselectedSpaceId,
-        memberId: f.memberId || members.find((m) => m.username !== 'admin')?.id || members[0]?.id || '',
-      }));
-      setShowIssueModal(true);
-      onClearPreselect?.();
-    }
-  }, [preselectedSpaceId, members]);
+    setTab(preselectedSpaceId ? 'access' : initialTab ?? 'members');
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (!preselectedSpaceId || loading) return;
+    setTab('access');
+    openIssueModal(preselectedSpaceId);
+    onClearPreselect?.();
+  }, [preselectedSpaceId, loading]);
 
   const openCreateTeam = () => {
     setEditTeamId(null);
@@ -292,24 +318,35 @@ export const TeamsAccessView: React.FC<Props> = ({
     }
   };
 
-  const openIssueModal = () => {
-    setErrMsg('');
+  const openIssueModal = (requestedId?: string) => {
+    const requested = requestedId ? spacesById.get(requestedId) : undefined;
+    const candidates = activeMembers.filter(m => requestedId
+      ? m.teamId === requested?.teamId
+      : spaces.some(sp => sp.teamId === m.teamId));
+    const member = candidates.find(m => m.username !== 'admin') || candidates[0];
+    const target = requestedId ? requested : spaces.find(sp => sp.teamId === member?.teamId && !isProduction(sp));
+    setErrMsg(requestedId && !requested
+      ? (zh ? '指定空间不可用，请重新选择成员和空间。' : 'This space is unavailable. Select a member and space.')
+      : requested && !member
+        ? (zh ? '该空间所属团队暂无可授权成员。' : 'No eligible members in the team that owns this space.')
+        : '');
     setIssueForm({
       name: '',
-      memberId: members.find((m) => m.username !== 'admin')?.id || members[0]?.id || '',
-      spaceId: spaces[0]?.id || '',
+      memberId: member?.id || '',
+      spaceId: member && target ? target.id : '',
       expiresInDays: 30,
-      permissions: { ...PRESETS.deploy },
+      permissions: { ...(target && isProduction(target) ? PRESETS.readonly : PRESETS.deploy) },
     });
     setShowIssueModal(true);
   };
 
   const handleIssueToken = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!issueSpace || !issueMember || loading) return;
     setSaving(true);
     setErrMsg('');
     try {
-      const res = await api.issueToken(issueForm);
+      const res = await api.issueToken({ ...issueForm, permissions: issuePermissions });
       setShowIssueModal(false);
       setIssuedPack(res);
       await load();
@@ -335,10 +372,10 @@ export const TeamsAccessView: React.FC<Props> = ({
 
   const handleSavePerms = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingToken) return;
+    if (!editingToken || !editingSpace || loading) return;
     setSaving(true);
     try {
-      await api.updateTokenPermissions(editingToken.id, editPerms);
+      await api.updateTokenPermissions(editingToken.id, productionEdit ? PRESETS.readonly : editPerms);
       setEditingToken(null);
       await load();
     } catch (err: any) {
@@ -349,16 +386,18 @@ export const TeamsAccessView: React.FC<Props> = ({
   };
 
   const handleRevoke = async (id: string) => {
-    if (!confirm(t.common.confirmDelete)) return;
+    if (!confirm(zh ? '确认撤销这项接入授权？该成员的账号和其他授权不受影响。' : 'Revoke this access grant? The account and other grants will be unaffected.')) return;
     await api.revokeToken(id);
     await load();
   };
 
   const handleOffboard = async (m: Member) => {
-    if (!confirm(t.scale.offboardConfirm)) return;
+    if (!confirm(`@${m.username} · ${t.scale.offboardConfirm}`)) return;
     try {
       const res = await api.offboardMember(m.id);
-      alert(`Offboarded @${res.username}: account disabled & ${res.revokedTokens} kubeconfig token(s) revoked immediately.`);
+      alert(zh
+        ? `已停用 @${res.username} 的账号，撤销了 ${res.revokedTokens} 项接入授权。`
+        : `Disabled @${res.username} and revoked ${res.revokedTokens} access grant(s).`);
       await load();
     } catch (err: any) {
       alert(err.message);
@@ -371,10 +410,12 @@ export const TeamsAccessView: React.FC<Props> = ({
     setCsvResult('');
     try {
       const res = await api.importMembersCSV({ csvText, defaultTeamId: csvTeamId });
-      setCsvResult(`Imported ${res.created} member(s), skipped ${res.skipped} duplicate(s).`);
+      setCsvResult(zh
+        ? `已导入 ${res.created} 名成员，跳过 ${res.skipped} 条重复记录。`
+        : `Imported ${res.created} member(s), skipped ${res.skipped} duplicate(s).`);
       await load();
     } catch (err: any) {
-      setCsvResult('Error: ' + err.message);
+      setCsvResult((zh ? '导入失败。' : 'Error: ') + err.message);
     } finally {
       setSaving(false);
     }
@@ -382,13 +423,14 @@ export const TeamsAccessView: React.FC<Props> = ({
 
   const handleCreateTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!templateCluster || loading) return;
     setSaving(true);
     setErrMsg('');
     try {
       await api.createSpaceTemplate({
         name: tplForm.name,
         description: tplForm.description,
-        clusterId: tplForm.clusterId || clusters[0]?.id || '',
+        clusterId: templateCluster.id,
         teamId: tplForm.teamId || undefined,
         registryId: tplForm.registryId || undefined,
         quota: {
@@ -440,7 +482,7 @@ export const TeamsAccessView: React.FC<Props> = ({
       const saved = await api.saveSSOConfig({ ...ssoCfg, clientSecret: ssoSecretInput || undefined });
       setSsoCfg(saved);
       setSsoSecretInput('');
-      alert('SSO configuration saved.');
+      alert(zh ? '已保存单点登录设置。' : 'SSO configuration saved.');
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -501,12 +543,19 @@ export const TeamsAccessView: React.FC<Props> = ({
     </div>
   );
 
+  const revokedCount = tokens.filter((tk) => tk.revoked).length;
+  const shownTokens = showRevokedTokens ? tokens : tokens.filter((tk) => !tk.revoked);
+  const now = Date.now();
+  const isExpired = (tk: KubeconfigToken) => !!tk.expiresAt && Date.parse(tk.expiresAt) <= now;
+  const activeCount = tokens.filter((tk) => !tk.revoked && !isExpired(tk)).length;
+  const expiredCount = tokens.length - revokedCount - activeCount;
   const tabs = [
-    { id: 'access', label: `${t.teams.tabAccess} (${tokens.filter((x) => !x.revoked).length})` },
     { id: 'members', label: `${t.teams.tabMembers} (${members.length})` },
+    { id: 'access', label: `${t.teams.tabAccess} (${activeCount})` },
     { id: 'teams', label: `${t.teams.tabTeams} (${teams.length})` },
     { id: 'templates', label: `${t.scale.tabTemplates} (${templates.length})` },
     { id: 'invites', label: `${t.scale.tabInvites} (${invites.length})` },
+    { id: 'settings', label: zh ? '设置' : 'Settings' },
   ] as const;
 
   return (
@@ -527,38 +576,38 @@ export const TeamsAccessView: React.FC<Props> = ({
               {t.teams.createTeam}
             </button>
           )}
+          {tab === 'settings' && (
+            <button
+              onClick={() => {
+                setCsvResult('');
+                setCsvTeamId(teams[0]?.id || 'default');
+                setShowCsvModal(true);
+              }}
+              className="kb-btn-secondary"
+            >
+              <Upload className="w-4 h-4 text-indigo-500" />
+              {t.scale.importCsv}
+            </button>
+          )}
           {tab === 'members' && (
-            <>
-              <button
-                onClick={() => {
-                  setCsvResult('');
-                  setCsvTeamId(teams[0]?.id || 'default');
-                  setShowCsvModal(true);
-                }}
-                className="kb-btn-secondary"
-              >
-                <Upload className="w-4 h-4 text-indigo-500" />
-                {t.scale.importCsv}
-              </button>
-              <button
-                onClick={() => {
-                  setErrMsg('');
-                  setEditMemberId(null);
-                  setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
-                  setShowMemberModal(true);
-                }}
-                className="kb-btn-primary"
-              >
-                <UserPlus className="w-4 h-4" />
-                {t.teams.createMember}
-              </button>
-            </>
+            <button
+              onClick={() => {
+                setErrMsg('');
+                setEditMemberId(null);
+                setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
+                setShowMemberModal(true);
+              }}
+              className="kb-btn-primary"
+            >
+              <UserPlus className="w-4 h-4" />
+              {t.teams.createMember}
+            </button>
           )}
           {tab === 'templates' && (
             <button
               onClick={() => {
                 setErrMsg('');
-                setTplForm((f) => ({ ...f, clusterId: f.clusterId || clusters[0]?.id || '' }));
+                setTplForm(f => ({ ...f, clusterId: templateCluster?.id || templateClusters[0]?.id || '' }));
                 setShowTplModal(true);
               }}
               className="kb-btn-primary"
@@ -581,7 +630,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             </button>
           )}
           {tab === 'access' && (
-            <button onClick={openIssueModal} disabled={spaces.length === 0 || members.length === 0} className="kb-btn-primary">
+            <button onClick={() => openIssueModal()} disabled={loading || spaces.length === 0 || activeMembers.length === 0} className="kb-btn-primary">
               <KeyRound className="w-4 h-4" />
               {t.teams.issueToken}
             </button>
@@ -616,133 +665,161 @@ export const TeamsAccessView: React.FC<Props> = ({
         })}
       </div>
 
-      {/* Tab 1: AI Access Packs */}
+      {/* Development tool access grants */}
       {tab === 'access' && (
         <div className="kb-card p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-500 dark:text-zinc-400">
-              {t.teams.active}: {tokens.filter((x) => !x.revoked).length} · {t.teams.revoked}: {tokens.filter((x) => x.revoked).length}
+              {t.teams.active} {activeCount} · {t.teams.revoked} {revokedCount}
+              {expiredCount > 0 && ` · ${zh ? '已过期' : 'Expired'} ${expiredCount}`}
             </span>
-            <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer">
-              <input type="checkbox" checked={showRevokedTokens} onChange={(e) => setShowRevokedTokens(e.target.checked)} />
-              {t.teams.revoked}
-            </label>
+            {revokedCount > 0 && shownTokens.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer">
+                <input type="checkbox" checked={showRevokedTokens} onChange={(e) => setShowRevokedTokens(e.target.checked)} />
+                {zh ? '显示已撤销的授权' : 'Show revoked grants'}
+              </label>
+            )}
           </div>
-          {tokens.filter((tk) => showRevokedTokens || !tk.revoked).length === 0 ? (
-            <div className="text-sm text-slate-400 py-10 text-center">{t.common.empty}</div>
+          {shownTokens.length === 0 ? (
+            <div className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center space-y-3">
+              <p>{loading ? t.common.loading : zh ? '暂无生效中的接入授权。' : 'No active access grants.'}</p>
+              {!loading && revokedCount > 0 && (
+                <button onClick={() => setShowRevokedTokens(true)} className="kb-btn-secondary">
+                  {zh ? `查看已撤销的授权（${revokedCount}）` : `Show revoked grants (${revokedCount})`}
+                </button>
+              )}
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.member}</th>
-                    <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.space} / NS</th>
+                    <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.space} / {t.common.namespace}</th>
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{lang === 'zh' ? '权限' : 'Permissions'}</th>
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.status}</th>
                     <th className="pb-2.5 font-medium whitespace-nowrap text-right">{t.common.actions}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
-                  {tokens.filter((tk) => showRevokedTokens || !tk.revoked).map((tk) => (
-                    <tr key={tk.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                      <td className="py-3 pr-3 whitespace-nowrap max-w-[200px]">
-                        <div className="font-semibold text-slate-800 dark:text-zinc-100 truncate">{tk.displayName || tk.username}</div>
-                        <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate" title={`${tk.name} · ${tk.tokenPrefix}`}>
-                          {tk.name} · {tk.tokenPrefix}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3 whitespace-nowrap max-w-[180px]">
-                        <div className="font-medium text-slate-800 dark:text-zinc-100 truncate">{tk.spaceName || tk.namespace}</div>
-                        <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate">
-                          {tk.clusterName || tk.clusterId} · ns/{tk.namespace}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <div className="flex flex-wrap gap-1">
-                          {tk.permissions.allowWrite && (
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono text-[10px] whitespace-nowrap">
-                              WRITE
-                            </span>
-                          )}
-                          {tk.permissions.allowDelete && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 kb-mono text-[10px] whitespace-nowrap">
-                              DELETE
-                            </span>
-                          )}
-                          {tk.permissions.allowPortForward && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 kb-mono text-[10px] whitespace-nowrap">
-                              PORT-FWD
-                            </span>
-                          )}
-                          {tk.permissions.allowExec && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 kb-mono text-[10px] whitespace-nowrap">
-                              EXEC
-                            </span>
-                          )}
-                          {tk.permissions.allowSecrets ? (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 kb-mono text-[10px] whitespace-nowrap">
-                              RAW-SECRET
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 kb-mono text-[10px] whitespace-nowrap">
-                              VAULT-ONLY
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-3 whitespace-nowrap">
-                        <div className="flex flex-col gap-1 items-start">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${
-                              tk.revoked
-                                ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                                : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            }`}
-                          >
-                            {tk.revoked ? t.teams.revoked : t.teams.active}
-                          </span>
-                          {tk.expiresAt && !tk.revoked ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] kb-mono text-slate-400 dark:text-zinc-500">
-                              <Clock className="w-3 h-3" />
-                              {formatTime(tk.expiresAt)}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] kb-mono text-slate-400 dark:text-zinc-500">
-                              {formatTime(tk.createdAt)}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 text-right whitespace-nowrap">
-                        {!tk.revoked && (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => {
-                                setEditingToken(tk);
-                                setEditPerms({ ...tk.permissions });
-                              }}
-                              className="kb-btn-secondary py-1 px-2 text-[11px]"
-                            >
-                              <Shield className="w-3 h-3 text-indigo-500" />
-                              {t.teams.editPerms}
-                            </button>
-                            <button
-                              disabled={rotatingId === tk.id}
-                              onClick={() => handleRotate(tk.id)}
-                              className="kb-btn-secondary py-1 px-2 text-[11px]"
-                            >
-                              <RotateCw className={`w-3 h-3 text-cyan-500 ${rotatingId === tk.id ? 'animate-spin' : ''}`} />
-                              {t.teams.rotate}
-                            </button>
-                            <button onClick={() => handleRevoke(tk.id)} className="kb-btn-danger py-1 px-2 text-[11px]">
-                              <Ban className="w-3 h-3" />
-                              {t.teams.revoke}
-                            </button>
+                  {shownTokens.map((tk) => {
+                    const target = spacesById.get(tk.spaceId);
+                    const production = !!target && isProduction(target);
+                    const perms = tk.permissions;
+                    const hasExtraPermissions = perms.allowWrite || perms.allowDelete || perms.allowPortForward || perms.allowExec || perms.allowSecrets;
+                    return (
+                      <tr key={tk.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
+                        <td className="py-3 pr-3 whitespace-nowrap max-w-[200px]">
+                          <div className="font-semibold text-slate-800 dark:text-zinc-100 truncate">{tk.displayName || tk.username}</div>
+                          <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate" title={`${tk.name} · ${tk.tokenPrefix}`}>
+                            {tk.name} · {tk.tokenPrefix}
                           </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-3 pr-3 whitespace-nowrap max-w-[180px]">
+                          <div className="font-medium text-slate-800 dark:text-zinc-100 truncate">{tk.spaceName || tk.namespace}</div>
+                          <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate">
+                            {tk.clusterName || tk.clusterId} · ns/{tk.namespace}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="flex flex-wrap gap-1">
+                            {production && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                                {zh ? '生产目标' : 'Production'}
+                              </span>
+                            )}
+                            {!hasExtraPermissions && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800">{t.teams.presetReadonly}</span>
+                            )}
+                            {tk.permissions.allowWrite && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '创建和更新' : 'WRITE'}
+                              </span>
+                            )}
+                            {tk.permissions.allowDelete && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '删除' : 'DELETE'}
+                              </span>
+                            )}
+                            {tk.permissions.allowPortForward && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '端口转发' : 'PORT-FWD'}
+                              </span>
+                            )}
+                            {tk.permissions.allowExec && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '执行命令' : 'EXEC'}
+                              </span>
+                            )}
+                            {tk.permissions.allowSecrets ? (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '明文读写 Secret' : 'RAW-SECRET'}
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 kb-mono text-[10px] whitespace-nowrap">
+                                {zh ? '仅引用密钥' : 'VAULT-ONLY'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3 whitespace-nowrap">
+                          <div className="flex flex-col gap-1 items-start">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${
+                                tk.revoked || isExpired(tk)
+                                  ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {tk.revoked ? t.teams.revoked : isExpired(tk) ? (zh ? '已过期' : 'Expired') : t.teams.active}
+                            </span>
+                            {tk.expiresAt && !tk.revoked ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] kb-mono text-slate-400 dark:text-zinc-500">
+                                <Clock className="w-3 h-3" />
+                                {zh ? '到期' : 'Expires'} {formatTime(tk.expiresAt)}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] kb-mono text-slate-400 dark:text-zinc-500">
+                                {tk.revoked ? `${t.common.createdAt} ${formatTime(tk.createdAt)}` : zh ? '长期有效' : 'No expiry'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 text-right whitespace-nowrap">
+                          {!tk.revoked && (
+                            <div className="inline-flex items-center gap-1">
+                              {target && (!production || (hasExtraPermissions && !isExpired(tk))) && (
+                                <button
+                                  onClick={() => {
+                                    setEditingToken(tk);
+                                    setEditPerms({ ...(production ? PRESETS.readonly : tk.permissions) });
+                                  }}
+                                  className="kb-btn-secondary py-1 px-2 text-[11px]"
+                                >
+                                  <Shield className="w-3 h-3 text-indigo-500" />
+                                  {production ? restrictLabel : t.teams.editPerms}
+                                </button>
+                              )}
+                              {target && !production && (
+                                <button
+                                  disabled={rotatingId === tk.id}
+                                  onClick={() => handleRotate(tk.id)}
+                                  className="kb-btn-secondary py-1 px-2 text-[11px]"
+                                >
+                                  <RotateCw className={`w-3 h-3 text-cyan-500 ${rotatingId === tk.id ? 'animate-spin' : ''}`} />
+                                  {t.teams.rotate}
+                                </button>
+                              )}
+                              <button onClick={() => handleRevoke(tk.id)} className="kb-btn-danger py-1 px-2 text-[11px]">
+                                <Ban className="w-3 h-3" />
+                                {t.teams.revoke}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -750,7 +827,7 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tab 2: No-Login Developer / PM Members */}
+      {/* Members */}
       {tab === 'members' && (
         <div className="kb-card p-4">
           <div className="overflow-x-auto">
@@ -760,11 +837,18 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <th className="pb-2.5 font-medium whitespace-nowrap">{t.common.member}</th>
                   <th className="pb-2.5 font-medium whitespace-nowrap">{t.common.team}</th>
                   <th className="pb-2.5 font-medium whitespace-nowrap">{lang === 'zh' ? '角色' : 'Role'}</th>
-                  <th className="pb-2.5 font-medium whitespace-nowrap">{lang === 'zh' ? '控制台权限' : 'Console Access'}</th>
+                  <th className="pb-2.5 font-medium whitespace-nowrap">{zh ? '接入方式' : 'Access method'}</th>
                   <th className="pb-2.5 font-medium whitespace-nowrap text-right">{t.common.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                {members.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500 dark:text-zinc-400">
+                      {loading ? t.common.loading : zh ? '还没有成员。可以添加成员，或发送团队邀请。' : 'Add a member or send a team invitation to get started.'}
+                    </td>
+                  </tr>
+                )}
                 {members.map((m) => (
                   <tr key={m.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                     <td className="py-3 whitespace-nowrap">
@@ -772,7 +856,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                       <span className="text-slate-400 dark:text-zinc-500 ml-1.5 kb-mono">@{m.username}</span>
                     </td>
                     <td className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{m.teamName || m.teamId}</td>
-                    <td className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{m.role}</td>
+                    <td className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{roleLabel(m.role)}</td>
                     <td className="py-3 whitespace-nowrap">
                       {m.disabled ? (
                         <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-400/20">
@@ -785,7 +869,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                            {lang === 'zh' ? '员工自助门户' : 'Self-Service Portal'}
+                            {t.nav.portal}
                           </span>
                         )
                       ) : (
@@ -794,21 +878,21 @@ export const TeamsAccessView: React.FC<Props> = ({
                         </span>
                       )}
                     </td>
-                      <td className="py-3 text-right whitespace-nowrap">
-                        {m.username !== 'admin' && (
-                          <div className="inline-flex items-center gap-1">
-                            {!m.disabled && (
-                              <button
-                                onClick={() => handleOffboard(m)}
-                                title={t.scale.offboard}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                              >
-                                <UserMinus className="w-3.5 h-3.5" />
-                                {t.scale.offboard}
-                              </button>
-                            )}
+                    <td className="py-3 text-right whitespace-nowrap">
+                      {m.username !== 'admin' && (
+                        <div className="inline-flex items-center gap-1">
+                          {!m.disabled && (
                             <button
-                              aria-label={t.common.edit}
+                              onClick={() => handleOffboard(m)}
+                              title={t.scale.offboard}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                              {t.scale.offboard}
+                            </button>
+                          )}
+                          <button
+                            aria-label={t.common.edit}
                             onClick={() => {
                               setErrMsg('');
                               setEditMemberId(m.id);
@@ -849,9 +933,14 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tab 3: Teams & Approver Contacts */}
+      {/* Teams and approvers */}
       {tab === 'teams' && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {teams.length === 0 && (
+            <p className="kb-card p-6 col-span-full text-center text-sm text-slate-500 dark:text-zinc-400">
+              {loading ? t.common.loading : zh ? '还没有团队。请先创建团队并指定审批人。' : 'Create a team and assign an approver to get started.'}
+            </p>
+          )}
           {teams.map((tm) => (
             <SpotlightCard key={tm.id} className="p-4">
               <div className="space-y-3">
@@ -886,15 +975,15 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <div className="bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-400/20 rounded-xl p-2.5 text-xs">
                   <div className="text-slate-500 dark:text-zinc-400">{t.teams.approverName}:</div>
                   <div className="font-medium text-slate-800 dark:text-zinc-100 mt-0.5">
-                    {tm.approverName || 'Cluster Admin'} {tm.approverContact ? `· ${tm.approverContact}` : ''}
+                    {tm.approverName || (zh ? '集群管理员' : 'Cluster admin')} {tm.approverContact ? `· ${tm.approverContact}` : ''}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5 text-[11px] kb-mono text-slate-600 dark:text-zinc-300">
                   {tm.quota?.cpuLimit && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">CPU ≤ {tm.quota.cpuLimit}</span>}
-                  {tm.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">Mem ≤ {tm.quota.memoryLimit}</span>}
-                  {tm.quota?.storageLimit && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">Storage ≤ {tm.quota.storageLimit}</span>}
-                  {tm.quota?.maxPods ? <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">Pods ≤ {tm.quota.maxPods}</span> : null}
+                  {tm.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">{zh ? '内存' : 'Memory'} ≤ {tm.quota.memoryLimit}</span>}
+                  {tm.quota?.storageLimit && <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">{zh ? '存储' : 'Storage'} ≤ {tm.quota.storageLimit}</span>}
+                  {tm.quota?.maxPods ? <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800">{zh ? 'Pod 数量' : 'Pods'} ≤ {tm.quota.maxPods}</span> : null}
                 </div>
               </div>
             </SpotlightCard>
@@ -902,12 +991,15 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tab 4: Self-Service Space Templates (v0.3 Module B) */}
+      {/* Self-service templates */}
       {tab === 'templates' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {templates.length === 0 ? (
-            <div className="kb-card p-8 col-span-full text-center text-xs text-slate-400">
-              No Space Templates yet. Create a guarded Dev Sandbox blueprint so PMs & Devs can self-vend in /#/portal.
+            <div className="kb-card p-8 col-span-full text-center text-sm text-slate-600 dark:text-zinc-300 space-y-3">
+              <p>{loading ? t.common.loading : zh
+                ? '还没有空间模板。创建模板后，团队成员就能自助申请开发环境。'
+                : 'No space templates yet. Create one to let team members request development environments.'}</p>
+              {!loading && <a href="#/portal" className="kb-btn-secondary">{zh ? '查看我的开发环境' : 'View my development environments'}</a>}
             </div>
           ) : (
             templates.map((tpl) => (
@@ -935,7 +1027,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                   </div>
                   <div className="flex flex-wrap gap-1.5 text-[11px] kb-mono">
                     <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                      CPU {tpl.quota.cpuLimit} / Mem {tpl.quota.memoryLimit}
+                      CPU {tpl.quota.cpuLimit} / {zh ? '内存' : 'Memory'} {tpl.quota.memoryLimit}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
                       {lang === 'zh' ? `有效期 ${tpl.ttlDays} 天` : `TTL ${tpl.ttlDays}d`}
@@ -951,7 +1043,7 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tab 5: Team Invites & Enterprise SSO (v0.3 Module B) */}
+      {/* Team invitations */}
       {tab === 'invites' && (
         <div className="space-y-5">
           <div className="kb-card p-4 space-y-3">
@@ -961,7 +1053,9 @@ export const TeamsAccessView: React.FC<Props> = ({
             </h3>
             {invites.length === 0 ? (
               <div className="text-xs text-slate-400 py-6 text-center">
-                No active invite codes. Generate one and share in Feishu/DingTalk/Slack so members self-onboard via /#/portal!
+                {loading ? t.common.loading : zh
+                  ? '还没有团队邀请。生成邀请码后，将邀请链接发给新成员即可。'
+                  : 'No invitations yet. Generate a code and share the invite link with new team members.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -981,11 +1075,11 @@ export const TeamsAccessView: React.FC<Props> = ({
                       <tr key={inv.id}>
                         <td className="py-2.5 kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</td>
                         <td className="py-2.5">{inv.teamName || inv.teamId}</td>
-                        <td className="py-2.5 uppercase kb-mono">{inv.role}</td>
+                        <td className="py-2.5 uppercase kb-mono">{roleLabel(inv.role)}</td>
                         <td className="py-2.5 kb-mono">
                           {inv.usedCount} / {inv.maxUses || '∞'}
                         </td>
-                        <td className="py-2.5 kb-mono text-slate-500">{inv.expiresAt ? formatTime(inv.expiresAt) : 'Never'}</td>
+                        <td className="py-2.5 kb-mono text-slate-500">{inv.expiresAt ? formatTime(inv.expiresAt) : zh ? '长期有效' : 'Never'}</td>
                         <td className="py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -1017,7 +1111,11 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
 
+      {tab === 'settings' && (
+        <div className="space-y-5">
           <form onSubmit={handleSaveSSO} className="kb-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t.scale.ssoTitle}</h3>
@@ -1039,10 +1137,10 @@ export const TeamsAccessView: React.FC<Props> = ({
                   className="kb-input"
                 >
                   <option value="disabled">{lang === 'zh' ? '停用' : 'Disabled'}</option>
-                  <option value="feishu">Feishu / Lark (飞书)</option>
-                  <option value="dingtalk">DingTalk (钉钉)</option>
-                  <option value="wecom">WeCom (企业微信)</option>
-                  <option value="oidc">Generic OIDC (Keycloak / Okta / GitLab)</option>
+                  <option value="feishu">{zh ? '飞书' : 'Feishu / Lark'}</option>
+                  <option value="dingtalk">{zh ? '钉钉' : 'DingTalk'}</option>
+                  <option value="wecom">{zh ? '企业微信' : 'WeCom'}</option>
+                  <option value="oidc">{zh ? '通用 OIDC（Keycloak / Okta / GitLab）' : 'Generic OIDC (Keycloak / Okta / GitLab)'}</option>
                 </select>
               </div>
               <div>
@@ -1089,7 +1187,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
               <div className="flex items-end">
                 <button type="submit" disabled={saving} className="kb-btn-primary w-full">
-                  {t.common.save} SSO
+                  {zh ? '保存单点登录设置' : 'Save SSO settings'}
                 </button>
               </div>
             </div>
@@ -1106,13 +1204,13 @@ export const TeamsAccessView: React.FC<Props> = ({
               <button type="button" onClick={() => setShowCsvModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <div>
-              <label className="kb-label">Default Team (when column 3 is blank)</label>
+              <label className="kb-label">{zh ? '默认团队（第 3 列留空时使用）' : 'Default Team (when column 3 is blank)'}</label>
               <select value={csvTeamId} onChange={(e) => setCsvTeamId(e.target.value)} className="kb-input">
                 {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
               </select>
             </div>
             <div>
-              <label className="kb-label">CSV Lines (username,displayName,team,role)</label>
+              <label className="kb-label">{zh ? 'CSV 内容（用户名、显示名称、团队、角色）' : 'CSV Lines (username,displayName,team,role)'}</label>
               <textarea rows={7} required value={csvText} onChange={(e) => setCsvText(e.target.value)} className="kb-input kb-mono text-xs" />
             </div>
             {csvResult && <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 p-2.5 rounded-xl">{csvResult}</div>}
@@ -1136,12 +1234,17 @@ export const TeamsAccessView: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{lang === 'zh' ? '模板名称 *' : 'Template Name *'}</label>
-                <input required placeholder="PM 原型沙箱" value={tplForm.name} onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })} className="kb-input" />
+                <input required placeholder={zh ? '产品原型环境' : 'Product prototype'} value={tplForm.name} onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })} className="kb-input" />
               </div>
               <div>
                 <label className="kb-label">{lang === 'zh' ? '目标集群 *' : 'Target Cluster *'}</label>
                 <select required value={tplForm.clusterId} onChange={(e) => setTplForm({ ...tplForm, clusterId: e.target.value })} className="kb-input">
-                  {clusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.env})</option>)}
+                  {!templateCluster && (
+                    <option value="">{templateClusters.length
+                      ? (zh ? '请选择集群' : 'Select a cluster')
+                      : (zh ? '暂无非生产集群' : 'No non-production clusters available')}</option>
+                  )}
+                  {templateClusters.map((c) => <option key={c.id} value={c.id}>{c.name} ({envLabel(c.env)})</option>)}
                 </select>
               </div>
             </div>
@@ -1195,11 +1298,11 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <input type="number" min={1} value={tplForm.maxActivePerMember} onChange={(e) => setTplForm({ ...tplForm, maxActivePerMember: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">{lang === 'zh' ? 'Token 权限预设' : 'Token Preset'}</label>
+                <label className="kb-label">{lang === 'zh' ? '授权预设' : 'Token Preset'}</label>
                 <select value={tplForm.defaultPreset} onChange={(e) => setTplForm({ ...tplForm, defaultPreset: e.target.value })} className="kb-input">
-                  <option value="deploy">deploy</option>
-                  <option value="edit">edit</option>
-                  <option value="readonly">readonly</option>
+                  <option value="deploy">{t.teams.presetDeploy}</option>
+                  <option value="edit">{t.teams.presetEdit}</option>
+                  <option value="readonly">{t.teams.presetReadonly}</option>
                 </select>
               </div>
             </div>
@@ -1228,7 +1331,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowTplModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
+              <button type="submit" disabled={saving || loading || !templateCluster} className="kb-btn-primary">{t.common.create}</button>
             </div>
           </form>
         </div>
@@ -1252,9 +1355,9 @@ export const TeamsAccessView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
                 <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
-                  <option value="pm">pm</option>
-                  <option value="dev">dev</option>
-                  <option value="qa">qa</option>
+                  <option value="pm">{roleLabel('pm')}</option>
+                  <option value="dev">{roleLabel('dev')}</option>
+                  <option value="qa">{roleLabel('qa')}</option>
                 </select>
               </div>
               <div>
@@ -1296,7 +1399,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="kb-label">{t.teams.approverName}</label>
-                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder="Admin" />
+                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder={zh ? '管理员' : 'Admin'} />
               </div>
               <div>
                 <label className="kb-label">{t.teams.approverContact}</label>
@@ -1342,12 +1445,12 @@ export const TeamsAccessView: React.FC<Props> = ({
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-400/20 rounded-xl p-2.5">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="kb-label">Username</label>
+                <label className="kb-label">{zh ? '用户名' : 'Username'}</label>
                 <input required disabled={Boolean(editMemberId)} value={memForm.username} onChange={(e) => setMemForm({ ...memForm, username: e.target.value })} className="kb-input kb-mono disabled:opacity-60" placeholder="zhangsan" />
               </div>
               <div>
-                <label className="kb-label">Display Name</label>
-                <input value={memForm.displayName} onChange={(e) => setMemForm({ ...memForm, displayName: e.target.value })} className="kb-input" placeholder="张三" />
+                <label className="kb-label">{zh ? '显示名称' : 'Display Name'}</label>
+                <input value={memForm.displayName} onChange={(e) => setMemForm({ ...memForm, displayName: e.target.value })} className="kb-input" placeholder={zh ? '张三' : 'Alice'} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
@@ -1362,12 +1465,12 @@ export const TeamsAccessView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
                 <select value={memForm.role} onChange={(e) => setMemForm({ ...memForm, role: e.target.value })} className="kb-input">
-                  <option value="dev">dev</option>
-                  <option value="pm">pm</option>
-                  <option value="qa">qa</option>
-                  <option value="lead">lead</option>
-                  <option value="ops">ops</option>
-                  <option value="admin">admin</option>
+                  <option value="dev">{roleLabel('dev')}</option>
+                  <option value="pm">{roleLabel('pm')}</option>
+                  <option value="qa">{roleLabel('qa')}</option>
+                  <option value="lead">{roleLabel('lead')}</option>
+                  <option value="ops">{roleLabel('ops')}</option>
+                  <option value="admin">{roleLabel('admin')}</option>
                 </select>
               </div>
             </div>
@@ -1378,7 +1481,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             {memForm.canLogin && (
               <div>
                 <label className="kb-label">{t.teams.passwordHint}</label>
-                <input required={!editMemberId} type="password" value={memForm.password} onChange={(e) => setMemForm({ ...memForm, password: e.target.value })} className="kb-input" placeholder={editMemberId ? '(留空不修改)' : ''} />
+                <input required={!editMemberId} type="password" value={memForm.password} onChange={(e) => setMemForm({ ...memForm, password: e.target.value })} className="kb-input" placeholder={editMemberId ? (zh ? '留空不修改' : 'Leave blank to keep unchanged') : ''} />
               </div>
             )}
             <div className="flex justify-end gap-2 pt-2">
@@ -1403,38 +1506,75 @@ export const TeamsAccessView: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{t.common.member}</label>
-                <select required value={issueForm.memberId} onChange={(e) => setIssueForm({ ...issueForm, memberId: e.target.value })} className="kb-input">
-                  {members.map((m) => (
-                    <option key={m.id} value={m.id}>{m.displayName} (@{m.username})</option>
+                <select
+                  required
+                  value={issueMember?.id || ''}
+                  onChange={e => {
+                    const next = activeMembers.find(m => m.id === e.target.value);
+                    setErrMsg('');
+                    setIssueForm({
+                      ...issueForm,
+                      memberId: next?.id || '',
+                      spaceId: issueSpace && next?.teamId === issueSpace.teamId ? issueSpace.id : '',
+                    });
+                  }}
+                  className="kb-input"
+                >
+                  <option value="">{zh ? '请选择成员' : 'Select a member'}</option>
+                  {activeMembers.map(m => (
+                    <option key={m.id} value={m.id}>{m.displayName || m.username} (@{m.username}) · {m.teamName || m.teamId}</option>
                   ))}
                 </select>
               </div>
               <div>
                 <label className="kb-label">{t.common.space}</label>
-                <select required value={issueForm.spaceId} onChange={(e) => setIssueForm({ ...issueForm, spaceId: e.target.value })} className="kb-input">
-                  {spaces.map((sp) => (
-                    <option key={sp.id} value={sp.id}>{sp.name} ({sp.clusterName} / ns/{sp.namespace})</option>
+                <select
+                  required
+                  value={issueSpace?.id || ''}
+                  disabled={!issueMember || teamSpaces.length === 0}
+                  onChange={e => {
+                    const next = teamSpaces.find(sp => sp.id === e.target.value);
+                    setIssueForm({
+                      ...issueForm,
+                      spaceId: next?.id || '',
+                      permissions: next && isProduction(next) ? { ...PRESETS.readonly } : issueForm.permissions,
+                    });
+                  }}
+                  className="kb-input"
+                >
+                  <option value="">{issueMember && !teamSpaces.length
+                    ? (zh ? '该团队暂无空间' : 'No spaces in this team')
+                    : (zh ? '请选择空间' : 'Select a space')}</option>
+                  {teamSpaces.map(sp => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.name}{isProduction(sp) && (zh ? ' · 生产目标（只读）' : ' · Production (read-only)')}
+                      {' '}({sp.clusterName || sp.clusterId} · {zh ? '集群环境' : 'Cluster environment'} {envLabel(sp.clusterEnv)} / ns/{sp.namespace})
+                    </option>
                   ))}
                 </select>
               </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="kb-label">Grant Name</label>
+                <label className="kb-label">{zh ? '授权名称' : 'Grant Name'}</label>
                 <input value={issueForm.name} onChange={(e) => setIssueForm({ ...issueForm, name: e.target.value })} className="kb-input" placeholder="cursor-dev" />
               </div>
               <div>
-                <label className="kb-label">Preset</label>
+                <label className="kb-label">{zh ? '权限预设' : 'Preset'}</label>
                 <select
-                  value={issueForm.permissions.preset}
+                  value={issuePermissions.preset}
+                  disabled={productionIssue}
                   onChange={(e) => {
                     const p = PRESETS[e.target.value];
                     if (p) setIssueForm({ ...issueForm, permissions: { ...p } });
                   }}
                   className="kb-input"
                 >
-                  <option value="edit">{t.teams.presetEdit}</option>
-                  <option value="deploy">{t.teams.presetDeploy}</option>
+                  {!productionIssue && <option value="edit">{t.teams.presetEdit}</option>}
+                  {!productionIssue && <option value="deploy">{t.teams.presetDeploy}</option>}
+                  {!productionIssue && issuePermissions.preset === 'custom' && (
+                    <option value="custom" disabled>{zh ? '自定义' : 'Custom'}</option>
+                  )}
                   <option value="readonly">{t.teams.presetReadonly}</option>
                 </select>
               </div>
@@ -1445,17 +1585,23 @@ export const TeamsAccessView: React.FC<Props> = ({
                   onChange={(e) => setIssueForm({ ...issueForm, expiresInDays: Number(e.target.value) })}
                   className="kb-input kb-mono"
                 >
-                  <option value={7}>7 d</option>
-                  <option value={30}>30 d</option>
-                  <option value={90}>90 d</option>
-                  <option value={0}>∞ (0)</option>
+                  <option value={7}>7 {zh ? '天' : 'days'}</option>
+                  <option value={30}>30 {zh ? '天' : 'days'}</option>
+                  <option value={90}>90 {zh ? '天' : 'days'}</option>
+                  <option value={0}>{zh ? '长期有效' : 'No expiry'}</option>
                 </select>
               </div>
             </div>
-            <PermCheckboxes value={issueForm.permissions} onChange={(p) => setIssueForm({ ...issueForm, permissions: p })} />
+            {productionIssue ? (
+              <p className="rounded-xl p-3 text-sm text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/10">
+                {productionNotice}
+              </p>
+            ) : (
+              <PermCheckboxes value={issueForm.permissions} onChange={(p) => setIssueForm({ ...issueForm, permissions: p })} />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowIssueModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={saving} className="kb-btn-primary">{t.teams.issueToken}</button>
+              <button type="submit" disabled={saving || loading || !issueSpace} className="kb-btn-primary">{t.teams.issueToken}</button>
             </div>
           </form>
         </div>
@@ -1477,10 +1623,17 @@ export const TeamsAccessView: React.FC<Props> = ({
             <p className="text-xs text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-400/20 rounded-xl p-2.5">
               {t.teams.liveRbacTip}
             </p>
-            <PermCheckboxes value={editPerms} onChange={setEditPerms} />
+            {productionEdit ? (
+              <div className="space-y-2 text-sm">
+                <p className="font-medium">{editingToken.displayName || editingToken.username} · {editingSpace?.name}</p>
+                <p>{productionNotice}</p>
+              </div>
+            ) : editingSpace && <PermCheckboxes value={editPerms} onChange={setEditPerms} />}
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setEditingToken(null)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.save}</button>
+              <button type="submit" disabled={saving || loading || !editingSpace} className="kb-btn-primary">
+                {productionEdit ? restrictLabel : t.common.save}
+              </button>
             </div>
           </form>
         </div>

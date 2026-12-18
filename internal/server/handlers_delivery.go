@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/bundle"
 	"github.com/kubeberth/kubeberth/internal/capture"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 )
 
 // --- Usage Dashboard (Multi-Cluster + Team + Member + Space) ---
@@ -532,6 +532,10 @@ func (s *Server) handleHelmDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHelmDeploy(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, 403, "Helm changes require administrator or operations role")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
@@ -574,6 +578,10 @@ func (s *Server) handleHelmDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHelmRollback(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, 403, "Helm changes require administrator or operations role")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	ns := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
@@ -599,6 +607,10 @@ func (s *Server) handleHelmRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHelmUninstall(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, 403, "Helm changes require administrator or operations role")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	ns := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")

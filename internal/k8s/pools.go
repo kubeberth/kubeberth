@@ -42,19 +42,21 @@ type StaticPVInfo struct {
 }
 
 type StorageLedgerItem struct {
-	ClusterID    string    `json:"clusterId"`
-	ClusterName  string    `json:"clusterName"`
-	SpaceID      string    `json:"spaceId,omitempty"`
-	SpaceName    string    `json:"spaceName,omitempty"`
-	TeamName     string    `json:"teamName,omitempty"`
-	Namespace    string    `json:"namespace"`
-	ClaimName    string    `json:"claimName"`
-	VolumeName   string    `json:"volumeName,omitempty"`
-	Capacity     string    `json:"capacity"`
-	Phase        string    `json:"phase"`
-	StorageClass string    `json:"storageClass,omitempty"`
-	ManagedBy    string    `json:"managedBy,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	PendingReason     string    `json:"pendingReason,omitempty"`
+	RequestedCapacity string    `json:"requestedCapacity,omitempty"`
+	ClusterID         string    `json:"clusterId"`
+	ClusterName       string    `json:"clusterName"`
+	SpaceID           string    `json:"spaceId,omitempty"`
+	SpaceName         string    `json:"spaceName,omitempty"`
+	TeamName          string    `json:"teamName,omitempty"`
+	Namespace         string    `json:"namespace"`
+	ClaimName         string    `json:"claimName"`
+	VolumeName        string    `json:"volumeName,omitempty"`
+	Capacity          string    `json:"capacity"`
+	Phase             string    `json:"phase"`
+	StorageClass      string    `json:"storageClass,omitempty"`
+	ManagedBy         string    `json:"managedBy,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 type PortLedgerItem struct {
@@ -176,6 +178,37 @@ func spaceByNamespace(spaces []*store.Space, clusterID string) map[string]*store
 	return m
 }
 
+func claimEventReasons(events []corev1.Event) map[string]string {
+	latest := map[string]time.Time{}
+	result := map[string]string{}
+	for _, e := range events {
+		uid := string(e.InvolvedObject.UID)
+		if uid == "" || e.InvolvedObject.Kind != "PersistentVolumeClaim" {
+			continue
+		}
+		at := e.LastTimestamp.Time
+		if at.IsZero() {
+			at = e.EventTime.Time
+		}
+		if e.Series != nil && e.Series.LastObservedTime.After(at) {
+			at = e.Series.LastObservedTime.Time
+		}
+		if at.IsZero() {
+			at = e.CreationTimestamp.Time
+		}
+		if prev, seen := latest[uid]; seen && !at.After(prev) {
+			continue
+		}
+		latest[uid] = at
+		delete(result, uid)
+		switch e.Reason {
+		case "WaitForFirstConsumer", "ProvisioningFailed", "ExternalProvisioning", "FailedBinding", "Provisioning":
+			result[uid] = e.Reason
+		}
+	}
+	return result
+}
+
 func (m *Manager) ListClusterStorageLedger(ctx context.Context, c *store.Cluster, spaces []*store.Space) ([]StorageLedgerItem, error) {
 	cc, err := m.GetClient(c)
 	if err != nil {
@@ -184,6 +217,19 @@ func (m *Manager) ListClusterStorageLedger(ctx context.Context, c *store.Cluster
 	pvcs, err := cc.Clientset.CoreV1().PersistentVolumeClaims("").List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
+	}
+	// Events are optional evidence. An empty or unauthorized event listing is
+	// never a reason to infer that a Pending claim failed or is waiting for a pod.
+	pending := map[string]string{}
+	for _, pvc := range pvcs.Items {
+		if pvc.Status.Phase != corev1.ClaimPending {
+			continue
+		}
+		events, err := cc.Clientset.CoreV1().Events("").List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.kind=PersistentVolumeClaim", Limit: 500})
+		if err == nil {
+			pending = claimEventReasons(events.Items)
+		}
+		break
 	}
 	spMap := spaceByNamespace(spaces, c.ID)
 	out := make([]StorageLedgerItem, 0, len(pvcs.Items))
@@ -209,6 +255,12 @@ func (m *Manager) ListClusterStorageLedger(ctx context.Context, c *store.Cluster
 			StorageClass: scName,
 			ManagedBy:    pvc.Labels["kubeberth.io/managed-by"],
 			CreatedAt:    pvc.CreationTimestamp.Time,
+		}
+		if q, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
+			item.RequestedCapacity = q.String()
+		}
+		if pvc.Status.Phase == corev1.ClaimPending {
+			item.PendingReason = pending[string(pvc.UID)]
 		}
 		if sp, ok := spMap[pvc.Namespace]; ok {
 			item.SpaceID = sp.ID

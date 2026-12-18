@@ -16,12 +16,18 @@ import {
   Cluster,
   Plugin,
   ResourceRequest,
+  Space,
   StaticPVInfo,
 } from '../api';
 import { useI18n } from '../i18n';
+import { ProductionReview, changeLabel, isProduction } from './ProductionReview';
 import { formatTime } from '../utils';
 
 interface Props {
+  spaces: Space[];
+  canExecute: boolean;
+  initialHistory?: boolean;
+  initialQuery?: string;
   selectedClusterId: string;
   clusters: Cluster[];
   plugins: Plugin[];
@@ -30,12 +36,19 @@ interface Props {
 
 export const ApprovalsView: React.FC<Props> = ({
   selectedClusterId,
+  spaces, canExecute, initialHistory, initialQuery,
   clusters,
   plugins,
   onRefreshGlobal,
 }) => {
   const { t, lang } = useI18n();
-  const [tab, setTab] = useState<'pending' | 'history' | 'notifiers'>('pending');
+  const [tab, setTab] = useState<'pending' | 'history' | 'notifiers'>(initialHistory?'history':'pending');
+  const zh = lang === 'zh';
+  const [query, setQuery] = useState(initialQuery || '');
+  const [review, setReview] = useState<ResourceRequest>();
+  const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const reviewSpace = spaces.find(sp => sp.id === review?.spaceId);
   const [requests, setRequests] = useState<ResourceRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [auditTarget, setAuditTarget] = useState<ResourceRequest | null>(null);
@@ -117,8 +130,9 @@ export const ApprovalsView: React.FC<Props> = ({
         withHealth: tab === 'pending',
       });
       setRequests(res.items || []);
+      setLoadError(false);
     } catch {
-      // ignore
+      setRequests([]); setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -246,7 +260,8 @@ export const ApprovalsView: React.FC<Props> = ({
     if (r.type === 'storage') return t.approvals.typeStorage;
     if (r.type === 'route') return r.protocol === 'tcp' ? t.approvals.typeRouteTcp : t.approvals.typeRouteHttp;
     if (r.type === 'nodeport') return t.approvals.typeNodePort;
-    if (r.type === 'release_prod') return '🚀 生产版本发布 (Prod Release)';
+    if (r.type === 'release_prod') return zh ? '生产发布' : 'Production release';
+    if (r.type === 'production_change' && r.change) return changeLabel(r.change.action, zh);
     return t.approvals.typeQuota;
   };
 
@@ -254,20 +269,20 @@ export const ApprovalsView: React.FC<Props> = ({
     if (r.riskTier === 'green') {
       return (
         <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-400/25 whitespace-nowrap">
-          🟢 {t.approvals.tierGreen}
+          {t.approvals.tierGreen}
         </span>
       );
     }
     if (r.riskTier === 'yellow') {
       return (
         <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-400/25 whitespace-nowrap">
-          🟡 {t.approvals.tierYellow} {r.leaseHours ? `(${r.leaseHours}h)` : ''}
+          {t.approvals.tierYellow} {r.leaseHours ? `(${r.leaseHours}h)` : ''}
         </span>
       );
     }
     return (
       <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-400/25 whitespace-nowrap">
-        🔴 {t.approvals.tierRed}
+        {t.approvals.tierRed}
       </span>
     );
   };
@@ -282,6 +297,7 @@ export const ApprovalsView: React.FC<Props> = ({
     return null;
   };
 
+  const matched = requests.filter(r => !query.trim() || [r.id,r.username,r.spaceName,r.namespace,r.volumeName,r.resourceName,r.trackName,r.releaseVersion,r.reason,r.serviceName,r.status,typeLabel(r)].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
   const tabs = [
     { id: 'pending', label: t.approvals.tabPending },
     { id: 'history', label: t.approvals.tabHistory },
@@ -296,10 +312,6 @@ export const ApprovalsView: React.FC<Props> = ({
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.subtitle}</p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setShowNotifierModal(true)} className="kb-btn-secondary">
-            <Bell className="w-4 h-4 text-indigo-500" />
-            {t.approvals.notifierBtn}
-          </button>
           <button onClick={() => { loadRequests(); onRefreshGlobal(); }} className="kb-btn-secondary">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             {t.common.refresh}
@@ -307,6 +319,11 @@ export const ApprovalsView: React.FC<Props> = ({
         </div>
       </div>
 
+      {notice && <p role="status" className="text-sm text-indigo-700 dark:text-indigo-300">{notice}</p>}
+      {review?.change && reviewSpace && <ProductionReview space={reviewSpace} request={review}
+        change={review.change} canExecute={canExecute} onClose={()=>setReview(undefined)}
+        onDone={()=>{setReview(undefined);setNotice(zh?'变更已下发，请到生产应用检查结果。':'Change applied. Verify the result in Production.');loadRequests();onRefreshGlobal();}}/>}
+      {review && !reviewSpace && <p role="alert">{zh?'找不到申请对应的生产空间，请刷新。':'Production space not found. Refresh the list.'}</p>}
       {/* Magnetic Tabs */}
       <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
         {tabs.map((tb) => {
@@ -335,12 +352,18 @@ export const ApprovalsView: React.FC<Props> = ({
       {/* Tab 1 & 2: Pending Queue & All History */}
       {(tab === 'pending' || tab === 'history') && (
         <div className="space-y-3">
-          {requests.length === 0 ? (
+          <div className="flex flex-wrap gap-2 items-center">
+            <input aria-label={zh?'查找申请':'Find requests'} type="search" className="kb-input max-w-md" value={query} onChange={e=>setQuery(e.target.value)} placeholder={zh?'按申请编号、应用、申请人或空间查找':'Request ID, application, applicant or space'}/>
+            {query && <button className="kb-btn-secondary" onClick={()=>setQuery('')}>{zh?'清空筛选':'Clear'}</button>}
+          </div>
+          {loadError && <p role="alert">{zh?'加载失败，请刷新。':'Unable to load requests.'}</p>}
+          {loading ? <p>{t.common.loading}</p> : loadError ? null : matched.length === 0 ? (
             <div className="kb-card p-10 text-center text-sm text-slate-400 dark:text-zinc-500">
-              {tab === 'pending' ? t.approvals.noPending : t.common.empty}
+              {query ? (zh?'没有匹配的申请':'No matching requests') : tab === 'pending' ? t.approvals.noPending : t.common.empty}
+              {tab==='pending'&&<button className="ml-3 underline text-indigo-700 dark:text-indigo-300" onClick={()=>setTab('history')}>{zh?'查看全部申请':'View all requests'}</button>}
             </div>
           ) : (
-            requests.map((r) => (
+            matched.map((r) => (
               <div key={r.id} className="kb-card p-4 flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -352,6 +375,7 @@ export const ApprovalsView: React.FC<Props> = ({
                       {r.type === 'storage' && `PVC ${r.volumeName} · ${r.size}`}
                       {r.type === 'route' && `${r.serviceName}:${r.servicePort} (${r.subdomain || r.protocol})`}
                       {r.type === 'release_prod' && `${r.trackName || 'Release'} · ${r.releaseVersion || ''} → ${r.spaceName || r.namespace}`}
+                      {r.change && (r.change.action==='restore' ? r.spaceName : r.change.kind+'/'+r.change.name+(r.change.action==='scale' ? ' → '+r.change.replicas : ''))}
                       {r.type === 'nodeport' && `${r.serviceName}:${r.servicePort}`}
                       {r.type === 'quota' && `CPU ${r.targetQuota?.cpuLimit || '-'} / Mem ${r.targetQuota?.memoryLimit || '-'}`}
                     </span>
@@ -374,7 +398,7 @@ export const ApprovalsView: React.FC<Props> = ({
                           ? t.approvals.statusRejected
                           : r.status === 'expired'
                           ? t.approvals.statusExpired
-                          : t.approvals.statusPending}
+                          : r.status === 'executing' ? (zh?'执行中':'Executing') : r.status === 'failed' ? (zh?'执行失败':'Execution failed') : t.approvals.statusPending}
                       </span>
                     )}
                   </div>
@@ -393,23 +417,30 @@ export const ApprovalsView: React.FC<Props> = ({
                     {tab !== 'history' && r.claimName && <span className="text-emerald-600 dark:text-emerald-400">PVC: {r.claimName}</span>}
                     {tab !== 'history' && r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
                   </div>
+                  {(r.type==='release_prod'||r.type==='production_change') && <a className="text-sm text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/production/'+r.spaceId}>{zh?'查看生产应用':'View production application'}</a>}
+                  {r.status==='approved' && ['storage','route','nodeport'].includes(r.type) && canExecute &&
+                    <a className="text-sm inline-block text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/pools/'+(r.type==='storage'?'storage':'routes')+'?space='+encodeURIComponent(r.spaceId)+'&resource='+encodeURIComponent(r.claimName||r.resourceName||r.volumeName||'')}>
+                      {zh?'核对资源状态':'Check resource status'}
+                    </a>}
+                  {r.executionReason && <p className="text-sm break-words">{zh?'执行说明':'Execution note'} · {r.executionReason}</p>}
                   {tab === 'history' && (
+                    <details><summary className="cursor-pointer text-xs text-slate-600 dark:text-zinc-300">{zh?'查看处理过程':'View timeline'}</summary>
                     <ol className="mt-3 border-l border-slate-200 dark:border-white/15 pl-3 space-y-2 text-xs text-slate-600 dark:text-zinc-300" aria-label={lang === 'zh' ? '申请时间线' : 'Request timeline'}>
                       <li>{formatTime(r.createdAt)} · @{r.username || '—'} · {lang === 'zh' ? '提交申请' : 'Requested'} · {r.id}</li>
                       {r.reviewedAt && <li>{formatTime(r.reviewedAt)} · {r.autoApproved ? (lang === 'zh' ? '系统自动审批' : 'Automatic approval') : `@${r.reviewedBy || (lang === 'zh' ? '未记录' : 'Not recorded')}`} · {r.status === 'rejected' ? (lang === 'zh' ? '拒绝' : 'Rejected') : (r.status === 'approved' || r.status === 'expired') ? (lang === 'zh' ? '批准' : 'Approved') : r.status}</li>}
                       {!r.reviewedAt && r.status !== 'pending' && <li>{lang === 'zh' ? '历史记录未提供审核时间' : 'Review time was not recorded'}</li>}
                       {r.status === 'expired' && <li>{r.expiresAt ? <>{formatTime(r.expiresAt)} · {lang === 'zh' ? '租约到期' : 'Lease expired'}</> : (lang === 'zh' ? '租约到期时间未记录' : 'Lease expiry time was not recorded')}</li>}
-                      <li>{lang === 'zh' ? '已有结果' : 'Recorded result'}: {[r.claimName && `PVC: ${r.claimName}`, r.resourceName, r.allocatedHost, r.allocatedPort && `Port: ${r.allocatedPort}`, r.accessUrl, r.rejectReason].filter(Boolean).join(' · ') || (lang === 'zh' ? '未记录资源结果；审批状态不代表运行健康' : 'No resource result recorded; approval does not imply runtime health')}</li>
+                      <li>{lang === 'zh' ? '已有结果' : 'Recorded result'}: {[r.claimName && `PVC: ${r.claimName}`, r.resourceName !== r.claimName && r.resourceName, r.allocatedHost, r.allocatedPort && `Port: ${r.allocatedPort}`, r.accessUrl, r.rejectReason].filter(Boolean).join(' · ') || (lang === 'zh' ? '未记录资源结果；审批状态不代表运行健康' : 'No resource result recorded; approval does not imply runtime health')}</li>
                       {r.spaceId && <li><button className="text-indigo-600 dark:text-indigo-400 underline cursor-pointer" onClick={() => setAuditTarget(r)}>{lang === 'zh' ? '查看同空间操作记录' : 'View operations in this space'}</button></li>}
-                    </ol>
+                    </ol></details>
                   )}
                 </div>
 
-                {r.status === 'pending' && (
+                {r.status === 'pending' && (canExecute || (r.type!=='release_prod' && r.type!=='production_change' && !spaces.some(sp=>sp.id===r.spaceId && isProduction(sp)))) && (
                   <div className="flex items-center gap-2 shrink-0">
-                    <button onClick={() => openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
+                    <button onClick={() => r.type==='production_change' ? setReview(r) : openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      {t.approvals.approveBtn}
+                      {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : t.approvals.approveBtn}
                     </button>
                     <button
                       onClick={() => {
@@ -519,7 +550,7 @@ export const ApprovalsView: React.FC<Props> = ({
           <section ref={auditDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={lang === 'zh' ? '同空间操作记录' : 'Space operations'} className="kb-card p-5 w-full max-w-3xl max-h-[85vh] overflow-y-auto space-y-3">
             <div className="flex justify-between gap-3"><h2 className="font-semibold">{lang === 'zh' ? '同空间操作记录' : 'Operations in this space'}</h2><button aria-label={t.common.close} onClick={() => setAuditTarget(null)}><X className="w-4 h-4" /></button></div>
             <p className="text-xs text-slate-500">{auditTarget.clusterName || auditTarget.clusterId} · {auditTarget.spaceName || auditTarget.spaceId} · ns/{auditTarget.namespace} · {auditTarget.id}</p>
-            <p className="text-xs text-amber-600">{lang === 'zh' ? '按时间升序展示最近最多 200 条同空间审计记录。现有数据没有申请关联 ID，这些操作不代表由本次审批触发，也未关联到单个 AI 会话。' : 'Latest 200 space audit records in chronological order. Existing records have no request correlation ID; these operations do not imply causation by this approval and are not linked to an individual AI session.'}</p>
+            <p className="text-xs text-amber-600">{lang === 'zh' ? '按时间升序展示最近最多 200 条同空间审计记录。仅关联编号与本单一致的操作可确认为本次变更，其余仅供参考。' : 'Latest 200 space audit records in chronological order. Only matching request IDs show a direct association.'}</p>
             {auditLoading ? <p>{lang === 'zh' ? '加载中…' : 'Loading…'}</p> : auditError ? <p role="alert">{auditError}</p> : auditEvents.length === 0 ? <p className="text-xs">{t.common.empty}</p> : (
               <ol className="space-y-3 text-xs">
                 {auditEvents.map(ev => (
@@ -554,6 +585,11 @@ export const ApprovalsView: React.FC<Props> = ({
             <div className="text-xs text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-white/10 rounded-xl p-3 space-y-1">
               <div><strong>{typeLabel(approveTarget)}</strong> · {approveTarget.spaceName} (ns/{approveTarget.namespace})</div>
               <div>{approveTarget.reason}</div>
+              {approveTarget.type==='release_prod' && <>
+                <p>{approveTarget.trackName} · {approveTarget.releaseVersion} → {approveTarget.clusterName} / {approveTarget.spaceName}</p>
+                <p>{zh?'批准后立即下发配置。完成后请核对实例和业务访问。':'Approval applies configuration immediately. Verify instances and service afterwards.'}</p>
+                <a className="underline" href="#/releases">{zh?'查看版本与验收记录':'Review version and acceptance'}</a>
+              </>}
             </div>
 
             {approveTarget.type === 'storage' && (
@@ -614,7 +650,7 @@ export const ApprovalsView: React.FC<Props> = ({
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setApproveTarget(null)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={submitting} className="kb-btn-primary">{t.approvals.confirmApprove}</button>
+              <button type="submit" disabled={submitting} className="kb-btn-primary">{approveTarget.type==='release_prod' ? (zh?'批准并发布':'Approve release') : t.approvals.confirmApprove}</button>
             </div>
           </form>
         </div>

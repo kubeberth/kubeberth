@@ -188,7 +188,7 @@ func TestConcurrentStorageAllocation(t *testing.T) {
 		must(a.CreateCluster(ctx, &store.Cluster{ID: "c"}))
 		must(a.CreateSpace(ctx, &store.Space{ID: "s", ClusterID: "c", Namespace: "isolated"}))
 		for _, id := range []string{"storage-a", "storage-b"} {
-			must(a.CreateResourceRequest(ctx, &store.ResourceRequest{ID: id, MemberID: id, Type: "storage", Status: "pending", ClusterID: "c", SpaceID: "s", VolumeName: "data", Size: "1Gi"}))
+			must(a.CreateResourceRequest(ctx, &store.ResourceRequest{ID: id, MemberID: id, Type: "storage", Status: "pending", ClusterID: "c", SpaceID: "s", Namespace: "isolated", VolumeName: "data", Size: "1Gi"}))
 		}
 		mgr := k8s.NewManager()
 		must(mgr.RegisterRestConfig("c", &rest.Config{Host: upstream.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json", AcceptContentTypes: "application/json"}}))

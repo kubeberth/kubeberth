@@ -66,6 +66,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 // --- 2. Enterprise Audit Log CSV Export (v1.0 Compliance) ---
 
+// User-supplied reasons may begin with spreadsheet formula characters.
+func auditCSVText(text string) string {
+	value := strings.TrimSpace(text)
+	if value != "" && strings.ContainsAny(value[:1], "=+-@") {
+		return "'" + text
+	}
+	return text
+}
+
 func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
 	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
@@ -73,7 +82,10 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	if id := q.Get("taskId"); id != "" && !store.ValidTaskID(id) { writeErr(w, http.StatusBadRequest, "invalid task identifier"); return }
+	if id := q.Get("taskId"); id != "" && !store.ValidTaskID(id) {
+		writeErr(w, http.StatusBadRequest, "invalid task identifier")
+		return
+	}
 	teamID := q.Get("teamId")
 	if isTeamLead(me) {
 		teamID = me.TeamID
@@ -101,7 +113,7 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(&buf)
 	_ = cw.Write([]string{
 		"Timestamp", "Username", "TokenName", "ClusterID", "Namespace",
-		"Verb", "Resource", "Name", "StatusCode", "Denied", "IsExec", "DurationMs", "Detail", "SpaceID", "CredentialID", "TaskID",
+		"Verb", "Resource", "Name", "StatusCode", "Denied", "IsExec", "DurationMs", "Detail", "SpaceID", "CredentialID", "TaskID", "Source", "RequestID",
 	})
 	for _, ev := range items {
 		if onlyDenied && !ev.Denied {
@@ -109,18 +121,18 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = cw.Write([]string{
 			ev.CreatedAt.Format(time.RFC3339),
-			ev.Username,
-			ev.TokenName,
+			auditCSVText(ev.Username),
+			auditCSVText(ev.TokenName),
 			ev.ClusterID,
-			ev.Namespace,
+			auditCSVText(ev.Namespace),
 			ev.Verb,
-			ev.Resource,
-			ev.Name,
+			auditCSVText(ev.Resource),
+			auditCSVText(ev.Name),
 			fmt.Sprintf("%d", ev.StatusCode),
 			fmt.Sprintf("%v", ev.Denied),
 			fmt.Sprintf("%v", ev.IsExec),
 			fmt.Sprintf("%d", ev.DurationMs),
-			ev.Detail, ev.SpaceID, ev.TokenID, ev.TaskID,
+			auditCSVText(ev.Detail), ev.SpaceID, ev.TokenID, ev.TaskID, ev.Source, ev.RequestID,
 		})
 	}
 	cw.Flush()
