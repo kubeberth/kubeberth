@@ -6,21 +6,21 @@ KubeBerth 是开源的 Kubernetes 交付与治理平台。开发者用 Cursor、
 
 [官网](https://kubeberth.github.io/) · [English docs](https://kubeberth.github.io/en/) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [下载发行版](https://github.com/kubeberth/kubeberth/releases/latest) · [插件仓库](https://github.com/kubeberth/plugins)
 
-## v1.1.0-rc.1 已预发布
+## v1.1.0 已正式发布
 
-[v1.1.0-rc.1](https://github.com/kubeberth/kubeberth/releases/tag/v1.1.0-rc.1) 已发布为候选版。默认安装和 GitHub `latest` 仍选择稳定版 **v1.0.2**，不会自动升级到 RC。此次更新包括：
+[v1.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v1.1.0) 已正式发布，默认安装和 GitHub `latest` 均指向 **v1.1.0**。正式版沿用已验收 RC 的程序；下方保留历史 RC 实测范围，本次没有新增升级验证。此次能力包括：
 
 - **空间工作负载限制**：可分别启用 Secret、ServiceAccount 名称许可清单和禁止自动挂载；限制开启且清单为空时全部拒绝，省略账户名按 `default` 检查。禁自动挂载要求显式 `automountServiceAccountToken: false`。受控代理检查原生工作负载的完整 create/replace；严格规则启用时，PATCH（含 server-side apply）和自定义控制器写入需管理员处理。已有 Pod、外部控制器与独立集群凭据须另行核查。可选出口 NetworkPolicy 仅放行到 `kube-system` 的 TCP/UDP 53，需 CNI 支持，可能中断业务依赖；其他策略的允许规则仍会叠加，平台提交状态不等于隔离证明。
 - **显式任务审计**：通过受控代理、OpenAPI/MCP 显式传递任务 ID，按空间、签发记录与任务联合查询审批和操作证据。任务名或时间接近不能自动认领操作，关联也不代表业务成功；旧记录不会自动补齐关联。
 - **资源用量与闲置排查**：按团队、空间与空间负责人查看资源请求量、实际 CPU/内存与采样覆盖率、PVC 申请容量和闲置线索。请求量不是实际消耗，PVC 申请量不是已用容量；部分或缺失采样保留未知，不能填零或部分合计。负责人不等同于资源创建者，闲置线索需人工核查，不自动回收。
 - **并发可靠性**：申请、审批和配额操作增加并发保护。PostgreSQL/MySQL 隔离库双 Store 回归各连续三次通过；这不是吞吐、生产高可用或数据库升级兼容性保证。
 
-Linux amd64 单节点 k3s 隔离实例已验证引用/自动挂载拒绝、合规部署、出口连接允许 → 限制 → 恢复、任务查询、冻结与撤销。Round-3 真实指标覆盖 **2/2** 时与直查一致，**2/3** 时实际 CPU/内存为未知；PVC 申请容量、未挂载卷线索及本次跨版本旧任务读取也已核对。完整证据与未覆盖范围见[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)），不推广到其他 CNI、架构或生产高可用。
+历史 v1.1.0-rc.1 在 Linux amd64 单节点 k3s 隔离实例中已验证引用/自动挂载拒绝、合规部署、出口连接允许 → 限制 → 恢复、任务查询、冻结与撤销。Round-3 真实指标覆盖 **2/2** 时与直查一致，**2/3** 时实际 CPU/内存为未知；PVC 申请容量、未挂载卷线索及本次跨版本旧任务读取也已核对。完整证据与未覆盖范围见[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)），不推广到其他 CNI、架构或生产高可用。
 
-显式安装 RC：
+安装正式版（显式指定版本）：
 
 ```bash
-curl -fsSL https://kubeberth.github.io/install.sh | sudo env KUBEBERTH_VERSION=v1.1.0-rc.1 sh
+curl -fsSL https://kubeberth.github.io/install.sh | sudo env KUBEBERTH_VERSION=v1.1.0 sh
 kubeberth version
 ```
 
@@ -44,7 +44,7 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机试用
 
-下载[稳定版预编译文件](https://github.com/kubeberth/kubeberth/releases/latest)并核对校验值，或使用下方默认安装脚本。当前两者均选择 v1.0.2；试用本页新增能力请使用上方显式 RC 安装命令。
+下载[稳定版预编译文件](https://github.com/kubeberth/kubeberth/releases/latest)并核对校验值，或使用下方默认安装脚本。当前两者均选择正式版 v1.1.0，也可使用上方命令固定安装该版本。
 
 ```bash
 curl -fsSL https://kubeberth.github.io/install.sh | sudo sh
@@ -90,7 +90,7 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 ## 接入与升级注意
 
-v1.1.0-rc.1 新签发的 HTTPS kubeconfig 默认验证公开入口的证书与域名。原生 `--tls-self-signed` 可嵌入公开证书；企业 CA 或反向代理可用 `--access-pack-ca /path/to/public-ca.pem` 指定公开证书链，系统信任的代理入口可用 `--access-pack-ca system`。入口域名须匹配证书 SAN，不要使用上游集群 CA 或关闭证书验证。`login --ca-file /path/to/public-ca.pem` 仅配置本次 CLI 的信任；OpenAPI/MCP 客户端信任仍需单独配置。旧接入包不会自动更新，域名或信任变更后应重新签发，按暴露情况撤销旧凭据；HTTP 兼容入口只用于可信隔离网络。
+v1.1.0 新签发的 HTTPS kubeconfig 默认验证公开入口的证书与域名。原生 `--tls-self-signed` 可嵌入公开证书；企业 CA 或反向代理可用 `--access-pack-ca /path/to/public-ca.pem` 指定公开证书链，系统信任的代理入口可用 `--access-pack-ca system`。入口域名须匹配证书 SAN，不要使用上游集群 CA 或关闭证书验证。`login --ca-file /path/to/public-ca.pem` 仅配置本次 CLI 的信任；OpenAPI/MCP 客户端信任仍需单独配置。旧接入包不会自动更新，域名或信任变更后应重新签发，按暴露情况撤销旧凭据；HTTP 兼容入口只用于可信隔离网络。
 
 `init-cluster` 默认监听 `127.0.0.1:8080`，可先用 `--dry-run` 查看计划，再通过本机或 SSH 隧道完成首次管理员注册。显式 `--addr :8080` 会监听所有网卡；`--public-host` 只指定输出 URL，不改变监听范围。引导会检查并复用兼容的 Gateway API CRD，发现缺项即停止，不自动覆盖已有 CRD；这不证明旧控制器与新 CRD 兼容，已有集群宜先直接接入。安装器会验证同一 Release 的唯一 SHA256 和文件头，失败保留旧程序；完整离线集群部署还需预备镜像、清单和依赖。
 
