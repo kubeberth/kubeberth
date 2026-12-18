@@ -45,18 +45,19 @@ func main() {
 
 func newServeCmd() *cobra.Command {
 	var (
-		addr           string
-		publicURL      string
-		kubeconfigPath string
-		dbDriver       string
-		dbDSN          string
-		memoryMode     bool
-		adminUser      string
-		adminPass      string
-		encryptionKey  string
-		tlsCert        string
-		tlsKey         string
-		tlsSelfSigned  bool
+		addr             string
+		publicURL        string
+		kubeconfigPath   string
+		dbDriver         string
+		dbDSN            string
+		memoryMode       bool
+		adminUser        string
+		adminPass        string
+		encryptionKey    string
+		tlsCert          string
+		tlsKey           string
+		tlsSelfSigned    bool
+		accessPackCAFile string
 	)
 
 	cmd := &cobra.Command{
@@ -92,11 +93,7 @@ func newServeCmd() *cobra.Command {
 					return err
 				}
 				repo = sqlRepo
-				dsnDisplay := dbDSN
-				if dbDriver == "sqlite" && dsnDisplay == "" {
-					dsnDisplay = "./data/kubeberth.db"
-				}
-				storageDesc = fmt.Sprintf("%s (%s)", sqlRepo.DriverName(), dsnDisplay)
+				storageDesc = sqlRepo.DriverName()
 			}
 			defer repo.Close()
 
@@ -108,7 +105,7 @@ func newServeCmd() *cobra.Command {
 			}
 
 			authProvider := ext.NewLocalAuthProvider(repo)
-			user, pass, created, err := authProvider.EnsureDefaults(ctx, adminUser, adminPass)
+			user, _, created, err := authProvider.EnsureDefaults(ctx, adminUser, adminPass)
 			if err != nil {
 				return fmt.Errorf("bootstrap defaults: %w", err)
 			}
@@ -122,17 +119,6 @@ func newServeCmd() *cobra.Command {
 			eventBus := events.NewBus(repo, publicURL)
 			providers := provider.NewRegistry()
 
-			srv := server.New(server.Config{
-				Addr:      addr,
-				PublicURL: publicURL,
-				Mode:      "control",
-				EventBus:  eventBus,
-				Providers: providers,
-			}, repo, k8sMgr, reg)
-			srv.StartLeaseSweeper(ctx)
-			srv.StartMetricsSampler(ctx)
-			srv.StartAutoSleepSweeper(ctx)
-
 			if tlsSelfSigned && (tlsCert == "" || tlsKey == "") {
 				certDir := "./data"
 				if dbDriver == "sqlite" && dbDSN != "" && dbDSN != ":memory:" {
@@ -144,6 +130,27 @@ func newServeCmd() *cobra.Command {
 				}
 				tlsCert, tlsKey = cPath, kPath
 			}
+			// Only automatically trust our generated native certificate when it serves the public endpoint.
+			// Reverse proxies with a different CA should supply --access-pack-ca explicitly.
+			if accessPackCAFile == "" && tlsSelfSigned {
+				accessPackCAFile = tlsCert
+			}
+			accessPackCA, err := loadAccessPackCA(accessPackCAFile)
+			if err != nil {
+				return err
+			}
+
+			srv := server.New(server.Config{
+				Addr:         addr,
+				AccessPackCA: accessPackCA,
+				PublicURL:    publicURL,
+				Mode:         "control",
+				EventBus:     eventBus,
+				Providers:    providers,
+			}, repo, k8sMgr, reg)
+			srv.StartLeaseSweeper(ctx)
+			srv.StartMetricsSampler(ctx)
+			srv.StartAutoSleepSweeper(ctx)
 
 			scheme := "http"
 			if tlsCert != "" && tlsKey != "" {
@@ -166,7 +173,7 @@ func newServeCmd() *cobra.Command {
 			}
 			if created {
 				fmt.Println("-------------------------------------------------------")
-				fmt.Printf("  Initial Admin Created:\n    Username: %s\n    Password: %s\n", user, pass)
+				fmt.Printf("  Initial Admin Created: %s\n", user)
 			} else if cnt, _ := repo.CountLoginMembers(ctx); cnt == 0 {
 				fmt.Println("-------------------------------------------------------")
 				fmt.Printf("  First-Boot Setup Required:\n    Open %s in your browser to register the first Admin account.\n", displayBase)
@@ -188,6 +195,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&encryptionKey, "encryption-key", "", "Optional AES-256-GCM key for DB secrets at rest (defaults to KUBEBERTH_ENCRYPTION_KEY or auto-generated .kubeberth.key)")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional path to TLS certificate PEM file to enable native HTTPS")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional path to TLS private key PEM file to enable native HTTPS")
+	cmd.Flags().StringVar(&accessPackCAFile, "access-pack-ca", "", "Public endpoint CA certificate PEM for generated kubeconfigs (never a private key); use system for system trust behind a reverse proxy; otherwise leave empty for default trust")
 	cmd.Flags().BoolVar(&tlsSelfSigned, "tls-self-signed", false, "Auto-generate a self-signed ECDSA TLS certificate & start HTTPS immediately")
 	return cmd
 }
@@ -198,6 +206,7 @@ func newServeCmd() *cobra.Command {
 func newLoginCmd() *cobra.Command {
 	var (
 		serverURL   string
+		caFile      string
 		inviteCode  string
 		username    string
 		displayName string
@@ -217,7 +226,13 @@ func newLoginCmd() *cobra.Command {
 			if strings.TrimSpace(inviteCode) == "" || strings.TrimSpace(username) == "" {
 				return fmt.Errorf("--invite and --username are required")
 			}
-			client := &http.Client{Timeout: 30 * time.Second}
+			client, err := onboardingHTTPClient(caFile)
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(base, "http://") {
+				fmt.Fprintln(cmd.ErrOrStderr(), "HTTP compatibility mode sends credentials in clear text; use only on a trusted isolated network and migrate to HTTPS.")
+			}
 
 			// 1. Join team via invite code
 			joinPayload, _ := json.Marshal(map[string]any{
@@ -313,7 +328,7 @@ func newLoginCmd() *cobra.Command {
 				return err
 			}
 
-			if err := os.MkdirAll(outputDir, 0o755); err != nil {
+			if err := os.MkdirAll(outputDir, 0o700); err != nil {
 				return err
 			}
 			kcFile := filepath.Join(outputDir, "kubeconfig.yaml")
@@ -322,7 +337,7 @@ func newLoginCmd() *cobra.Command {
 			if err := os.WriteFile(kcFile, []byte(pack.KubeconfigYAML), 0o600); err != nil {
 				return err
 			}
-			if err := os.WriteFile(skillFile, []byte(pack.SkillMD), 0o644); err != nil {
+			if err := os.WriteFile(skillFile, []byte(pack.SkillMD), 0o600); err != nil {
 				return err
 			}
 			mcpCfg := map[string]any{
@@ -340,6 +355,13 @@ func newLoginCmd() *cobra.Command {
 				return err
 			}
 
+			for _, privateFile := range []string{kcFile, skillFile, mcpFile} {
+				if err := os.Chmod(privateFile, 0o600); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Keep access pack files private. HTTP proxy URLs contain credentials; never paste kubeconfig server URLs or request paths into logs or chat.")
+
 			fmt.Println("=======================================================")
 			fmt.Printf("  Dev Sandbox Ready: %s (ns/%s)\n", pack.Space.Name, pack.Space.Namespace)
 			fmt.Printf("  Kubeconfig: %s\n", kcFile)
@@ -351,6 +373,7 @@ func newLoginCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&caFile, "ca-file", "", "Public endpoint CA PEM for HTTPS onboarding; verification remains enabled")
 	cmd.Flags().StringVar(&serverURL, "server", "", "KubeBerth server URL (e.g. http://203.0.113.10:8080)")
 	cmd.Flags().StringVar(&inviteCode, "invite", "", "Team invite code (kb-inv-...)")
 	cmd.Flags().StringVar(&username, "username", "", "Your employee username (e.g. alice)")
@@ -370,6 +393,7 @@ func newLoginCmd() *cobra.Command {
 // 5. Optional systemd service unit for KubeBerth itself
 func newInitClusterCmd() *cobra.Command {
 	var (
+		sources          k8s.BootstrapSources
 		chinaMirror      bool
 		withEnvoyGateway bool
 		installSystemd   bool
@@ -381,35 +405,20 @@ func newInitClusterCmd() *cobra.Command {
 		Use:   "init-cluster",
 		Short: "Bootstrap a clean Linux host with k3s + Gateway API CRDs + Envoy Gateway + systemd unit",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := sources.Validate(); err != nil {
+				return err
+			}
 			var steps []struct {
 				Title string
 				Cmd   string
 			}
 
 			if chinaMirror {
-				mirrorScript := `mkdir -p /etc/rancher/k3s && cat <<'EOF' > /etc/rancher/k3s/registries.yaml
-mirrors:
-  "docker.io":
-    endpoint:
-      - "https://docker.m.daocloud.io"
-      - "https://docker.1ms.run"
-  "registry.k8s.io":
-    endpoint:
-      - "https://k8s.m.daocloud.io"
-  "gcr.io":
-    endpoint:
-      - "https://gcr.m.daocloud.io"
-  "ghcr.io":
-    endpoint:
-      - "https://ghcr.m.daocloud.io"
-EOF`
+				mirrorScript := k8s.ChinaRegistryBootstrapScript()
 				steps = append(steps, struct{ Title, Cmd string }{"1. Configure containerd China registry mirrors", mirrorScript})
 			}
 
-			k3sCmd := "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='--disable traefik' sh -"
-			if chinaMirror {
-				k3sCmd = "curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | INSTALL_K3S_MIRROR=cn INSTALL_K3S_EXEC='--disable traefik' sh -"
-			}
+			k3sCmd := k8s.K3sBootstrapScript(chinaMirror)
 			if _, err := os.Stat("/etc/rancher/k3s/k3s.yaml"); err != nil {
 				if _, err2 := os.Stat("/etc/rancher/rke2/rke2.yaml"); err2 != nil {
 					steps = append(steps, struct{ Title, Cmd string }{"2. Install lightweight k3s (--disable traefik, keeping servicelb + local-path)", k3sCmd})
@@ -421,25 +430,17 @@ EOF`
 				kcPath = "/etc/rancher/rke2/rke2.yaml"
 			}
 
-			gwCrdURL := "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml"
-			gwApplyCmd := fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, gwCrdURL)
-			if chinaMirror {
-				gwApplyCmd = fmt.Sprintf("(curl -fsSL --connect-timeout 15 https://ghfast.top/%s || curl -fsSL %s) | KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f -", gwCrdURL, gwCrdURL, kcPath)
-			}
 			steps = append(steps, struct{ Title, Cmd string }{
-				"3. Install official Kubernetes Gateway API v1.2.1 Experimental CRDs (HTTPRoute v1 + TCPRoute v1alpha2)",
-				gwApplyCmd,
+				"3. Check/reuse Gateway API CRDs, install v1.2.1 experimental only if absent",
+				"export KUBECONFIG=" + kcPath + "\n" + sources.GatewayScript(),
 			})
 
 			if withEnvoyGateway {
-				egURL := "https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml"
-				egApplyCmd := fmt.Sprintf("KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f %s", kcPath, egURL)
-				if chinaMirror {
-					egApplyCmd = fmt.Sprintf("(curl -fsSL --connect-timeout 15 https://ghfast.top/%s || curl -fsSL %s) | KUBECONFIG=%s kubectl apply --server-side --force-conflicts -f -", egURL, egURL, kcPath)
-				}
+				egApplyCmd := "export KUBECONFIG=" + kcPath + "\n" + sources.EnvoyScript()
+
 				steps = append(steps, struct{ Title, Cmd string }{
 					"4. Install Envoy Gateway controller (real Gateway API HTTP/TCP data plane)",
-					fmt.Sprintf("%s && KUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", egApplyCmd, kcPath),
+					fmt.Sprintf("%s\nKUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", egApplyCmd, kcPath),
 				})
 				egClass := fmt.Sprintf(`KUBECONFIG=%s kubectl apply -f - <<'EOF'
 apiVersion: gateway.networking.k8s.io/v1
@@ -453,9 +454,9 @@ EOF`, kcPath)
 			}
 
 			if installSystemd {
-				pubURL := fmt.Sprintf("http://%s%s", publicHost, addr)
-				if publicHost == "" {
-					pubURL = fmt.Sprintf("http://127.0.0.1%s", addr)
+				pubURL, err := bootstrapPublicURL(publicHost, addr)
+				if err != nil {
+					return err
 				}
 				unitScript := fmt.Sprintf(`mkdir -p /var/lib/kubeberth && cat <<'EOF' > /etc/systemd/system/kubeberth.service
 [Unit]
@@ -479,6 +480,9 @@ systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPa
 
 			fmt.Println("=======================================================")
 			fmt.Println("  KubeBerth Clean-Host Bootstrap Plan")
+			if installSystemd {
+				fmt.Println("  Complete first-admin registration over a trusted local connection or SSH tunnel before exposing the management port. Configure HTTPS before remote onboarding.")
+			}
 			fmt.Println("=======================================================")
 			for _, st := range steps {
 				fmt.Printf("\n[%s]\n%s\n", st.Title, st.Cmd)
@@ -503,11 +507,14 @@ systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPa
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&chinaMirror, "china-mirror", false, "Configure China containerd mirrors & Rancher China k3s mirror")
+	cmd.Flags().StringVar(&sources.GitHubReleaseProxy, "github-release-proxy", "", "Trusted HTTP(S) prefix prepended to full GitHub release URLs; no credentials/query")
+	cmd.Flags().StringVar(&sources.GatewayAPISource, "gateway-api-source", "", "Trusted Gateway API manifest HTTP(S) URL or absolute target-host file; overrides proxy")
+	cmd.Flags().StringVar(&sources.EnvoyGatewaySource, "envoy-gateway-source", "", "Trusted Envoy manifest HTTP(S) URL or absolute target-host file; overrides proxy")
+	cmd.Flags().BoolVar(&chinaMirror, "china-mirror", false, "Configure fresh-cluster China image mirrors & Rancher k3s source; does not proxy GitHub manifests")
 	cmd.Flags().BoolVar(&withEnvoyGateway, "with-envoy-gateway", true, "Install Envoy Gateway controller for real HTTP/TCP Gateway API routing")
 	cmd.Flags().BoolVar(&installSystemd, "install-systemd", false, "Create and start /etc/systemd/system/kubeberth.service")
 	cmd.Flags().StringVar(&publicHost, "public-host", "", "Public IP or hostname of this server (used for --public-url and nip.io tip)")
-	cmd.Flags().StringVar(&addr, "addr", ":8080", "KubeBerth HTTP listen address for systemd unit")
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "KubeBerth listen address; defaults to loopback for first-admin setup (explicit :8080 remains supported)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the complete bootstrap plan without executing it")
 	return cmd
 }
@@ -531,7 +538,7 @@ func newDoctorCmd() *cobra.Command {
 			if err != nil {
 				fmt.Printf("[FAIL] Database (%s): %v\n", dbDriver, err)
 			} else {
-				fmt.Printf("[ OK ] Database: %s (%s)\n", sqlRepo.DriverName(), dbDSN)
+				fmt.Printf("[ OK ] Database: %s\n", sqlRepo.DriverName())
 				_ = sqlRepo.Close()
 			}
 
@@ -595,17 +602,33 @@ func newDoctorCmd() *cobra.Command {
 
 func newResetPasswordCmd() *cobra.Command {
 	var (
-		dbDriver string
-		dbDSN    string
-		username string
-		password string
+		dbDriver      string
+		dbDSN         string
+		username      string
+		password      string
+		passwordStdin bool
 	)
 	cmd := &cobra.Command{
 		Use:   "reset-password",
 		Short: "Reset an administrator's console login password in the KubeBerth database",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(password) < 6 {
-				return fmt.Errorf("--password must be at least 6 characters")
+			if passwordStdin && cmd.Flags().Changed("password") {
+				return fmt.Errorf("use only one of --password or --password-stdin")
+			}
+			if passwordStdin {
+				input, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
+				if err != nil {
+					return fmt.Errorf("could not read password from standard input")
+				}
+				if len(input) > 4096 {
+					return fmt.Errorf("standard input exceeds password input limit")
+				}
+				password = strings.TrimSuffix(strings.TrimSuffix(string(input), "\n"), "\r")
+			} else if !cmd.Flags().Changed("password") {
+				return fmt.Errorf("provide --password-stdin or --password")
+			}
+			if strings.TrimSpace(password) == "" || len(password) < 6 {
+				return fmt.Errorf("new password must contain at least 6 characters and cannot be blank")
 			}
 			repo, err := store.OpenSQLStore(dbDriver, dbDSN)
 			if err != nil {
@@ -626,7 +649,10 @@ func newResetPasswordCmd() *cobra.Command {
 			if err := repo.UpdateMember(ctx, m); err != nil {
 				return err
 			}
-			fmt.Printf("Password updated successfully for user %q.\n", username)
+			if err := repo.DeleteSessionsByMemberID(ctx, m.ID); err != nil {
+				return fmt.Errorf("password updated, but previous login sessions could not be revoked")
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Password updated and previous login sessions revoked for user %q.\n", username)
 			return nil
 		},
 	}
@@ -634,7 +660,7 @@ func newResetPasswordCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database DSN or SQLite file path")
 	cmd.Flags().StringVar(&username, "username", "admin", "Username to reset")
 	cmd.Flags().StringVar(&password, "password", "", "New password (min 6 chars)")
-	_ = cmd.MarkFlagRequired("password")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read new password from standard input (optional final newline); avoids command-line exposure")
 	return cmd
 }
 

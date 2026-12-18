@@ -27,7 +27,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
 
       - name: Build Embedded Web UI
         run: |
@@ -37,11 +37,41 @@ jobs:
           mkdir -p internal/server/ui/dist
           cp -R web/dist/* internal/server/ui/dist/
 
+      - name: Build Go Packages (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: Vet Go Packages (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go vet ./...
+
       - name: Run Go Tests (CGO_ENABLED=0)
         run: CGO_ENABLED=0 go test -v ./...
 
-      - name: Cross-Compile Static Binaries (Tag Release)
+      - name: Classify release tag
+        id: release-tag
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          # Accept v-prefixed SemVer, including prerelease and build metadata.
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^v${number}\\.${number}\\.${number}(-${identifier}(\\.${identifier})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+          if [[ "$GITHUB_REF_NAME" =~ $semver ]]; then
+            echo 'valid=true' >> "$GITHUB_OUTPUT"
+            if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+              echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+              echo 'make_latest=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'prerelease=false' >> "$GITHUB_OUTPUT"
+              # An empty input preserves the action's existing API default.
+              echo 'make_latest=' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo 'valid=false' >> "$GITHUB_OUTPUT"
+            echo 'Skipping release: tag is not a v-prefixed SemVer version.'
+          fi
+
+      - name: Cross-Compile Static Binaries (Tag Release)
+        if: steps.release-tag.outputs.valid == 'true'
         env:
           VERSION: ${{ github.ref_name }}
         run: |
@@ -51,19 +81,41 @@ jobs:
             GOARCH="${target#*/}"
             OUT="release-dist/kubeberth-${GOOS}-${GOARCH}"
             echo "Building ${OUT} (${VERSION})..."
-            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath \
               -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=${VERSION}" \
               -o "${OUT}" ./cmd/kubeberth
           done
-          (cd release-dist && sha256sum kubeberth-* > sha256sums.txt)
+          cp install.sh release-dist/install.sh
+          (cd release-dist && sha256sum kubeberth-* install.sh > sha256sums.txt)
+
+      - name: Verify Release Artifacts
+        if: steps.release-tag.outputs.valid == 'true'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          (cd release-dist && sha256sum -c sha256sums.txt)
+          test "$(./release-dist/kubeberth-linux-amd64 version)" = "kubeberth ${VERSION}"
+          for binary in release-dist/kubeberth-*; do
+            test -s "$binary"
+            test -x "$binary"
+            # -trimpath omits linker flags from Go build metadata.
+            LC_ALL=C grep -aFq -- "$VERSION" "$binary"
+            target="${binary#release-dist/kubeberth-}"
+            metadata="$(go version -m "$binary")"
+            grep -Fq "GOOS=${target%-*}" <<< "$metadata"
+            grep -Fq "GOARCH=${target##*-}" <<< "$metadata"
+          done
           ls -lh release-dist/
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.release-tag.outputs.valid == 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ steps.release-tag.outputs.prerelease }}
+          make_latest: ${{ steps.release-tag.outputs.make_latest }}
           files: |
             release-dist/kubeberth-*
             release-dist/sha256sums.txt
-            install.sh
+            release-dist/install.sh

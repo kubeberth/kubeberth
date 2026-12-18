@@ -32,6 +32,7 @@ type AuthProvider interface {
 
 // ProxyRequestContext carries parsed Kubernetes request metadata for proxy middleware.
 type ProxyRequestContext struct {
+	TaskID string // Validated explicit correlation metadata; never an AI identity claim.
 	Identity     *Identity
 	ClusterID    string
 	Verb         string

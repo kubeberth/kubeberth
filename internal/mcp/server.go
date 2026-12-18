@@ -132,7 +132,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			tools = append(tools,
 				map[string]any{
 					"name":        "request_storage",
-					"description": "Request a managed PersistentVolumeClaim (tri-color risk evaluation: small dev PVCs auto-approve in 0s; large/prod PVCs trigger human approval).",
+					"description": "Request a managed PersistentVolumeClaim (tri-color risk evaluation: eligible requests can be auto-approved, others require review).",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -152,11 +152,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 							"protocol":    map[string]any{"type": "string", "enum": []string{"http", "tcp"}, "description": "http (default) or tcp"},
 							"serviceName": map[string]any{"type": "string", "description": "Target ClusterIP Service name"},
 							"servicePort": map[string]any{"type": "integer", "description": "Target Service port (e.g. 80, 8080)"},
-							"subdomain":   map[string]any{"type": "string", "description": "Subdomain prefix for HTTP routes (e.g. my-app)"},
+							"subdomain":   map[string]any{"type": "string", "description": "Required for HTTP routes (default protocol), e.g. my-app"},
 							"leaseHours":  map[string]any{"type": "integer", "description": "Optional TTL hours for temporary preview routes (e.g. 24)"},
 							"reason":      map[string]any{"type": "string", "description": "Why external exposure is needed"},
 						},
-						"required": []string{"serviceName", "servicePort"},
+						"required": []string{"serviceName", "servicePort", "reason"},
 					},
 				},
 				map[string]any{
@@ -165,14 +165,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"gitUrl":     map[string]any{"type": "string", "description": "HTTPS/Git repository URL"},
-							"gitRef":     map[string]any{"type": "string", "description": "Branch, tag, or commit (default main)"},
-							"contextDir": map[string]any{"type": "string", "description": "Subdirectory containing Dockerfile (default .)"},
-							"dockerfile": map[string]any{"type": "string", "description": "Dockerfile path relative to contextDir (default Dockerfile)"},
-							"imageName":  map[string]any{"type": "string", "description": "Target image name (e.g. demo/app)"},
-							"imageTag":   map[string]any{"type": "string", "description": "Immutable image tag (avoid :latest, e.g. v1.0.0)"},
+							"gitUrl":         map[string]any{"type": "string", "description": "HTTPS/Git repository URL"},
+							"gitRef":         map[string]any{"type": "string", "description": "Branch, tag, or commit (default main)"},
+							"contextDir":     map[string]any{"type": "string", "description": "Subdirectory containing Dockerfile (default .)"},
+							"dockerfilePath": map[string]any{"type": "string", "description": "Dockerfile path relative to contextDir (default Dockerfile)"},
+							"appName":        map[string]any{"type": "string", "description": "Application name under the space registry prefix (e.g. demo-app)"},
+							"imageTag":       map[string]any{"type": "string", "description": "Image tag, e.g. v1.0.0 (defaults to a timestamp)"},
 						},
-						"required": []string{"gitUrl", "imageName", "imageTag"},
+						"required": []string{"gitUrl", "appName"},
 					},
 				},
 				map[string]any{
@@ -186,6 +186,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				},
 			)
+		}
+		for _, tool := range tools {
+			schema := tool["inputSchema"].(map[string]any)
+			props := schema["properties"].(map[string]any)
+			props["taskId"] = map[string]any{"type":"string", "pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "maxLength":64, "description":"Optional non-sensitive task identifier, scoped to this Space. Never include prompts or credentials."}
 		}
 		writeRPCResult(w, req.ID, map[string]any{"tools": tools})
 	case "tools/call":
@@ -214,6 +219,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawToken, name string, args map[string]any) (string, error) {
+	taskID, err := store.TaskIDFromRequest(r)
+	if err != nil { return "", err }
+	if value, present := args["taskId"]; present {
+		id, ok := value.(string)
+		if !ok || !store.ValidTaskID(id) || (taskID != "" && taskID != id) { return "", fmt.Errorf("invalid or conflicting task identifier") }
+		taskID = id
+	}
+	r = r.Clone(r.Context())
+	r.Header.Set(store.TaskIDHeader, taskID)
 	ctx := r.Context()
 	cluster, err := h.repo.GetCluster(ctx, tok.ClusterID)
 	if err != nil {
@@ -371,6 +385,13 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		if !tok.Permissions.AllowWrite {
 			return "", fmt.Errorf("write permission is disabled for this token")
 		}
+		// Older MCP clients cached the original imageName and dockerfile schema.
+		if _, ok := args["appName"]; !ok && args["imageName"] != nil {
+			args["appName"] = args["imageName"]
+		}
+		if _, ok := args["dockerfilePath"]; !ok && args["dockerfile"] != nil {
+			args["dockerfilePath"] = args["dockerfile"]
+		}
 		return h.callOpenAPI(r, rawToken, http.MethodPost, "/builds", args)
 
 	default:
@@ -392,6 +413,7 @@ func (h *Handler) callOpenAPI(origReq *http.Request, rawToken, method, path stri
 	subReq.Host = origReq.Host
 	subReq.Header.Set("Authorization", "Bearer "+rawToken)
 	subReq.Header.Set("Content-Type", "application/json")
+	subReq.Header.Set(store.TaskIDHeader, origReq.Header.Get(store.TaskIDHeader))
 	if xf := origReq.Header.Get("X-Forwarded-Proto"); xf != "" {
 		subReq.Header.Set("X-Forwarded-Proto", xf)
 	}

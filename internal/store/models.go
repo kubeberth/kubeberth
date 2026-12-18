@@ -84,6 +84,14 @@ func DefaultClusterPoolConfig() ClusterPoolConfig {
 
 // SpaceGuardrails provides per-resource interception toggles inside a Project Space.
 type SpaceGuardrails struct {
+	RestrictSecrets                bool     `json:"restrictSecrets"`
+	AllowedSecrets                 []string `json:"allowedSecrets,omitempty"`
+	RestrictServiceAccounts        bool     `json:"restrictServiceAccounts"`
+	AllowedServiceAccounts         []string `json:"allowedServiceAccounts,omitempty"`
+	DisableServiceAccountAutomount bool     `json:"disableServiceAccountAutomount"`
+	RestrictEgress                 bool     `json:"restrictEgress"`
+	EgressPolicyStatus             string   `json:"egressPolicyStatus,omitempty"` // Server-owned submission status; never proof of CNI enforcement.
+
 	BlockDirectPVC      bool `json:"blockDirectPvc"`      // Block direct PVC creation -> guide AI to OpenAPI storage request
 	BlockDirectExposure bool `json:"blockDirectExposure"` // Block direct Ingress / Gateway / NodePort / LoadBalancer -> guide AI to OpenAPI
 	BlockHostPath       bool `json:"blockHostPath"`       // Block hostPath mounts in workloads
@@ -208,6 +216,8 @@ type RegistryConfig struct {
 
 // BuildRecord tracks an in-cluster Kaniko / BuildKit source-to-image Job (zero local Docker required).
 type BuildRecord struct {
+	TaskTokenID    string    `json:"taskTokenId,omitempty"`
+	TaskID         string    `json:"taskId,omitempty"`
 	ID             string    `json:"id"`
 	ClusterID      string    `json:"clusterId"`
 	SpaceID        string    `json:"spaceId"`
@@ -251,6 +261,8 @@ type KubeconfigToken struct {
 
 // ResourceRequest represents an infrastructure resource request submitted by AI (via OpenAPI) or admin.
 type ResourceRequest struct {
+	TaskTokenID string `json:"taskTokenId,omitempty"`
+	TaskID      string `json:"taskId,omitempty"`
 	ID          string `json:"id"`
 	Type        string `json:"type"`   // storage | route | nodeport | quota
 	Status      string `json:"status"` // pending | approved | rejected | expired
@@ -339,6 +351,7 @@ type ResourceAttribution struct {
 }
 
 type AuditEvent struct {
+	TaskID      string    `json:"taskId,omitempty"`
 	ID          int64     `json:"id"`
 	ClusterID   string    `json:"clusterId"`
 	TeamID      string    `json:"teamId"`
@@ -364,15 +377,18 @@ type AuditEvent struct {
 }
 
 type AuditFilter struct {
-	ClusterID string
-	TeamID    string
-	SpaceID   string
-	Namespace string
-	MemberID  string
-	Username  string
-	Verb      string
-	OnlyExec  bool
-	Limit     int
+	TokenID    string
+	TaskID     string
+	OnlyDenied bool
+	ClusterID  string
+	TeamID     string
+	SpaceID    string
+	Namespace  string
+	MemberID   string
+	Username   string
+	Verb       string
+	OnlyExec   bool
+	Limit      int
 }
 
 type PluginAITool struct {
@@ -487,9 +503,9 @@ type SpaceTemplate struct {
 	Quota              ResourceQuotaSpec `json:"quota"`
 	Guardrails         SpaceGuardrails   `json:"guardrails"`
 	TTLDays            int               `json:"ttlDays"`
-	MaxActivePerMember int               `json:"maxActivePerMember"` // Default 2
-	DefaultPreset      string            `json:"defaultPreset"`      // deploy | edit | readonly
-	DefaultTokenDays   int               `json:"defaultTokenDays"`   // Default 30
+	MaxActivePerMember int               `json:"maxActivePerMember"`          // Default 2
+	DefaultPreset      string            `json:"defaultPreset"`               // deploy | edit | readonly
+	DefaultTokenDays   int               `json:"defaultTokenDays"`            // Default 30
 	AutoSleepSchedule  string            `json:"autoSleepSchedule,omitempty"` // Optional daily HH:MM auto-sleep
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`

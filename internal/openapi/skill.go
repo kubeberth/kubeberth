@@ -12,8 +12,6 @@ import (
 )
 
 type SkillContext struct {
-	PublicURL    string
-	RawToken     string
 	Cluster      *store.Cluster
 	Team         *store.Team
 	Space        *store.Space
@@ -27,14 +25,15 @@ type SkillContext struct {
 // covering local port-forward self-testing, tri-color auto-approval OpenAPI,
 // Secret Vault blind reference, one-click diagnostics, and in-cluster source builds.
 func RenderSkillMarkdown(sc SkillContext, lang string) string {
-	baseURL := strings.TrimRight(sc.PublicURL, "/")
-	apiBase := baseURL + "/openapi/v1"
 	approverName, approverContact := approverInfo(sc.Team)
 	teamName := sc.Space.TeamName
 	if sc.Team != nil && sc.Team.Name != "" {
 		teamName = sc.Team.Name
 	}
-	reg := sc.Space.RegistryURL
+	reg := "$KB_REGISTRY"
+	if sc.Space.RegistryURL == "" {
+		reg = ""
+	}
 	if reg == "" {
 		if lang == "en" {
 			reg = "(not bound — ask cluster admin to bind a Container Registry if pushing custom images)"
@@ -84,7 +83,8 @@ description: KubeBerth %s Kubernetes deployment, tri-color infrastructure self-s
 # KubeBerth AI Deployment Skill
 
 You are deploying into a KubeBerth-managed Kubernetes **Project Space**.
-Always use `+"`kubeconfig.yaml`"+` and follow the rules below.
+Use the operator-configured Kubernetes/MCP clients and follow the rules below.
+Never open, read, print, copy or upload kubeconfig.yaml, mcp.json, client credentials, or environment values. These files are for trusted clients only; do not put them into AI context. The operator must supply KUBECONFIG, KB_API and KB_TOKEN privately outside AI-readable files. Use their environment variable references without inspecting their values.
 
 ## 1. Space & Cluster Context
 - **User**: %s (%s) · **Team**: %s
@@ -98,9 +98,9 @@ Always use `+"`kubeconfig.yaml`"+` and follow the rules below.
 
 ## 2. Quick Setup & Local Self-Testing
 `+"```bash"+`
-export KUBECONFIG=./kubeconfig.yaml
-export KB_API="%s"
-export KB_TOKEN="%s"
+: "${KUBECONFIG:?KUBECONFIG must be configured privately by the operator}"
+: "${KB_API:?KB_API must be configured privately by the operator}"
+: "${KB_TOKEN:?KB_TOKEN must be configured privately by the operator}"
 
 kubectl get pods -n %s
 # Test ClusterIP Services locally without external exposure approval:
@@ -156,7 +156,6 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			reg,
 			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
 			autoMaxGi, leaseHrs,
-			apiBase, sc.RawToken,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
 			autoMaxGi,
@@ -172,7 +171,8 @@ description: KubeBerth %s 项目空间 %s (%s) 的部署规范、三色自助审
 # KubeBerth AI 部署技能指南 (SKILL)
 
 你正在向由 **KubeBerth** 治理的 Kubernetes **项目空间** 中部署应用。
-请始终使用同目录下的 `+"`kubeconfig.yaml`"+`，并遵循下方安全与自助申请规范。
+请使用管理员已配置的 Kubernetes/MCP 客户端，遵循下方安全与自助申请规范。
+禁止打开、读取、打印、复制或上传 kubeconfig.yaml、mcp.json、客户端凭据以及环境变量实际值。这些配置仅供可信客户端使用，不得加入 AI 上下文。管理员应在 AI 可读文件之外安全配置 KUBECONFIG、KB_API 和 KB_TOKEN；只使用环境变量引用，勿检查其内容。
 
 ## 1. 空间与集群上下文
 - **使用者**: %s (%s) · **团队**: %s
@@ -186,9 +186,9 @@ description: KubeBerth %s 项目空间 %s (%s) 的部署规范、三色自助审
 
 ## 2. 快速开始与本机自测
 `+"```bash"+`
-export KUBECONFIG=./kubeconfig.yaml
-export KB_API="%s"
-export KB_TOKEN="%s"
+: "${KUBECONFIG:?KUBECONFIG must be configured privately by the operator}"
+: "${KB_API:?KB_API must be configured privately by the operator}"
+: "${KB_TOKEN:?KB_TOKEN must be configured privately by the operator}"
 
 kubectl get pods -n %s
 # 先以 ClusterIP 启动服务，通过 port-forward 映射本机自测（不占外部入口、无需审批）：
@@ -244,7 +244,6 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			reg,
 			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
 			autoMaxGi, leaseHrs,
-			apiBase, sc.RawToken,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
 			autoMaxGi,
@@ -264,7 +263,11 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			if method == "" {
 				method = "POST"
 			}
-			b.WriteString(fmt.Sprintf("- **%s** (`%s %s`): %s\n", tool.Name, method, tool.Path, tool.Description))
+			path := tool.Path
+			if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.ContainsAny(path, "?#") {
+				path = "$KB_PLUGIN_PATH"
+			}
+			b.WriteString(fmt.Sprintf("- **%s** (`%s %s`): %s\n", tool.Name, method, path, tool.Description))
 		}
 	}
 
@@ -282,7 +285,7 @@ func BuildAccessPackZip(spaceName, namespace, kubeconfigYAML, skillZH, skillEN s
 		{Name: "SKILL.md", Body: skillZH},
 		{Name: "SKILL.en.md", Body: skillEN},
 		{Name: "README.txt", Body: fmt.Sprintf(
-			"KubeBerth %s AI Access Pack\nSpace: %s (Namespace: %s)\n\n1. Run: export KUBECONFIG=$(pwd)/kubeconfig.yaml\n2. Give SKILL.md (Chinese) or SKILL.en.md (English) to your AI coding assistant.\n3. Use KubeBerth OpenAPI or MCP tools for Storage, Gateway API routes, Secret Vault blind ref, Diagnostics & In-Cluster Source Builds.\n",
+			"KubeBerth %s AI Access Pack\nSpace: %s (Namespace: %s)\n\n1. Run: export KUBECONFIG=$(pwd)/kubeconfig.yaml\n2. Give only SKILL.md (Chinese) or SKILL.en.md (English) to your AI coding assistant. Never give it kubeconfig.yaml, mcp.json, credential values, or the entire access pack. Privately configure KUBECONFIG, KB_API and KB_TOKEN for trusted clients outside AI-readable files.\n3. Use KubeBerth OpenAPI or MCP tools for Storage, Gateway API routes, Secret Vault blind ref, Diagnostics & In-Cluster Source Builds.\n\nTransport: HTTPS kubeconfigs verify the endpoint certificate. Embedded CA trust applies to kubectl only; install the public CA in your AI/MCP client trust store if needed. Never disable verification. HTTP compatibility mode sends credentials in clear text, including a credential-bearing proxy URL: use only on a trusted isolated network and switch to HTTPS. Keep all pack files private. Existing packs are unchanged; reissue them to adopt certificate verification.\n",
 			version.Version, spaceName, namespace,
 		)},
 	}

@@ -74,6 +74,7 @@ function Shell() {
   const { theme, toggleTheme } = useTheme();
   const [user, setUser] = useState<Identity | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [serverVersion, setServerVersion] = useState('');
 
   const initRoute = useMemo(() => parseHashRoute(), []);
   const [activeTab, setActiveTabState] = useState<string>(initRoute.tab);
@@ -115,6 +116,20 @@ function Shell() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    api.health().then((res) => {
+      if (!cancelled) setServerVersion(res.version);
+    }).catch(() => {
+      // Keep the title unversioned while the service is unavailable.
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    document.title = `KubeBerth${serverVersion ? ` ${serverVersion}` : ''} · AI-Governed Kubernetes Platform`;
+  }, [serverVersion]);
+
   const loadGlobal = async () => {
     try {
       const [cl, tm, sp, pl, rg, rq] = await Promise.all([
@@ -141,6 +156,7 @@ function Shell() {
       try {
         const res = await api.me();
         setUser(res.user);
+        setServerVersion(res.version);
         await loadGlobal();
       } catch {
         setUser(null);
@@ -209,6 +225,7 @@ function Shell() {
   if (!user) {
     return (
       <LoginScreen
+        version={serverVersion}
         onSuccess={async (u) => {
           setUser(u);
           if (u.role === 'admin' || u.role === 'ops' || u.role === 'lead') {
@@ -301,9 +318,9 @@ function Shell() {
                 <span className="font-bold text-sm text-slate-900 dark:text-white tracking-tight truncate">
                   {t.brand.name}
                 </span>
-                <span className="px-1.5 py-0.2 text-[10px] kb-mono font-medium rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/20">
-                  {t.brand.version}
-                </span>
+                {serverVersion && <span title={serverVersion} className="min-w-0 max-w-28 truncate shrink-0 px-1.5 py-0.2 text-[10px] kb-mono font-medium rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/20">
+                  {serverVersion}
+                </span>}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">{t.brand.subtitle}</div>
             </div>

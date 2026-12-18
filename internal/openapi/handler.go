@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/capture"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -312,7 +312,13 @@ func (h *Handler) handleGetRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
+	taskID, taskErr := store.TaskIDFromRequest(r)
+	if taskErr != nil { writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"}); return }
 	tc := getTokenCtx(r)
+	if !tc.Token.Permissions.AllowWrite {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "write permission required to submit resource requests"})
+		return
+	}
 	if tc.Space.Frozen {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("Space %q is frozen under Production Lock. Ask your administrator to unfreeze it first.", tc.Space.Name)})
 		return
@@ -418,41 +424,33 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := h.resolveBaseURL(r)
 
-	// Idempotency for pending requests
-	if pending, err := h.store.ListResourceRequests(r.Context(), tc.Cluster.ID, tc.Space.ID, "pending"); err == nil {
-		for _, ex := range pending {
-			if ex.Type != body.Type {
-				continue
-			}
-			same := false
-			switch body.Type {
-			case "storage":
-				same = ex.VolumeName == body.VolumeName
-			case "nodeport":
-				same = ex.ServiceName == body.ServiceName && ex.ServicePort == body.ServicePort
-			case "route":
-				if body.Protocol == "tcp" {
-					same = ex.Protocol == "tcp" && ex.ServiceName == body.ServiceName && ex.ServicePort == body.ServicePort
-				} else {
-					same = ex.Subdomain == body.Subdomain
-				}
-			}
-			if same {
-				pollURL := fmt.Sprintf("%s/openapi/v1/requests/%s", baseURL, ex.ID)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"request":  ex,
-					"status":   ex.Status,
-					"riskTier": ex.RiskTier,
-					"approver": map[string]string{"name": approverName, "contact": approverContact},
-					"pollUrl":  pollURL,
-					"message":  fmt.Sprintf("An identical pending request (%s) already exists. Contact %s (%s) for approval, then poll %s.", ex.ID, approverName, approverContact, pollURL),
-				})
-				return
-			}
-		}
-	}
+	unlock, err := store.LockResourceOperations(r.Context(), h.store, tc.Cluster.ID)
+ if err != nil { writeJSON(w, http.StatusConflict, map[string]any{"error":"resource operation in progress; retry later"}); return }
+ defer unlock()
+ candidate := &store.ResourceRequest{ClusterID:tc.Cluster.ID, SpaceID:tc.Space.ID, MemberID:tc.Token.MemberID, Type:body.Type, Protocol:body.Protocol, VolumeName:body.VolumeName, ServiceName:body.ServiceName, ServicePort:body.ServicePort, Subdomain:body.Subdomain, TargetQuota:body.TargetQuota}
+ existing, err := h.store.ListResourceRequests(r.Context(), tc.Cluster.ID, tc.Space.ID, "")
+ if err != nil { writeJSON(w, http.StatusInternalServerError, map[string]any{"error":"cannot check existing requests"}); return }
+ for _, ex := range existing {
+  if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, candidate) {
+   next := "wait_for_approval"
+   if ex.Status == "approved" { next = "use_resource" }
+   if taskID != "" {
+    if err := h.store.RecordAuditEvent(r.Context(), &store.AuditEvent{TaskID:taskID, ClusterID:tc.Cluster.ID, TeamID:tc.Space.TeamID, SpaceID:tc.Space.ID, Namespace:tc.Space.Namespace, MemberID:tc.Token.MemberID, Username:tc.Token.Username, TokenID:tc.Token.ID, TokenName:tc.Token.Name, Verb:"reuse", Resource:"requests", Name:ex.ID, StatusCode:http.StatusOK}); err != nil { writeJSON(w,http.StatusInternalServerError,map[string]any{"error":"cannot record request reuse"}); return }
+   }
+   writeJSON(w, http.StatusOK, map[string]any{"reused":true,"requestId":ex.ID,"taskId":taskID,"request":ex,"status":ex.Status,"riskTier":ex.RiskTier,"nextAction":next,"approver":map[string]string{"name":approverName,"contact":approverContact},"pollUrl":fmt.Sprintf("%s/openapi/v1/requests/%s",baseURL,ex.ID)})
+   return
+  }
+ }
+
+ if body.Type == "storage" {
+  for _, ex := range existing {
+   if ex.Status == "approved" && ex.Type == "storage" && ex.VolumeName == body.VolumeName { writeJSON(w,http.StatusConflict,map[string]any{"error":"resource already allocated by another request"}); return }
+  }
+ }
 
 	reqObj := &store.ResourceRequest{
+		TaskTokenID: tc.Token.ID,
+		TaskID: taskID,
 		ID:          "req-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
 		Type:        body.Type,
 		Protocol:    body.Protocol,
@@ -721,6 +719,8 @@ func (h *Handler) handleGetBuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
+	taskID, taskErr := store.TaskIDFromRequest(r)
+	if taskErr != nil { writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid task identifier"}); return }
 	tc := getTokenCtx(r)
 	if !tc.Token.Permissions.AllowWrite || tc.Space.Frozen {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "write permission required and Space must not be frozen"})
@@ -738,12 +738,13 @@ func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	req.AppName = k8s.SanitizeName(req.AppName)
+	req.AppName = strings.TrimSpace(req.AppName)
 	req.GitURL = strings.TrimSpace(req.GitURL)
 	if req.AppName == "" || req.GitURL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "appName and gitUrl are required"})
 		return
 	}
+	req.AppName = k8s.SanitizeName(req.AppName)
 	if req.GitRef == "" {
 		req.GitRef = "main"
 	}
@@ -773,6 +774,8 @@ func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 
 	buildID := "bld-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
 	rec := &store.BuildRecord{
+		TaskTokenID: tc.Token.ID,
+		TaskID: taskID,
 		ID:             buildID,
 		ClusterID:      tc.Cluster.ID,
 		SpaceID:        tc.Space.ID,

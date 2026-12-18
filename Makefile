@@ -1,26 +1,26 @@
-GO ?= /Users/zhangqihang/sdk/go1.24.6/bin/go
-ifeq ($(wildcard $(GO)),)
-GO := go
-endif
+GO ?= go
 
 BINARY := bin/kubeberth
-VERSION ?= v1.0.2
+VERSION ?= $(shell sed -n 's/^var Version = "\(.*\)"/\1/p' cmd/kubeberth/version/version.go)
 
-.PHONY: all build-ui build-go build-linux test clean dev-server dev-ui
+.PHONY: all build-ui build-go build-linux vet test clean dev-server dev-ui
 
 all: build-ui build-go
 
 build-ui:
-	cd web && npm install && npm run build
+	cd web && npm ci && npm run build
 	rm -rf internal/server/ui/dist
 	mkdir -p internal/server/ui/dist
 	cp -R web/dist/* internal/server/ui/dist/
 
 build-go:
-	CGO_ENABLED=0 $(GO) build -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=$(VERSION)" -o $(BINARY) ./cmd/kubeberth
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=$(VERSION)" -o $(BINARY) ./cmd/kubeberth
 
 build-linux: build-ui
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=$(VERSION)" -o bin/kubeberth-linux-amd64 ./cmd/kubeberth
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=$(VERSION)" -o bin/kubeberth-linux-amd64 ./cmd/kubeberth
+
+vet:
+	CGO_ENABLED=0 $(GO) vet ./...
 
 test:
 	CGO_ENABLED=0 $(GO) test ./...

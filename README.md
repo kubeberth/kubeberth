@@ -1,83 +1,102 @@
-# KubeBerth v1.0.2
+# KubeBerth
 
-**KubeBerth** 是面向 AI 编程助手（Cursor / Claude Code / Windsurf / Cline 等）与研发/产品团队的 **AI 管控 Kubernetes 部署与发布治理平台**——给 AI 发“带护栏的 K8s 驾照”，而不是集群 root 权限。
+**让 AI 部署 Kubernetes 应用，权限由团队掌控。**
 
-以单个 `CGO_ENABLED=0` 静态二进制交付（<0.5 秒极速启动，常驻内存 ~18MB），支持 **Linux / macOS × amd64 / arm64** 全平台，内置纯 Go SQLite（可选 PostgreSQL / MySQL），不污染集群 etcd，内嵌中英双语控制台。
+KubeBerth 是开源的 Kubernetes 交付与治理平台。开发者用 Cursor、Claude Code 等 AI 助手在指定的项目空间里部署应用。管理员配置权限、配额和审批条件，决定哪些资源可以自动分配、哪些发布需要人工确认。
 
-- **官方文档**：https://kubeberth.github.io
-- **代码仓库**：https://github.com/kubeberth/kubeberth
-- **发布下载（含 ARM64）**：https://github.com/kubeberth/kubeberth/releases/latest
-- **官方插件市场**：https://github.com/kubeberth/plugins （在线目录：https://kubeberth.github.io/plugins/index.json ）
+[官网](https://kubeberth.github.io/) · [English docs](https://kubeberth.github.io/en/) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [下载发行版](https://github.com/kubeberth/kubeberth/releases/latest) · [插件仓库](https://github.com/kubeberth/plugins)
 
-## 核心抽象：Cluster → Team → Project Space → AI Access Pack → Release Track
+## v1.1.0-rc.1 开发预览（未发布）
 
-- **Cluster（多集群）**：支持纳管多个开发 / 测试 / 预发 / 生产 K8s 集群，内置 **Web UI 集群引导向导**（本地或远程 SSH 一键安装 k3s + Gateway API + Envoy Gateway 并实时流式查看日志）以及 `kubeberth init-cluster` / `kubeberth doctor` CLI。
-- **Team（团队与分权）**：扁平团队与配额治理、**Team Lead 二级分权**、审批人联系方式，支持 CSV 批量导入与一键离职秒级吊销全部会话与 kubeconfig Token。
-- **Project Space（项目空间）**：隔离的 K8s Namespace，默认启用 K8s 原生 `PodSecurityAdmission: baseline` + 默认 `LimitRange` + `ResourceQuota` + 4 项安全护栏、多键密钥保险箱（盲引用）、一键诊断、快照回滚、生产锁（Freeze）、一键休眠与定时自动休眠（Auto-Sleep），以及免 Docker 源码构建（Kaniko → 集群内 Zot 私有镜像仓）。
-- **AI Access Pack & Employee Self-Service Portal**：内置百人规模 **员工自助门户（`/#/portal`）** 与 **`kubeberth login`** CLI，通过团队邀请码与受控空间模板（支持默认镜像仓、4 项护栏与定时休眠）一键申领个人 Dev 沙箱，自动生成 `kubeconfig.yaml` + `SKILL.md` + `mcp.json`（含 **11 个读写闭环 MCP 工具**）。
-- **Release Track（发布晋级中心 `#/releases`）**：轻量 `Dev → Test → Prod` 3 列泳道不可变版本晋级，自动解析运行中 Pod 锁定 `repo@sha256:...` 不可变 Digest、自动剔除黄灯临时预览路由、自动打包去绑定字段的 PVC，内置环境 Overlay（副本、配额、域名、**环境级密钥映射 `VaultSecretMap`**）、实时 Manifest Diff、QA 验收、🔴 红灯生产审批、自动产前快照 + 自动生产锁 + **10 秒一键回滚**，并支持任意版本 **一键导出标准 Helm v3 Chart (`.tgz`)**。
+目标版本正在开发与验收，当前安装路径不代表已包含新能力。新增工作负载 Secret、ServiceAccount、出口网络策略、任务关联和成本/闲置线索的范围与证据统一记录在[管控范围与验证清单](https://kubeberth.github.io/guide/control-scope)（[English](https://kubeberth.github.io/en/guide/control-scope)）。清单包含待运行的负向与并发场景，不是已通过结果。
 
-## 核心能力（v1.0.2）
+安装前核对[更新日志](https://kubeberth.github.io/guide/changelog)和[兼容性](https://kubeberth.github.io/guide/compatibility)；国内受限网络参照[专项安装指南](https://kubeberth.github.io/guide/china-install)。已有 Gateway 的集群优先直接接入，变更集群级 CRD 前核查控制器与共享路由，不能把开发中的初始化保护当作旧版保证。[既有实测案例](https://kubeberth.github.io/guide/field-test)保留其原版本边界，官网浏览器体验仅为模拟。
 
-1. **AI 护栏代理与全链路密钥防泄露**：
-   - 实时拦截越权跨 Namespace、直建 PVC / NodePort / LoadBalancer / 路由、`hostPath`、有状态删除以及容器逃逸配置（`privileged` / `hostNetwork` / `hostPID` / `hostIPC`），并向 AI 返回结构化自纠错指令；
-   - **密钥盲引用 + 流式日志脱敏**：禁止 AI 直接读取 `Secret` 明文；`kubectl logs`、`kubectl logs -f`（代理流式实时脱敏）、一键诊断与构建日志自动将空间 Vault 密钥脱敏为 `***REDACTED***`。
-2. **原生 MCP 11 工具 + OpenAPI v1 + 三色分级审批**：
-   - 原生 Streamable HTTP MCP (`/mcp`) 提供 11 个工具（含 `get_space_context`、`diagnose_space`、`list_vault_secrets`、`request_storage`、`request_route`、`get_request_status`、`start_source_build` 等），AI 无需依赖 Shell 即可完成自助申请与诊断闭环；
-   - 🟢 绿灯 0 秒自动放行（Dev 小额存储 / 健康 HTTP 路由）· 🟡 黄灯限时租约自动回收 · 🔴 红灯人工审批（生产发布 `release_prod` / TCP 暴露 / 超额存储，支持飞书 / 钉钉 / 企微 HMAC 签名推送）。
-3. **原生 Kubernetes Gateway API（零旧版 Ingress 回退）**：
-   - 严格采用 `GatewayClass` → `Gateway` → `HTTPRoute` (`v1`) / `TCPRoute` (`v1alpha2`)，支持自定义 HTTP Listener 端口（默认 `80`，国内云未备案测试环境可一键设为 `8081` / `8888`），实机验证真实 **Envoy Gateway (`eg`)** HTTP 与 TCP 端口数据面闭环。
-4. **官方插件市场、离线 `.tgz` 安装与真实 K8s 卸载**：
-   - 对齐 `kubeberth/plugins` v1alpha1 规范，内置 5 个官方插件（`envoy-gateway`、`local-registry` Zot、`im-notifier`、`kaniko-builder`、`helm-delivery`），支持在线 `index.json`（含国内镜像源加速）与离线 `.tgz` 上传安装，支持按 `kubeberth.io/plugin-id` 标签真实清理集群资源（默认保留 PVC 防误删）。
-5. **原生白盒 Helm Chart 交付中心 & 免 Docker 源码构建**：
-   - 支持从任意空间抓取白盒资源、导出标准 Helm v3 `.tgz` 离线交付包、发布至平台 Chart 仓库；
-   - 通过 Kaniko 免 Docker 从 Git 仓库在集群内构建镜像并直推集群内 Zot 私有仓库，支持国内基础镜像加速。
-6. **企业级安全加固与可靠升级**：
-   - 首次启动 Web UI 自助注册管理员 + 自助改密 + **飞书 / 钉钉 / 企微 / OIDC 真实 SSO 单点登录**；
-   - 原生 HTTPS (`--tls-self-signed` / `--tls-cert`) + **AES-256-GCM 静态加密** + **同空间多 Token 独立 RBAC 隔离** + 全局审计日志 CSV 留档（`#/audit`）；
-   - **数据库迁移版本守门（`kb_schema_migrations`）+ 升级前 SQLite 自动冷备 + `kubeberth backup` 在线一致性加密归档（含 `.kubeberth.key`）**。
+## 以 PostgreSQL 申请存储为例
 
-## 快速开始
+开发空间开启了存储护栏，单次自动批准上限为 10 GiB。假设配额足够，存储服务可用。
 
-### 方式一：一键安装脚本（自动识别 Linux/macOS 与 amd64/arm64）
+1. AI 直接创建存储卷时，代理返回 403 和申请指引。
+2. AI 可以通过 MCP 的 `request_storage` 或 OpenAPI 提交申请。5 GiB 可自动批准，20 GiB 交给管理员审核。
+3. AI 用 `get_request_status` 查询结果。审批通过后，按返回的 `request.claimName` 挂载存储卷，检查 Pod 是否就绪。若申请被驳回，先确认原因。
+
+[模拟一次审批](https://kubeberth.github.io/#demo) · [查看接口示例](https://kubeberth.github.io/guide/guardrail-proxy)
+
+## 开始使用
+
+KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认使用 SQLite，也支持 PostgreSQL 和 MySQL。发行版覆盖 Linux 和 macOS 的 AMD64、ARM64 架构。
+
+**已有团队邀请**的成员可以直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，MCP 配置需另行复制。命令行 `kubeberth login` 会在本地生成 kubeconfig、技能说明和 MCP 配置。接入文件请保存在版本控制之外。
+
+### 管理员在本机试用
+
+下载[预编译文件](https://github.com/kubeberth/kubeberth/releases/latest)并核对校验值，或使用安装脚本。
 
 ```bash
-# 公网直连
 curl -fsSL https://kubeberth.github.io/install.sh | sudo sh
-
-# 国内网络加速（GH_PROXY）
-curl -fsSL https://kubeberth.github.io/install.sh | sudo GH_PROXY=https://ghfast.top/ sh
+kubeberth version
 ```
 
-> 预编译静态二进制下载（`linux-amd64` / `linux-arm64` / `darwin-amd64` / `darwin-arm64`）：https://github.com/kubeberth/kubeberth/releases/latest
-
-### 方式二：极速启动控制面（接入已有 K8s）或空白裸机一键初始化
+先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
 
 ```bash
-# A. 接入已有 K8s（<0.5s 启动，浏览器打开即可注册首个管理员）
-kubeberth serve --addr :8080 --public-url http://<SERVER_IP>:8080
-
-# B. 空白 Linux 裸机一键初始化（k3s + Gateway API + Envoy Gateway + systemd，支持国内镜像源）
-sudo kubeberth init-cluster --china-mirror --with-envoy-gateway --install-systemd --public-host <SERVER_IP>
-sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml
-
-# C. 员工/研发命令行自助领沙箱（自动写入 kubeconfig.yaml / SKILL.md / mcp.json）
-kubeberth login --server http://<SERVER_IP>:8080 --invite <INVITE_CODE> --username alice --space my-app
-
-# D. 生产开启原生 HTTPS + 外置 PostgreSQL / MySQL 或 SQLite 一致性备份
-kubeberth serve --addr :8443 --public-url https://kb.yourcompany.com:8443 --tls-self-signed \
-  --db-driver postgres --db-dsn "postgres://user:pass@127.0.0.1:5432/kubeberth?sslmode=disable"
-kubeberth backup --db-dsn /var/lib/kubeberth/kubeberth.db --out kubeberth-backup.tar.gz
+kubectl config current-context
+kubeberth serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080 \
+  --kubeconfig ~/.kube/config --db-dsn ./data/kubeberth.db
 ```
 
-### 方式三：Docker 容器运行
+打开[本机控制台](http://127.0.0.1:8080)创建管理员。在同一目录另开终端，运行 `kubeberth doctor --kubeconfig ~/.kube/config --db-dsn ./data/kubeberth.db` 验证数据库和集群连接。
+
+向成员发放接入包前，请将 `--public-url` 配置为团队可访问的 HTTPS 地址，并在[管理员指南](https://kubeberth.github.io/guide/admin-handbook)中查看团队、空间模板和邀请设置。
+
+### 其他部署方式
+
+- [空白 Linux 主机与离线安装](https://kubeberth.github.io/guide/quickstart)提供 k3s、Gateway API、Envoy Gateway 和 systemd 引导，可先使用 `--dry-run` 预览。支持通过 `GH_PROXY` 选用第三方下载代理。
+- [CLI 参考](https://kubeberth.github.io/reference/cli)涵盖自定义端口、TLS、外部数据库和 SQLite 备份。备份压缩包可能包含主密钥文件，请加密保存。
+- 本地容器试用可执行下列命令，启动后通过控制台接入集群。
 
 ```bash
-docker build -t kubeberth:v1.0.2 .
-docker run -d --name kubeberth -p 8080:8080 -v kubeberth-data:/var/lib/kubeberth \
-  kubeberth:v1.0.2 serve --addr :8080 --db-dsn /var/lib/kubeberth/kubeberth.db --public-url http://<SERVER_IP>:8080
+docker build -t kubeberth:local .
+docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib/kubeberth \
+  kubeberth:local serve --addr :8080 --db-dsn /var/lib/kubeberth/kubeberth.db --public-url http://127.0.0.1:8080
 ```
+
+## 交付和治理能力
+
+| 团队任务 | 实现方式 |
+| --- | --- |
+| 限定 AI 的操作范围 | [护栏代理](https://kubeberth.github.io/guide/guardrail-proxy)结合 Kubernetes Impersonation、RBAC 和空间策略检查操作，记录代理审计。独立的集群凭据需要单独管理。 |
+| 安排团队接入 | 管理多个集群、团队配额和成员，支持空间模板、SSO、授权撤销与空间休眠。 |
+| 让应用使用密钥 | [密钥保险箱](https://kubeberth.github.io/guide/secret-vault)提供名称和字段名供应用引用，按权限对代理日志和诊断中的匹配值脱敏。 |
+| 管理存储和访问入口 | [分级审批](https://kubeberth.github.io/guide/tri-color-approvals)支持自动批准、限时预览和人工审核，基于 Gateway API 创建 HTTPRoute 或 TCPRoute。 |
+| 接入 AI 和自动化脚本 | [OpenAPI v1 与 MCP](https://kubeberth.github.io/reference/openapi-mcp)提供空间信息、资源诊断、申请和构建等能力。MCP 按权限列出最多 11 个工具。 |
+| 测试和生产交付 | [发布通道](https://kubeberth.github.io/guide/releases)支持清单差异、环境覆盖、生产审批、生产锁和快照回滚。请核对镜像摘要，单独安排数据库和卷数据恢复。 |
+| 给客户交付应用 | 导出 Helm v3 Chart。离线环境还要准备镜像、目标配置和密钥。 |
+| 按需扩展 | [插件目录](https://kubeberth.github.io/guide/plugins)提供 Envoy Gateway、Zot、Kaniko、通知和 Helm 交付能力，支持在线和本地包安装。 |
 
 ## License
 
-Apache License 2.0
+[Apache License 2.0](./LICENSE)
+
+
+### 接入包证书验证与审批记录（未发布）
+
+新签发的 HTTPS kubeconfig 默认验证公开入口的证书与域名。公开可信证书使用系统信任库；原生 `--tls-self-signed` 自动嵌入公开证书作为信任锚，`--public-url` 必须与证书 SAN 匹配。已有证书不会自动补充新域名，更换公开域名时需配置匹配证书并重新签发接入包。
+
+企业 CA 或自签名反向代理可用 `--access-pack-ca /path/to/public-ca.pem` 指定公开入口的 PEM 证书链。只接受公开证书，禁止包含私钥。不要使用上游 Kubernetes 集群 CA。如果同时启用原生自签名 TLS、公开入口却由可信反向代理终止 TLS，使用 `--access-pack-ca system` 避免嵌入原生证书。嵌入 CA 仅作用于 kubectl；OpenAPI/MCP 客户端需另行配置对应公开 CA，勿关闭证书验证。
+
+旧接入包不自动更新，仍保留原有行为；重新签发以启用验证，若旧包可能泄露应吊销旧凭据。HTTP 兼容路由保持可用，但凭据和带凭据的代理 URL 明文传输，只用于可信隔离网络，迁移 HTTPS 后重新签发。不要分享接入包、代理 URL 或客户端配置。
+
+审批中心的历史页展示已记录的申请人、空间、申请时间、审核人及时间、批准或拒绝和已有资源结果。可查询同一空间最近最多 200 条 AI 审计记录并按时间升序查看，沿用审计接口权限范围。这些记录没有申请关联 ID，不能据此推断由某次审批触发；缺失时间或结果明确标为未记录，批准也不代表工作负载健康。
+
+未发布的 CLI 补充：`kubeberth login --ca-file /path/to/public-ca.pem` 用公开 CA 信任 HTTPS 自助注册入口，仍校验证书和域名；该信任只作用于本次 CLI，不会自动安装到 MCP 客户端信任库。自签名 CA 应通过可信独立渠道分发，浏览器不能仅凭下载包自动获得信任。
+
+`init-cluster --install-systemd` 新默认监听 `127.0.0.1:8080`，先通过本机或 SSH 隧道完成首次管理员注册，再配置 HTTPS 与远程访问；显式 `--addr :8080` 仍可用但会监听所有网卡。`--public-host` 仅指定输出 URL 主机，不能打开本机监听端口。完整监听地址和 IPv6 会正确提取端口。安装器下载增加连接及低速超时，失败会提示显式可信代理或离线安装，不自动切换第三方代理。
+
+初始化不会覆盖已有 Gateway API CRD：已有任意该组 CRD 时，检查平台要求的 HTTPRoute v1、TCPRoute v1alpha2 等 served 版本；完整则复用，否则列明缺项并停止，由管理员核查控制器兼容性后手动补齐。只有完全不存在该组 CRD 时才新建实验 CRD。Envoy 官方捆绑清单也先排除 Gateway API CRD，避免第二次覆盖。此检查不等于已验证旧控制器与新 CRD 兼容。无需 Gateway 的普通使用可先直接启动 `serve`、注册管理员并接入现有集群，后续按需安装路由能力。
+
+安装器在替换旧文件前下载同一 Release 的 `sha256sums.txt`，按精确附件名验证唯一 SHA256，并检查 ELF/Mach-O 文件头。缺少校验值、下载错误页或校验不符都会停止并保留旧程序。CLI 输出不会打印配置正文，接入包三个文件权限均收紧为 0600；HTTP kubeconfig 还附带敏感 URL 警示。外部反向代理、终端与自定义客户端日志仍需由部署方避免记录带凭据的请求路径。
+
+未发布的管理员恢复方式：`reset-password --password-stdin` 从标准输入读取新密码至 EOF，支持末尾 LF/CRLF；推荐由安全提示程序或凭据管理器通过进程管道传入，不要把密码放进命令行、历史或文件。旧 `--password` 参数继续可用，但不能与 `--password-stdin` 同时传，空输入会拒绝。成功重置后撤销目标用户此前的控制台登录会话，其他用户及其会话不受影响。新命令仍使用现有数据库打开逻辑；对正式旧版本恢复应先在隔离备份验证兼容性，不能将本地开发构建直接启动为正式服务或自动升级原数据库。
+
+未发布的 AI 上下文隔离修复：新生成的 SKILL.md、SKILL.en.md 和“复制给 AI 的提示”不再携带实际授权值或入口 URL，只引用 KUBECONFIG、KB_API、KB_TOKEN 等环境变量。管理员应在 AI 可读文件之外安全配置这些变量；AI 禁止读取、打印或上传 kubeconfig.yaml、mcp.json、环境变量实际值及整个接入包。真实客户端 kubeconfig/MCP 配置仍包含运行所需凭据，仅供客户端读取。旧 SKILL 不会自动改写；应重新生成，并按暴露情况撤销旧凭据及清理已共享上下文。

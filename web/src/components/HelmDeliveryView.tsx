@@ -10,7 +10,7 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
-import { api, ChartRecord, Space } from '../api';
+import { api, CapturePlan, ChartRecord, Space } from '../api';
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
@@ -26,7 +26,7 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
   const [chartVersion, setChartVersion] = useState('1.0.0');
   const [description, setDescription] = useState('');
 
-  const [plan, setPlan] = useState<any>(null);
+  const [inspection, setInspection] = useState<{ spaceId: string; plan: CapturePlan } | null>(null);
   const [charts, setCharts] = useState<ChartRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
@@ -34,6 +34,7 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
   const [errMsg, setErrMsg] = useState('');
 
   const selectedSpace = spaces.find((s) => s.id === spaceId) || spaces[0];
+  const plan = inspection && inspection.spaceId === selectedSpace?.id ? inspection.plan : null;
 
   useEffect(() => {
     if (!spaceId && spaces.length > 0) {
@@ -68,10 +69,11 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
   const handleInspect = async () => {
     if (!selectedSpace) return;
     setLoading(true);
+    setInspection(null);
     setErrMsg('');
     try {
       const res = await api.capturePlan(selectedSpace.id);
-      setPlan(res);
+      setInspection({ spaceId: selectedSpace.id, plan: res });
     } catch (e: any) {
       setErrMsg(e.message);
     } finally {
@@ -216,18 +218,21 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
                 </span>
                 <span className="kb-mono text-slate-500">ns/{plan.namespace}</span>
               </div>
-              {Array.isArray(plan.warnings) && plan.warnings.length > 0 && (
+              {plan.hazards && plan.hazards.length > 0 && (
                 <div className="space-y-1">
-                  {plan.warnings.map((w: any, i: number) => (
+                  {plan.hazards.map((hazard, i) => (
                     <div key={i} className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span>{typeof w === 'string' ? w : `${w.resource || ''} ${w.message || JSON.stringify(w)}`}</span>
+                      <div className="min-w-0 break-words">
+                        <strong>{hazard.severity.toUpperCase()} · {hazard.resource}</strong> {hazard.message}
+                        {hazard.suggestion && <p className="mt-0.5">{hazard.suggestion}</p>}
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
               <div className="flex flex-wrap gap-1.5">
-                {(plan.resources || []).map((r: any, idx: number) => (
+                {(plan.resources || []).map((r, idx) => (
                   <span
                     key={idx}
                     className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10 kb-mono text-[11px]"

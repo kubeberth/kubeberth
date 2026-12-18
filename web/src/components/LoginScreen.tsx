@@ -6,11 +6,12 @@ import { useTheme } from '../theme';
 import { api, Identity } from '../api';
 
 interface Props {
+  version: string;
   onSuccess: (user: Identity, token: string) => void;
   onGoPortal?: () => void;
 }
 
-export const LoginScreen: React.FC<Props> = ({ onSuccess, onGoPortal }) => {
+export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const [initialized, setInitialized] = useState<boolean | null>(null);
@@ -84,9 +85,9 @@ export const LoginScreen: React.FC<Props> = ({ onSuccess, onGoPortal }) => {
           />
           <div className="flex items-center gap-2">
             <span className="font-bold text-base text-slate-900 dark:text-white tracking-tight">{t.brand.name}</span>
-            <span className="px-2 py-0.5 text-[11px] kb-mono font-medium rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-400/25">
-              {t.brand.version}
-            </span>
+            {version && <span title={version} className="max-w-24 truncate px-2 py-0.5 text-[11px] kb-mono font-medium rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-400/25">
+              {version}
+            </span>}
           </div>
         </div>
 

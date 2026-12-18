@@ -7,15 +7,18 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build CGO_ENABLED=0 Static Go Binary
-FROM golang:1.24-alpine AS go-builder
-ARG VERSION=v1.0.0
+FROM golang:1.26-alpine AS go-builder
+ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN rm -rf internal/server/ui/dist
 COPY --from=ui-builder /src/web/dist ./internal/server/ui/dist
-RUN CGO_ENABLED=0 go build \
-    -ldflags "-s -w -X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=${VERSION}" \
+RUN version_flags=""; \
+    if [ -n "$VERSION" ]; then version_flags="-X github.com/kubeberth/kubeberth/cmd/kubeberth/version.Version=${VERSION}"; fi; \
+    CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-s -w ${version_flags}" \
     -o /out/kubeberth ./cmd/kubeberth
 
 # Stage 3: Minimal Runtime Image

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -89,4 +90,32 @@ func ensureSelfSignedTLS(dir, publicURL string) (string, string, error) {
 		return "", "", err
 	}
 	return certPath, keyPath, nil
+}
+
+// loadAccessPackCA rejects non-certificate PEM so keys can never enter downloaded packs.
+func loadAccessPackCA(path string) ([]byte, error) {
+	if path == "" || path == "system" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read access pack CA: %w", err)
+	}
+	rest := data
+	count := 0
+	for len(bytes.TrimSpace(rest)) > 0 {
+		block, tail := pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" || !bytes.HasPrefix(bytes.TrimSpace(rest), []byte("-----BEGIN CERTIFICATE-----")) {
+			return nil, fmt.Errorf("access pack CA must contain only public PEM certificates")
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return nil, fmt.Errorf("invalid access pack CA certificate")
+		}
+		count++
+		rest = tail
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("access pack CA contains no certificates")
+	}
+	return data, nil
 }

@@ -525,6 +525,19 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusNotFound, "prod cluster not found")
 		return
 	}
+ unlock, err := store.LockResourceOperations(r.Context(), s.store, prodCluster.ID)
+ if err != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
+ defer unlock()
+ rel, err = s.store.GetAppRelease(r.Context(), rel.ID)
+ if err != nil { writeErr(w,http.StatusNotFound,"release not found"); return }
+ if rel.ProdStatus == "deployed" || rel.ProdStatus == "rolled_back" { writeErr(w,http.StatusConflict,"release was already deployed; cut a new release"); return }
+ if rel.ProdApprovalRequestID != "" {
+  previous, err := s.store.GetResourceRequest(r.Context(), rel.ProdApprovalRequestID)
+  if err != nil { writeErr(w,http.StatusConflict,"release approval requires reconciliation"); return }
+  if previous.Status == "pending" || previous.Status == "approved" {
+   writeJSON(w,http.StatusAccepted,map[string]any{"release":rel,"request":previous}); return
+  }
+ }
 	teamName := prodSp.TeamName
 	if t, err := s.store.GetTeam(r.Context(), prodSp.TeamID); err == nil {
 		teamName = t.Name
@@ -566,7 +579,10 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 
 	rel.ProdStatus = "approval_pending"
 	rel.ProdApprovalRequestID = reqObj.ID
-	_ = s.store.UpdateAppRelease(r.Context(), rel)
+	if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
+		_ = s.store.DeleteResourceRequest(r.Context(), reqObj.ID)
+		writeErr(w,http.StatusInternalServerError,"cannot persist release approval"); return
+	}
 
 	if s.eventBus != nil {
 		s.eventBus.Publish(r.Context(), events.EventRequestCreated, reqObj)
@@ -587,6 +603,7 @@ func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.R
 	if err != nil {
 		return fmt.Errorf("release %s not found: %w", reqObj.ReleaseID, err)
 	}
+ if rel.ProdApprovalRequestID != reqObj.ID || rel.ProdStatus != "approval_pending" { return fmt.Errorf("release approval is stale or already executed") }
 	tr, err := s.store.GetReleaseTrack(ctx, rel.TrackID)
 	if err != nil {
 		return fmt.Errorf("release track %s not found: %w", rel.TrackID, err)

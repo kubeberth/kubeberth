@@ -118,8 +118,8 @@ func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) 
 	c.PoolConfig.GatewayHTTPPort = httpPort
 	_ = s.store.UpdateClusterMeta(r.Context(), c)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gateway":     gwNS + "/" + gwName,
-		"poolConfig":  c.PoolConfig,
+		"gateway":      gwNS + "/" + gwName,
+		"poolConfig":   c.PoolConfig,
 		"bootstrapped": true,
 	})
 }
@@ -698,7 +698,7 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	publicURL := s.resolvePublicURL(r)
-	kubeconfigYAML, _ := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken)
+	kubeconfigYAML, _ := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
 	var pluginTools []store.PluginAITool
 	if plugins, err := s.store.ListPlugins(r.Context(), ""); err == nil {
@@ -709,8 +709,6 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	skillCtx := openapi.SkillContext{
-		PublicURL:    publicURL,
-		RawToken:     rawToken,
 		Cluster:      cluster,
 		Team:         team,
 		Space:        space,

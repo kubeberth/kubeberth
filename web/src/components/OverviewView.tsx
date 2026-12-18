@@ -1,3 +1,4 @@
+import { ResourceGovernance } from './ResourceGovernance';
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -383,6 +384,8 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </SpotlightCard>
       </div>
+
+      <ResourceGovernance clusterId={selectedClusterId} />
 
       {/* Team & Member Resource Usage */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

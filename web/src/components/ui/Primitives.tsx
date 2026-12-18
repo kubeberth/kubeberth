@@ -353,7 +353,7 @@ export const HolographicAccessCard: React.FC<{
   pack: IssueTokenResponse;
   onClose: () => void;
 }> = ({ pack, onClose }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [copiedKey, setCopiedKey] = useState('');
   const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
 
@@ -378,7 +378,7 @@ export const HolographicAccessCard: React.FC<{
     }
   };
 
-  const aiPrompt = `请先阅读同目录下的 SKILL.md 并使用 kubeconfig.yaml 部署到 KubeBerth 项目空间 ${pack.token.spaceName || pack.token.namespace}（命名空间: ${pack.token.namespace}）。\n需要存储或 Gateway API 域名/TCP 路由请调用 ${pack.openApiUrl}/requests；需要密钥请调 ${pack.openApiUrl}/secrets 用 secretKeyRef 盲引用；排障请调 ${pack.openApiUrl}/space/diagnose。`;
+  const aiPrompt = `请先阅读 SKILL.md，并通过管理员已配置的客户端部署到 KubeBerth 项目空间 ${pack.token.spaceName || pack.token.namespace}（命名空间: ${pack.token.namespace}）。禁止读取、打印或上传 kubeconfig.yaml、mcp.json 及环境变量实际值，勿把接入包加入 AI 上下文。管理员应在 AI 可读文件之外安全配置 KUBECONFIG、KB_API 和 KB_TOKEN。需要存储或路由请调用 $KB_API/requests；需要密钥请调 $KB_API/secrets 用 secretKeyRef 盲引用；排障请调 $KB_API/space/diagnose。`;
 
   const mcpJson = JSON.stringify(
     {
@@ -424,6 +424,12 @@ export const HolographicAccessCard: React.FC<{
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        <p className="text-xs rounded-xl p-3 bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300">
+          {pack.openApiUrl.startsWith('https://')
+            ? (lang === 'zh' ? 'HTTPS 接入包默认校验证书。内置 CA 仅用于 kubectl；AI/MCP 客户端需单独信任公开 CA。证书或域名变化后请重新签发，勿关闭校验。' : 'HTTPS packs verify certificates. Embedded CA trust applies to kubectl; configure your AI/MCP client to trust the public CA separately. Reissue after certificate or hostname changes; keep verification enabled.')
+            : (lang === 'zh' ? 'HTTP 兼容模式：凭据及代理 URL 会明文传输，仅限可信隔离网络；请配置 HTTPS 后重新签发。' : 'HTTP compatibility mode: credentials and proxy URLs travel in clear text. Use only on a trusted isolated network; configure HTTPS and reissue.')}
+        </p>
 
         {/* 3D Holographic Metallic Pass */}
         <div style={{ perspective: '1000px' }} className="flex justify-center">

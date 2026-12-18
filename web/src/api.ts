@@ -6,6 +6,18 @@ export interface Identity {
   teamId?: string;
 }
 
+export interface CapturePlan {
+  namespace: string;
+  resources: { kind: string; name: string }[] | null;
+  images: string[] | null;
+  hazards: {
+    severity: 'error' | 'warning' | 'info';
+    resource: string;
+    message: string;
+    suggestion: string;
+  }[] | null;
+}
+
 export interface ResourceQuotaSpec {
   cpuLimit?: string;
   memoryLimit?: string;
@@ -21,6 +33,14 @@ export interface ApprovalPolicy {
 }
 
 export interface SpaceGuardrails {
+  restrictSecrets?: boolean;
+  allowedSecrets?: string[];
+  restrictServiceAccounts?: boolean;
+  allowedServiceAccounts?: string[];
+  disableServiceAccountAutomount?: boolean;
+  restrictEgress?: boolean;
+  egressPolicyStatus?: string;
+
   blockDirectPvc: boolean;
   blockDirectExposure: boolean;
   blockHostPath: boolean;
@@ -237,6 +257,8 @@ export interface IssueTokenResponse {
 }
 
 export interface ResourceRequest {
+  taskId?: string;
+  taskTokenId?: string;
   id: string;
   type: 'storage' | 'route' | 'nodeport' | 'quota' | 'release_prod';
   protocol?: 'http' | 'tcp';
@@ -372,7 +394,15 @@ export interface ResourceItem {
   updatedByUser?: string;
 }
 
+export interface AuditTaskDetail {
+  taskId: string; spaceId: string; tokenId: string; items: AuditEvent[];
+  timeline: Array<{ kind: string; id: string; status: string; currentStatus?: string; actor?: string; createdAt: string }>;
+  auditLimit: number; buildLimit: number;
+}
+
 export interface AuditEvent {
+  taskId?: string;
+  tokenId: string;
   id: number;
   clusterId: string;
   teamId: string;
@@ -709,7 +739,24 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface GovernanceSpace {
+  spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; sleeping: boolean;
+  sampledAt: string; usage: UsageMetrics; sleepingReduction: UsageMetrics; missing: string[];
+  candidates: { kind: string; resource?: string; evidenceAt: string }[];
+  monthlyEstimate: number | null; monthlySleepingReduction: number | null;
+}
+export interface GovernanceReport {
+  sampledAt: string; spaces: GovernanceSpace[]; hoursPerMonth: number;
+  basis: string; memberBasis: string; formula: string; sleepFormula: string; disclaimer: string;
+}
+
 export const api = {
+  governance: (clusterId?: string, prices: { cpuPrice?: string; memoryPrice?: string; storagePrice?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (clusterId) query.set('clusterId', clusterId);
+    for (const [key, value] of Object.entries(prices)) if (value !== undefined && value !== '') query.set(key, value);
+    return req<GovernanceReport>(`/governance?${query}`);
+  },
   health: () => req<{ status: string; version: string; mode: string; dbDriver: string }>('/health'),
   authStatus: () => req<{ initialized: boolean; mode: string; ssoEnabled?: boolean; ssoProvider?: string }>('/auth/status'),
   firstBootSetup: (body: { username: string; displayName: string; password: string }) =>
@@ -887,8 +934,12 @@ export const api = {
     req<IssueTokenResponse>(`/tokens/${id}/rotate`, { method: 'POST', body: JSON.stringify({ expiresInDays }) }),
   revokeToken: (id: string) => req(`/tokens/${id}/revoke`, { method: 'POST' }),
 
-  listAudit: (opts?: { clusterId?: string; spaceId?: string; username?: string; verb?: string; onlyExec?: boolean; limit?: number }) => {
+  getAuditTask: (spaceId: string, tokenId: string, taskId: string) => req<AuditTaskDetail>(`/audit/task?${new URLSearchParams({ spaceId, tokenId, taskId })}`),
+  listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; username?: string; verb?: string; onlyExec?: boolean; limit?: number }) => {
     const p = new URLSearchParams();
+    if (opts?.taskId) p.set('taskId', opts.taskId);
+    if (opts?.tokenId) p.set('tokenId', opts.tokenId);
+    if (opts?.onlyDenied) p.set('onlyDenied', 'true');
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
     if (opts?.username) p.set('username', opts.username);
@@ -898,8 +949,11 @@ export const api = {
     const qs = p.toString();
     return req<{ items: AuditEvent[] }>(`/audit${qs ? `?${qs}` : ''}`);
   },
-  exportAuditCSV: async (opts?: { clusterId?: string; username?: string; verb?: string; onlyExec?: boolean; onlyDenied?: boolean }) => {
+  exportAuditCSV: async (opts?: { spaceId?: string; taskId?: string; tokenId?: string; clusterId?: string; username?: string; verb?: string; onlyExec?: boolean; onlyDenied?: boolean }) => {
     const p = new URLSearchParams();
+    if (opts?.spaceId) p.set('spaceId', opts.spaceId);
+    if (opts?.taskId) p.set('taskId', opts.taskId);
+    if (opts?.tokenId) p.set('tokenId', opts.tokenId);
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
     if (opts?.username) p.set('username', opts.username);
     if (opts?.verb) p.set('verb', opts.verb);
@@ -921,7 +975,7 @@ export const api = {
   },
 
   // White-Box Helm Capture & Chart Catalog (used by builtin://helm-delivery)
-  capturePlan: (spaceId: string) => req<any>(`/spaces/${spaceId}/capture/plan`),
+  capturePlan: (spaceId: string) => req<CapturePlan>(`/spaces/${spaceId}/capture/plan`),
   captureExportChart: async (spaceId: string, body: { chartName: string; chartVersion: string; appVersion: string; description: string }, filename: string) => {
     const token = localStorage.getItem('kb_token');
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -995,6 +1049,9 @@ export const api = {
     sshUser?: string;
     sshPassword?: string;
     sshPrivateKey?: string;
+    githubReleaseProxy?: string;
+    gatewayApiSource?: string;
+    envoyGatewaySource?: string;
     chinaMirror?: boolean;
     withEnvoyGateway?: boolean;
     publicHost?: string;

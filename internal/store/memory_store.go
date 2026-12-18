@@ -17,19 +17,20 @@ type memSession struct {
 const DefaultSystemNS = "kubeberth-system"
 
 type MemoryStore struct {
-	mu           sync.RWMutex
-	teams        map[string]*Team
-	members      map[string]*Member
-	sessions     map[string]memSession
-	clusters     map[string]*Cluster
-	spaces       map[string]*Space
-	snapshots    map[string]*SpaceSnapshot
-	registries   map[string]*RegistryConfig
-	builds       map[string]*BuildRecord
-	tokens       map[string]*KubeconfigToken
-	requests     map[string]*ResourceRequest
-	charts       map[string]*ChartRecord
-	attributions map[string]*ResourceAttribution
+	mu             sync.RWMutex
+	operationLocks map[string]bool
+	teams          map[string]*Team
+	members        map[string]*Member
+	sessions       map[string]memSession
+	clusters       map[string]*Cluster
+	spaces         map[string]*Space
+	snapshots      map[string]*SpaceSnapshot
+	registries     map[string]*RegistryConfig
+	builds         map[string]*BuildRecord
+	tokens         map[string]*KubeconfigToken
+	requests       map[string]*ResourceRequest
+	charts         map[string]*ChartRecord
+	attributions   map[string]*ResourceAttribution
 	plugins        map[string]*Plugin
 	releaseTracks  map[string]*ReleaseTrack
 	appReleases    map[string]*AppRelease
@@ -809,6 +810,15 @@ func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 	}
 	out := make([]*AuditEvent, 0, min(limit, len(list)))
 	for _, e := range list {
+		if f.TokenID != "" && e.TokenID != f.TokenID {
+			continue
+		}
+		if f.TaskID != "" && e.TaskID != f.TaskID {
+			continue
+		}
+		if f.OnlyDenied && !e.Denied {
+			continue
+		}
 		if f.ClusterID != "" && e.ClusterID != f.ClusterID {
 			continue
 		}

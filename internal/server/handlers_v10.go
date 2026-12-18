@@ -68,17 +68,19 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) {
+	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
 		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
 		return
 	}
 	q := r.URL.Query()
+	if id := q.Get("taskId"); id != "" && !store.ValidTaskID(id) { writeErr(w, http.StatusBadRequest, "invalid task identifier"); return }
 	teamID := q.Get("teamId")
 	if isTeamLead(me) {
 		teamID = me.TeamID
 	}
 	onlyDenied := q.Get("onlyDenied") == "true"
 	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
+		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: onlyDenied,
 		ClusterID: q.Get("clusterId"),
 		TeamID:    teamID,
 		SpaceID:   q.Get("spaceId"),
@@ -99,7 +101,7 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(&buf)
 	_ = cw.Write([]string{
 		"Timestamp", "Username", "TokenName", "ClusterID", "Namespace",
-		"Verb", "Resource", "Name", "StatusCode", "Denied", "IsExec", "DurationMs", "Detail",
+		"Verb", "Resource", "Name", "StatusCode", "Denied", "IsExec", "DurationMs", "Detail", "SpaceID", "CredentialID", "TaskID",
 	})
 	for _, ev := range items {
 		if onlyDenied && !ev.Denied {
@@ -118,7 +120,7 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%v", ev.Denied),
 			fmt.Sprintf("%v", ev.IsExec),
 			fmt.Sprintf("%d", ev.DurationMs),
-			ev.Detail,
+			ev.Detail, ev.SpaceID, ev.TokenID, ev.TaskID,
 		})
 	}
 	cw.Flush()

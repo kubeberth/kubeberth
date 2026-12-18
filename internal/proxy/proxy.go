@@ -106,6 +106,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		prefix = "/k8s-proxy/" + clusterID + "/t/" + pathToken
 	}
 	k8sPath := strings.TrimPrefix(r.URL.Path, prefix)
+	pathTaskID := ""
+	if strings.HasPrefix(k8sPath, "/tasks/") {
+		parts := strings.SplitN(strings.TrimPrefix(k8sPath, "/tasks/"), "/", 2)
+		pathTaskID = parts[0]
+		if !store.ValidTaskID(pathTaskID) { writeK8sError(w, http.StatusBadRequest, "invalid task identifier"); return }
+		k8sPath = "/"
+		if len(parts) == 2 { k8sPath += parts[1] }
+	}
 	if k8sPath == "" {
 		k8sPath = "/"
 	}
@@ -138,6 +146,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		RawQuery:    r.URL.RawQuery,
 		UserAgent:   r.UserAgent(),
 		RemoteAddr:  r.RemoteAddr,
+	}
+
+	taskID, taskErr := store.TaskIDFromRequest(r)
+	if pathTaskID != "" {
+		if taskID != "" && pathTaskID != taskID { taskErr = fmt.Errorf("conflicting task identifiers") }
+		taskID = pathTaskID
+	}
+	pctx.TaskID = taskID
+	if taskErr != nil {
+		deny(w, h, pctx, parsed, start, http.StatusBadRequest, "invalid task identifier")
+		return
 	}
 
 	// Defense-in-depth Space namespace & fine-grained permission guards.
@@ -205,7 +224,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if space != nil && !parsed.IsDiscovery && parsed.Verb == "delete" {
 		g := space.Guardrails
 		if space.StrictGuardrails && !g.BlockDirectPVC && !g.BlockDirectExposure && !g.BlockHostPath && !g.BlockStatefulDelete {
-			g = store.DefaultSpaceGuardrails()
+			g.BlockDirectPVC = true
+			g.BlockDirectExposure = true
+			g.BlockHostPath = true
+			g.BlockStatefulDelete = true
 		}
 		if g.BlockStatefulDelete && (parsed.Resource == "persistentvolumeclaims" || parsed.Resource == "statefulsets") {
 			deny(w, h, pctx, parsed, start, http.StatusForbidden,
@@ -218,8 +240,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (PVC, Ingress/Gateway/HTTPRoute/TCPRoute, NodePort/LoadBalancer Service, hostPath) and guide AI to OpenAPI.
 	if space != nil && !parsed.IsDiscovery && isMutating {
 		g := space.Guardrails
-		if space.StrictGuardrails && !g.BlockDirectPVC && !g.BlockDirectExposure && !g.BlockHostPath {
-			g = store.DefaultSpaceGuardrails()
+		if space.StrictGuardrails && !g.BlockDirectPVC && !g.BlockDirectExposure && !g.BlockHostPath && !g.BlockStatefulDelete {
+			g.BlockDirectPVC = true
+			g.BlockDirectExposure = true
+			g.BlockHostPath = true
+			g.BlockStatefulDelete = true
 		}
 		if msg := checkSpaceGuardrails(g, parsed, peekedBody, r.Header.Get("Content-Type"), h.resolveOpenAPIBase(r)); msg != "" {
 			deny(w, h, pctx, parsed, start, http.StatusForbidden, msg)
@@ -284,6 +309,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.RawQuery = r.URL.RawQuery
 			pr.Out.Host = targetURL.Host
 			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del(store.TaskIDHeader)
 			if len(logSecretVals) > 0 {
 				pr.Out.Header.Del("Accept-Encoding")
 			}
@@ -313,6 +339,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkSpaceGuardrails(g store.SpaceGuardrails, parsed ParsedK8sRequest, body []byte, contentType, openAPIBase string) string {
+	if msg := checkWorkloadConstraints(g, parsed, body, contentType); msg != "" {
+		return msg
+	}
 	reqURL := openAPIBase + "/requests"
 	switch parsed.Resource {
 	case "persistentvolumeclaims":
@@ -489,6 +518,7 @@ func (h *Handler) recordSideChannel(pctx *ext.ProxyRequestContext, parsed Parsed
 			resName = "api"
 		}
 		ev := &store.AuditEvent{
+			TaskID:      pctx.TaskID,
 			ClusterID:   pctx.ClusterID,
 			TeamID:      pctx.Identity.TeamID,
 			SpaceID:     pctx.Identity.SpaceID,

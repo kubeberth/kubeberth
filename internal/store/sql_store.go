@@ -27,6 +27,7 @@ const CurrentSchemaVersion = 1
 type SQLStore struct {
 	db         *sql.DB
 	driver     string // sqlite | postgres | mysql
+	operationDSN string // Original SQLite DSN for file URI and memory lock scope.
 	sqlitePath string // non-empty for on-disk SQLite files (used for automatic pre-upgrade backups)
 }
 
@@ -98,7 +99,7 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 		return nil, fmt.Errorf("ping %s db: %w", driver, err)
 	}
 
-	s := &SQLStore{db: db, driver: driver, sqlitePath: sqlitePath}
+	s := &SQLStore{db: db, driver: driver, sqlitePath: sqlitePath, operationDSN: dsn}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s schema: %w", driver, err)
@@ -1369,7 +1370,10 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += fmt.Sprintf(` ORDER BY id DESC LIMIT %d`, limit)
+	q += ` ORDER BY id DESC`
+	if f.TaskID == "" && f.TokenID == "" && !f.OnlyDenied {
+		q += fmt.Sprintf(` LIMIT %d`, limit)
+	}
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -1383,7 +1387,19 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 			var ev AuditEvent
 			_ = json.Unmarshal([]byte(raw), &ev)
 			ev.ID = id
+			if f.TokenID != "" && ev.TokenID != f.TokenID {
+				continue
+			}
+			if f.TaskID != "" && ev.TaskID != f.TaskID {
+				continue
+			}
+			if f.OnlyDenied && !ev.Denied {
+				continue
+			}
 			out = append(out, &ev)
+			if len(out) >= limit {
+				break
+			}
 		}
 	}
 	return out, nil

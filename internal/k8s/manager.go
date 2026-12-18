@@ -708,18 +708,54 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 	)
 
 	wg.Add(12)
-	go func() { defer wg.Done(); deps, _ = cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); sts, _ = cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); ds, _ = cc.Clientset.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); rss, _ = cc.Clientset.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); svcs, _ = cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); ings, _ = cc.Clientset.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); pvcs, _ = cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); cms, _ = cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); secs, _ = cc.Clientset.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); jobs, _ = cc.Clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); cjs, _ = cc.Clientset.BatchV1().CronJobs(namespace).List(ctx, metav1.ListOptions{}) }()
-	go func() { defer wg.Done(); pods, _ = cc.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{}) }()
+	go func() {
+		defer wg.Done()
+		deps, _ = cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		sts, _ = cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		ds, _ = cc.Clientset.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		rss, _ = cc.Clientset.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		svcs, _ = cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		ings, _ = cc.Clientset.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		pvcs, _ = cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		cms, _ = cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		secs, _ = cc.Clientset.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		jobs, _ = cc.Clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		cjs, _ = cc.Clientset.BatchV1().CronJobs(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		pods, _ = cc.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	}()
 	wg.Wait()
 
 	// Build ReplicaSet -> Deployment owner index for Pod attribution inheritance.
@@ -1004,7 +1040,7 @@ func (m *Manager) GetPodLogs(ctx context.Context, c *store.Cluster, namespace, p
 // RenderUserKubeconfig builds a clean scoped kubeconfig pointing to KubeBerth's K8s API Proxy.
 // On HTTPS, kubectl sends the Bearer token in Authorization header; on plain HTTP, modern
 // kubectl/client-go strips Authorization headers, so we transparently embed the token prefix route.
-func RenderUserKubeconfig(publicServerURL, clusterID, clusterName, namespace, username, rawToken string) (string, error) {
+func RenderUserKubeconfig(publicServerURL, clusterID, clusterName, namespace, username, rawToken string, publicCA ...[]byte) (string, error) {
 	base := strings.TrimRight(publicServerURL, "/")
 	isHTTPS := strings.HasPrefix(base, "https://")
 	proxyServer := fmt.Sprintf("%s/k8s-proxy/%s", base, clusterID)
@@ -1018,7 +1054,9 @@ func RenderUserKubeconfig(publicServerURL, clusterID, clusterName, namespace, us
 		"server": proxyServer,
 	}
 	if isHTTPS {
-		clusterObj["insecure-skip-tls-verify"] = true
+		if len(publicCA) > 0 && len(publicCA[0]) > 0 {
+			clusterObj["certificate-authority-data"] = base64.StdEncoding.EncodeToString(publicCA[0])
+		}
 	}
 
 	kubeCfg := map[string]any{
@@ -1048,6 +1086,9 @@ func RenderUserKubeconfig(publicServerURL, clusterID, clusterName, namespace, us
 	b, err := yaml.Marshal(kubeCfg)
 	if err != nil {
 		return "", err
+	}
+	if !isHTTPS {
+		return "# HTTP compatibility: credentials are sent in clear text. The server URL is sensitive; never log or share it. Prefer HTTPS.\n" + string(b), nil
 	}
 	return string(b), nil
 }

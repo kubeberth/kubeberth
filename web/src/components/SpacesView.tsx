@@ -46,6 +46,7 @@ import {
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
+import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
 
 interface Props {
@@ -242,6 +243,7 @@ export const SpacesView: React.FC<Props> = ({
   useEffect(() => {
     if (!activeSpace) return;
     setEditGuardrails({
+      ...activeSpace.guardrails,
       blockDirectPvc: activeSpace.guardrails?.blockDirectPvc ?? true,
       blockDirectExposure: activeSpace.guardrails?.blockDirectExposure ?? true,
       blockHostPath: activeSpace.guardrails?.blockHostPath ?? true,
@@ -488,7 +490,7 @@ export const SpacesView: React.FC<Props> = ({
     setSettingsSaved(false);
     try {
       const updated = await api.updateSpace(activeSpace.id, {
-        guardrails: editGuardrails,
+        guardrails: { ...editGuardrails, allowedSecrets: editGuardrails.allowedSecrets?.filter(Boolean), allowedServiceAccounts: editGuardrails.allowedServiceAccounts?.filter(Boolean) },
         registryId: editRegistryId,
         quota: {
           cpuLimit: editQuota.cpuLimit,
@@ -1034,6 +1036,8 @@ export const SpacesView: React.FC<Props> = ({
                 </label>
               </div>
             </div>
+
+            <WorkloadGuardrailsFields value={editGuardrails} saved={activeSpace.guardrails ?? editGuardrails} lang={lang} onChange={setEditGuardrails} />
 
             <div className="pt-4 border-t border-slate-100 dark:border-white/10">
               <label className="kb-label">{t.spaces.fieldRegistry}</label>

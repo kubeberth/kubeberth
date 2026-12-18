@@ -327,6 +327,14 @@ func (s *Server) handleAdminCreateRequest(w http.ResponseWriter, r *http.Request
 		Subdomain:   strings.ToLower(strings.TrimSpace(body.Subdomain)),
 		TargetQuota: body.TargetQuota,
 	}
+ unlock, err := store.LockResourceOperations(r.Context(), s.store, c.ID)
+ if err != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
+ defer unlock()
+ existing, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "")
+ if err != nil { writeErr(w,http.StatusInternalServerError,"cannot check existing requests"); return }
+ for _, ex := range existing {
+  if (ex.Status == "pending" || ex.Status == "approved") && store.SameRequestTarget(ex, reqObj) { writeJSON(w,http.StatusOK,ex); return }
+ }
 	if err := s.store.CreateResourceRequest(r.Context(), reqObj); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -344,6 +352,12 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+ initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+ if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
+ unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+ if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
+ defer unlock()
+
 	reqObj, err := s.store.GetResourceRequest(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
@@ -386,6 +400,21 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+ // An approved allocation belongs to its original request/member. Do not let
+ // an AlreadyExists response silently transfer its attribution to another user.
+ if reqObj.Type == "storage" || reqObj.Type == "nodeport" {
+  allocated, err := s.store.ListResourceRequests(r.Context(), c.ID, sp.ID, "approved")
+  if err != nil { writeErr(w,http.StatusInternalServerError,"cannot check existing allocations"); return }
+  candidate := *reqObj
+  if reqObj.Type == "storage" && strings.TrimSpace(opts.ClaimName) != "" { candidate.VolumeName = k8s.SanitizeName(opts.ClaimName) }
+  if reqObj.Type == "nodeport" && strings.TrimSpace(opts.ServiceName) != "" { candidate.ServiceName = strings.TrimSpace(opts.ServiceName) }
+  for _, ex := range allocated {
+   previous := *ex
+   previous.MemberID = candidate.MemberID
+   if previous.Type == "storage" && previous.ClaimName != "" { previous.VolumeName = previous.ClaimName }
+   if store.SameRequestTarget(&previous, &candidate) { writeErr(w,http.StatusConflict,"resource already allocated by another request"); return }
+  }
+ }
 	cc, err := s.k8sMgr.GetClient(c)
 	if err != nil && reqObj.Type != "quota" && reqObj.Type != "release_prod" {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -606,6 +635,12 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+ initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+ if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
+ unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+ if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
+ defer unlock()
+
 	reqObj, err := s.store.GetResourceRequest(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
@@ -636,7 +671,7 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reqObj.Type == "release_prod" && reqObj.ReleaseID != "" {
-		if rel, err := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID); err == nil {
+		if rel, err := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID); err == nil && rel.ProdApprovalRequestID == reqObj.ID && rel.ProdStatus == "approval_pending" {
 			rel.ProdStatus = "pending"
 			rel.ProdApprovalRequestID = ""
 			_ = s.store.UpdateAppRelease(r.Context(), rel)
@@ -654,6 +689,23 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+ initial, lockErr := s.store.GetResourceRequest(r.Context(), id)
+ if lockErr != nil { writeErr(w,http.StatusNotFound,"request not found"); return }
+ unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
+ if lockErr != nil { writeErr(w,http.StatusConflict,"resource operation in progress; retry later"); return }
+ defer unlock()
+
+ me := identityFromCtx(r.Context())
+ if isTeamLead(me) && initial.TeamID != me.TeamID { writeErr(w,http.StatusForbidden,"team lead can only delete requests in their own team"); return }
+ if initial.Type == "release_prod" && initial.ReleaseID != "" {
+  rel, err := s.store.GetAppRelease(r.Context(), initial.ReleaseID)
+  if err != nil { writeErr(w,http.StatusConflict,"release requires reconciliation"); return }
+  if rel.ProdApprovalRequestID == initial.ID && rel.ProdStatus == "approval_pending" {
+   rel.ProdStatus = "pending"
+   rel.ProdApprovalRequestID = ""
+   if err := s.store.UpdateAppRelease(r.Context(),rel); err != nil { writeErr(w,http.StatusInternalServerError,"cannot clear release approval"); return }
+  }
+ }
 	if err := s.store.DeleteResourceRequest(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "request not found")
 		return

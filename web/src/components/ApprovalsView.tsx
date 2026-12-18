@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Bell,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  AuditEvent,
   Cluster,
   Plugin,
   ResourceRequest,
@@ -33,10 +34,51 @@ export const ApprovalsView: React.FC<Props> = ({
   plugins,
   onRefreshGlobal,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [tab, setTab] = useState<'pending' | 'history' | 'notifiers'>('pending');
   const [requests, setRequests] = useState<ResourceRequest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [auditTarget, setAuditTarget] = useState<ResourceRequest | null>(null);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const auditDialog = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!auditTarget) return;
+    const trigger = document.activeElement as HTMLElement | null;
+    auditDialog.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAuditTarget(null);
+      if (event.key === 'Tab') {
+        // This read-only dialog has one action: close. Keep keyboard focus inside it.
+        event.preventDefault();
+        auditDialog.current?.querySelector<HTMLButtonElement>('button')?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      trigger?.focus();
+    };
+  }, [auditTarget]);
+
+  useEffect(() => {
+    setAuditTarget(null);
+  }, [selectedClusterId]);
+
+  useEffect(() => {
+    if (!auditTarget?.spaceId) return;
+    let active = true;
+    setAuditLoading(true);
+    setAuditEvents([]);
+    setAuditError('');
+    api.listAudit({ clusterId: auditTarget.clusterId, spaceId: auditTarget.spaceId, limit: 200 })
+      .then(res => { if (active) setAuditEvents((res.items || []).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id)); })
+      .catch(() => { if (active) setAuditError(lang === 'zh' ? '审计记录加载失败，请重试。' : 'Could not load audit records. Please retry.'); })
+      .finally(() => { if (active) setAuditLoading(false); });
+    return () => { active = false; };
+  }, [auditTarget, lang]);
 
   const [approveTarget, setApproveTarget] = useState<ResourceRequest | null>(null);
   const [approveForm, setApproveForm] = useState({
@@ -121,12 +163,12 @@ export const ApprovalsView: React.FC<Props> = ({
         else if (approveForm.storageClass) body.storageClass = approveForm.storageClass;
       } else if (approveTarget.type === 'route') {
         if (approveTarget.protocol === 'tcp') {
-          if (approveForm.port) body.port = Number(approveForm.port);
+          if (approveForm.port) body.nodePort = Number(approveForm.port);
         } else if (approveForm.host) {
           body.host = approveForm.host;
         }
       } else if (approveTarget.type === 'nodeport' && approveForm.port) {
-        body.port = Number(approveForm.port);
+        body.nodePort = Number(approveForm.port);
       }
       await api.approveRequest(approveTarget.id, body);
       setApproveTarget(null);
@@ -347,10 +389,20 @@ export const ApprovalsView: React.FC<Props> = ({
                         <Clock className="w-3 h-3" /> exp {formatTime(r.expiresAt)}
                       </span>
                     )}
-                    {r.accessUrl && <span className="text-indigo-600 dark:text-cyan-400">{r.accessUrl}</span>}
-                    {r.claimName && <span className="text-emerald-600 dark:text-emerald-400">PVC: {r.claimName}</span>}
-                    {r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
+                    {tab !== 'history' && r.accessUrl && <span className="text-indigo-600 dark:text-cyan-400">{r.accessUrl}</span>}
+                    {tab !== 'history' && r.claimName && <span className="text-emerald-600 dark:text-emerald-400">PVC: {r.claimName}</span>}
+                    {tab !== 'history' && r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
                   </div>
+                  {tab === 'history' && (
+                    <ol className="mt-3 border-l border-slate-200 dark:border-white/15 pl-3 space-y-2 text-xs text-slate-600 dark:text-zinc-300" aria-label={lang === 'zh' ? '申请时间线' : 'Request timeline'}>
+                      <li>{formatTime(r.createdAt)} · @{r.username || '—'} · {lang === 'zh' ? '提交申请' : 'Requested'} · {r.id}</li>
+                      {r.reviewedAt && <li>{formatTime(r.reviewedAt)} · {r.autoApproved ? (lang === 'zh' ? '系统自动审批' : 'Automatic approval') : `@${r.reviewedBy || (lang === 'zh' ? '未记录' : 'Not recorded')}`} · {r.status === 'rejected' ? (lang === 'zh' ? '拒绝' : 'Rejected') : (r.status === 'approved' || r.status === 'expired') ? (lang === 'zh' ? '批准' : 'Approved') : r.status}</li>}
+                      {!r.reviewedAt && r.status !== 'pending' && <li>{lang === 'zh' ? '历史记录未提供审核时间' : 'Review time was not recorded'}</li>}
+                      {r.status === 'expired' && <li>{r.expiresAt ? <>{formatTime(r.expiresAt)} · {lang === 'zh' ? '租约到期' : 'Lease expired'}</> : (lang === 'zh' ? '租约到期时间未记录' : 'Lease expiry time was not recorded')}</li>}
+                      <li>{lang === 'zh' ? '已有结果' : 'Recorded result'}: {[r.claimName && `PVC: ${r.claimName}`, r.resourceName, r.allocatedHost, r.allocatedPort && `Port: ${r.allocatedPort}`, r.accessUrl, r.rejectReason].filter(Boolean).join(' · ') || (lang === 'zh' ? '未记录资源结果；审批状态不代表运行健康' : 'No resource result recorded; approval does not imply runtime health')}</li>
+                      {r.spaceId && <li><button className="text-indigo-600 dark:text-indigo-400 underline cursor-pointer" onClick={() => setAuditTarget(r)}>{lang === 'zh' ? '查看同空间操作记录' : 'View operations in this space'}</button></li>}
+                    </ol>
+                  )}
                 </div>
 
                 {r.status === 'pending' && (
@@ -459,6 +511,32 @@ export const ApprovalsView: React.FC<Props> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {auditTarget && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 z-50 flex items-center justify-center p-4">
+          <section ref={auditDialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={lang === 'zh' ? '同空间操作记录' : 'Space operations'} className="kb-card p-5 w-full max-w-3xl max-h-[85vh] overflow-y-auto space-y-3">
+            <div className="flex justify-between gap-3"><h2 className="font-semibold">{lang === 'zh' ? '同空间操作记录' : 'Operations in this space'}</h2><button aria-label={t.common.close} onClick={() => setAuditTarget(null)}><X className="w-4 h-4" /></button></div>
+            <p className="text-xs text-slate-500">{auditTarget.clusterName || auditTarget.clusterId} · {auditTarget.spaceName || auditTarget.spaceId} · ns/{auditTarget.namespace} · {auditTarget.id}</p>
+            <p className="text-xs text-amber-600">{lang === 'zh' ? '按时间升序展示最近最多 200 条同空间审计记录。现有数据没有申请关联 ID，这些操作不代表由本次审批触发，也未关联到单个 AI 会话。' : 'Latest 200 space audit records in chronological order. Existing records have no request correlation ID; these operations do not imply causation by this approval and are not linked to an individual AI session.'}</p>
+            {auditLoading ? <p>{lang === 'zh' ? '加载中…' : 'Loading…'}</p> : auditError ? <p role="alert">{auditError}</p> : auditEvents.length === 0 ? <p className="text-xs">{t.common.empty}</p> : (
+              <ol className="space-y-3 text-xs">
+                {auditEvents.map(ev => (
+                  <li key={ev.id} className="border-l border-slate-200 dark:border-white/15 pl-3 space-y-1">
+                    <div>{formatTime(ev.createdAt)} · @{ev.username || '—'} · {ev.tokenName || ''}</div>
+                    <div>
+                      {ev.verb} · {ev.resource}{ev.name ? `/${ev.name}` : ''} ·
+                      {ev.denied ? (lang === 'zh' ? '已拦截' : 'Blocked')
+                        : ev.statusCode >= 400 ? (lang === 'zh' ? '失败' : 'Failed')
+                        : ev.statusCode > 0 ? (lang === 'zh' ? '已响应' : 'Responded')
+                        : (lang === 'zh' ? '结果未记录' : 'Result not recorded')} {ev.statusCode || ''}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         </div>
       )}
 

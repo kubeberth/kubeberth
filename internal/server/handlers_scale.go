@@ -156,17 +156,17 @@ func (s *Server) handleFirstBootSetup(w http.ResponseWriter, r *http.Request) {
 
 type BootstrapJob struct {
 	mu          sync.Mutex
-	ID          string    `json:"id"`
-	Mode        string    `json:"mode"` // local | ssh
-	ClusterName string    `json:"clusterName"`
-	Env         string    `json:"env"`
-	TargetHost  string    `json:"targetHost"`
-	Status      string    `json:"status"` // running | succeeded | failed
-	Step        string    `json:"step"`
-	Logs        []string  `json:"logs"`
-	ClusterID   string    `json:"clusterId,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	StartedAt   time.Time `json:"startedAt"`
+	ID          string     `json:"id"`
+	Mode        string     `json:"mode"` // local | ssh
+	ClusterName string     `json:"clusterName"`
+	Env         string     `json:"env"`
+	TargetHost  string     `json:"targetHost"`
+	Status      string     `json:"status"` // running | succeeded | failed
+	Step        string     `json:"step"`
+	Logs        []string   `json:"logs"`
+	ClusterID   string     `json:"clusterId,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	StartedAt   time.Time  `json:"startedAt"`
 	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
 }
 
@@ -222,6 +222,7 @@ func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
+		k8s.BootstrapSources
 		Mode             string `json:"mode"` // local | ssh
 		ClusterName      string `json:"clusterName"`
 		Env              string `json:"env"`
@@ -236,6 +237,10 @@ func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Requ
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := req.BootstrapSources.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -297,7 +302,7 @@ func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Requ
 	bootstrapJobs[job.ID] = job
 	bootstrapJobsMu.Unlock()
 
-	go s.runClusterBootstrapJob(job, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword, req.SSHPrivateKey, chinaMirror, withEnvoy, pubHost)
+	go s.runClusterBootstrapJob(job, req.SSHHost, req.SSHPort, req.SSHUser, req.SSHPassword, req.SSHPrivateKey, chinaMirror, withEnvoy, pubHost, req.BootstrapSources)
 
 	writeJSON(w, http.StatusAccepted, job.snapshot())
 }
@@ -318,7 +323,7 @@ func (s *Server) handleGetClusterBootstrapJob(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, job.snapshot())
 }
 
-func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPort int, sshUser, sshPass, sshKey string, chinaMirror, withEnvoy bool, publicHost string) {
+func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPort int, sshUser, sshPass, sshKey string, chinaMirror, withEnvoy bool, publicHost string, sources k8s.BootstrapSources) {
 	finish := func(status, errMsg string) {
 		now := time.Now().UTC()
 		job.mu.Lock()
@@ -409,26 +414,10 @@ func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPo
 		}
 	}
 
-	// Step 1: China containerd registry mirrors (docker.m.daocloud.io FIRST for large Envoy blobs!)
+	// Step 1: Configure mirrors only for a fresh cluster without registry settings.
 	if chinaMirror {
-		job.setStep("Step 1/5: Writing China containerd mirrors (/etc/rancher/k3s/registries.yaml)")
-		mirrorScript := `mkdir -p /etc/rancher/k3s && cat <<'EOF' > /etc/rancher/k3s/registries.yaml
-mirrors:
-  "docker.io":
-    endpoint:
-      - "https://docker.m.daocloud.io"
-      - "https://docker.1ms.run"
-  "registry.k8s.io":
-    endpoint:
-      - "https://k8s.m.daocloud.io"
-  "gcr.io":
-    endpoint:
-      - "https://gcr.m.daocloud.io"
-  "ghcr.io":
-    endpoint:
-      - "https://ghcr.m.daocloud.io"
-EOF
-echo "Configured docker.m.daocloud.io + docker.1ms.run mirrors."`
+		job.setStep("Step 1/5: Checking fresh-cluster China containerd mirrors")
+		mirrorScript := k8s.ChinaRegistryBootstrapScript()
 		if _, err := runCmd(mirrorScript); err != nil {
 			finish("failed", fmt.Sprintf("write mirrors failed: %v", err))
 			return
@@ -437,25 +426,15 @@ echo "Configured docker.m.daocloud.io + docker.1ms.run mirrors."`
 
 	// Step 2: Install k3s (--disable traefik so Gateway API owns port 80/443 cleanly)
 	job.setStep("Step 2/5: Checking / installing lightweight k3s (--disable traefik)")
-	k3sInstall := "curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='--disable traefik' sh -"
-	if chinaMirror {
-		k3sInstall = "curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | INSTALL_K3S_MIRROR=cn INSTALL_K3S_EXEC='--disable traefik' sh -"
-	}
-	checkAndInstall := fmt.Sprintf(`if [ -f /etc/rancher/k3s/k3s.yaml ] || [ -f /etc/rancher/rke2/rke2.yaml ]; then
-  echo "Existing Kubernetes cluster detected; skipping k3s binary installation."
-else
-  %s
-fi`, k3sInstall)
+	checkAndInstall := k8s.K3sBootstrapScript(chinaMirror)
 	if _, err := runCmd(checkAndInstall); err != nil {
 		finish("failed", fmt.Sprintf("k3s install failed: %v", err))
 		return
 	}
 
 	// Step 3: Install Gateway API v1.2.1 Experimental CRDs
-	job.setStep("Step 3/5: Installing Kubernetes Gateway API v1.2.1 Experimental CRDs")
-	gwScript := `KC=/etc/rancher/k3s/k3s.yaml
-[ -f /etc/rancher/rke2/rke2.yaml ] && KC=/etc/rancher/rke2/rke2.yaml
-KUBECONFIG=$KC kubectl apply --server-side --force-conflicts -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml`
+	job.setStep("Step 3/5: Checking existing Gateway API CRDs before installation")
+	gwScript, _ := clusterBootstrapManifestScripts(sources)
 	if _, err := runCmd(gwScript); err != nil {
 		finish("failed", fmt.Sprintf("Gateway API CRDs install failed: %v", err))
 		return
@@ -464,18 +443,7 @@ KUBECONFIG=$KC kubectl apply --server-side --force-conflicts -f https://github.c
 	// Step 4: Install Envoy Gateway controller & GatewayClass eg
 	if withEnvoy {
 		job.setStep("Step 4/5: Installing Envoy Gateway v1.2.6 & registering GatewayClass eg")
-		egScript := `KC=/etc/rancher/k3s/k3s.yaml
-[ -f /etc/rancher/rke2/rke2.yaml ] && KC=/etc/rancher/rke2/rke2.yaml
-KUBECONFIG=$KC kubectl apply --server-side --force-conflicts -f https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml
-KUBECONFIG=$KC kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
-KUBECONFIG=$KC kubectl apply -f - <<'EOF'
-apiVersion: gateway.networking.k8s.io/v1
-kind: GatewayClass
-metadata:
-  name: eg
-spec:
-  controllerName: gateway.envoyproxy.io/gatewayclass-controller
-EOF`
+		_, egScript := clusterBootstrapManifestScripts(sources)
 		if _, err := runCmd(egScript); err != nil {
 			finish("failed", fmt.Sprintf("Envoy Gateway install failed: %v", err))
 			return
@@ -621,6 +589,11 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 	if req.Guardrails != nil {
 		guardrails = *req.Guardrails
 	}
+	if err := validateWorkloadGuardrails(guardrails); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	guardrails.EgressPolicyStatus = ""
 	if req.Quota.CPULimit == "" {
 		req.Quota.CPULimit = "2"
 	}
@@ -1088,6 +1061,11 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	if err := validateWorkloadGuardrails(sp.Guardrails); err != nil {
+		writeErr(w, http.StatusBadRequest, "template has invalid workload rules; ask an administrator to update it")
+		return
+	}
+	sp.Guardrails.EgressPolicyStatus = ""
 	if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp); err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("provision sandbox namespace: %v", err))
 		return
@@ -1095,9 +1073,18 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.CreateSpace(r.Context(), sp); err != nil {
 		// Append short random suffix on namespace collision
 		sp.Namespace = nsName + "-" + ext.RandomHex(2)
-		_ = s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp)
+		if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp); err != nil {
+			writeErr(w, http.StatusBadGateway, "provision sandbox namespace failed; retry sandbox creation")
+			return
+		}
 		if err2 := s.store.CreateSpace(r.Context(), sp); err2 != nil {
 			writeErr(w, http.StatusConflict, fmt.Sprintf("create sandbox space failed: %v", err2))
+			return
+		}
+	}
+	if sp.Guardrails.RestrictEgress {
+		if err := s.persistSpaceEgress(r.Context(), cluster, sp); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
 	}
@@ -1205,7 +1192,7 @@ func (s *Server) issueAccessPackForMember(
 		return nil, fmt.Errorf("save token: %w", err)
 	}
 	publicURL := s.resolvePublicURL(r)
-	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken)
+	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,8 +1206,6 @@ func (s *Server) issueAccessPackForMember(
 	}
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
 	skillCtx := openapi.SkillContext{
-		PublicURL:    publicURL,
-		RawToken:     rawToken,
 		Cluster:      cluster,
 		Team:         team,
 		Space:        space,

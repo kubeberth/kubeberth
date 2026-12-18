@@ -23,7 +23,7 @@ interface Props {
 }
 
 export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [showAddCluster, setShowAddCluster] = useState(false);
   const [clForm, setClForm] = useState({ name: '', env: 'dev', description: '', kubeconfig: '' });
@@ -38,6 +38,9 @@ export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => 
     sshPort: 22,
     sshUser: 'root',
     sshPassword: '',
+    githubReleaseProxy: '',
+    gatewayApiSource: '',
+    envoyGatewaySource: '',
     chinaMirror: true,
     withEnvoyGateway: true,
     publicHost: '',
@@ -525,13 +528,32 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={bootForm.chinaMirror} onChange={(e) => setBootForm({ ...bootForm, chinaMirror: e.target.checked })} />
-                    国内镜像加速 (docker.m.daocloud.io + Rancher CN)
+                    {lang === 'zh' ? '国内镜像与 k3s 源（不代理 GitHub 文件）' : 'China image & k3s mirrors (no GitHub file proxy)'}
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={bootForm.withEnvoyGateway} onChange={(e) => setBootForm({ ...bootForm, withEnvoyGateway: e.target.checked })} />
-                    自动安装 Gateway API CRDs + Envoy Gateway (eg)
+                    {lang === 'zh' ? '安装 Gateway API CRDs 与 Envoy Gateway (eg)' : 'Install Gateway API CRDs & Envoy Gateway (eg)'}
                   </label>
                 </div>
+                <fieldset className="min-w-0 space-y-3 rounded-xl border border-slate-200 dark:border-white/10 p-3">
+                  <legend className="px-1 text-xs font-semibold text-slate-800 dark:text-zinc-200">{lang === 'zh' ? '可信安装文件来源（可选）' : 'Trusted manifest sources (optional)'}</legend>
+                  {([
+                    ['githubReleaseProxy', lang === 'zh' ? 'GitHub 发行资源代理前缀' : 'GitHub release proxy prefix', 'https://proxy.example.com'],
+                    ['gatewayApiSource', lang === 'zh' ? 'Gateway API 文件来源' : 'Gateway API manifest source', '/opt/kubeberth/experimental-install.yaml'],
+                    ['envoyGatewaySource', lang === 'zh' ? 'Envoy Gateway 文件来源' : 'Envoy Gateway manifest source', '/opt/kubeberth/envoy-install.yaml'],
+                  ] as const).map(([key, label, placeholder]) => (
+                    <label key={key} className="block min-w-0">
+                      <span className="kb-label">{label}</span>
+                      <input value={bootForm[key]} onChange={e => setBootForm({ ...bootForm, [key]: e.target.value })} placeholder={placeholder} className="kb-input kb-mono w-full min-w-0" autoComplete="off" spellCheck={false} />
+                    </label>
+                  ))}
+                  <p className="text-xs text-slate-600 dark:text-zinc-300 break-words">{lang === 'zh'
+                    ? '代理前缀后追加完整 GitHub URL；单项来源优先，可填内网 HTTP(S) URL 或目标服务器绝对路径（SSH 模式在远端读取）。留空直连 GitHub，不自动切换第三方代理。仅使用管理员信任的清单；URL 禁止凭据、查询参数和片段。'
+                    : 'The proxy prefixes the full GitHub URL. Explicit sources override it: use an internal HTTP(S) URL or absolute target-host path (remote host for SSH). Empty means direct GitHub, with no third-party fallback. Use only administrator-trusted manifests; URLs must have no credentials, query or fragment.'}</p>
+                  <p className="text-xs text-slate-600 dark:text-zinc-300">{lang === 'zh'
+                    ? '连接超时 15 秒，单次下载最多 180 秒。失败即停止；请检查可信代理，或手动复制文件到目标机后重试。国内镜像不替代文件代理，已有集群与镜像配置保持不变；不兼容的既有 Gateway CRD 须由管理员手动处理。'
+                    : 'Connect timeout: 15s; download limit: 180s. Failure stops bootstrap: check your trusted proxy or copy files to the target and retry. Image mirrors do not proxy files. Existing cluster/registry settings are preserved; incompatible existing Gateway CRDs require manual administrator action.'}</p>
+                </fieldset>
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setShowBootstrap(false)} className="kb-btn-secondary">{t.common.cancel}</button>
                   <button type="submit" disabled={saving} className="kb-btn-primary">

@@ -38,6 +38,7 @@ const identityCtxKey ctxKey = "kb_identity"
 
 type Config struct {
 	Addr         string
+	AccessPackCA []byte // Public trust anchor for the public endpoint only; never the upstream cluster CA.
 	PublicURL    string
 	Mode         string // control | delivery
 	LoadedBundle *bundle.LoadedBundle
@@ -134,6 +135,7 @@ func (s *Server) setupRoutes() {
 
 			// Usage Dashboard & Real Metrics Time-Series
 			authed.Get("/usage", s.handleUsageSummary)
+			authed.Get("/governance", s.handleGovernance)
 			authed.Get("/metrics/series", s.handleMetricsSeries)
 
 			// Teams
@@ -252,6 +254,7 @@ func (s *Server) setupRoutes() {
 
 			// Audit Timeline & CSV Compliance Export
 			authed.Get("/audit", s.handleListAudit)
+			authed.Get("/audit/task", s.handleAuditTask)
 			authed.Get("/audit/export", s.handleExportAuditCSV)
 
 			// Helm v3 Delivery & Release Center
@@ -902,23 +905,23 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ClusterID        string                  `json:"clusterId"`
-		TeamID           string                  `json:"teamId"`
-		Name             string                  `json:"name"`
-		Namespace        string                  `json:"namespace"`
-		Description      string                  `json:"description"`
-		RegistryID       string                  `json:"registryId"`
-		RegistryURL      string                  `json:"registryUrl"`
-		RegistryUsername string                  `json:"registryUsername"`
-		RegistryPassword string                  `json:"registryPassword"`
-		Quota            store.ResourceQuotaSpec `json:"quota"`
-		Guardrails       *store.SpaceGuardrails  `json:"guardrails"`
-		StrictGuardrails *bool                   `json:"strictGuardrails"`
+		ClusterID         string                  `json:"clusterId"`
+		TeamID            string                  `json:"teamId"`
+		Name              string                  `json:"name"`
+		Namespace         string                  `json:"namespace"`
+		Description       string                  `json:"description"`
+		RegistryID        string                  `json:"registryId"`
+		RegistryURL       string                  `json:"registryUrl"`
+		RegistryUsername  string                  `json:"registryUsername"`
+		RegistryPassword  string                  `json:"registryPassword"`
+		Quota             store.ResourceQuotaSpec `json:"quota"`
+		Guardrails        *store.SpaceGuardrails  `json:"guardrails"`
+		StrictGuardrails  *bool                   `json:"strictGuardrails"`
 		TTLDays           int                     `json:"ttlDays"`
 		AutoSleepSchedule string                  `json:"autoSleepSchedule"`
 		SourceRef         string                  `json:"sourceRef"`
-		Annotations      map[string]string       `json:"annotations"`
-		CreateNamespace  *bool                   `json:"createNamespace"`
+		Annotations       map[string]string       `json:"annotations"`
+		CreateNamespace   *bool                   `json:"createNamespace"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -948,6 +951,11 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	} else if req.StrictGuardrails != nil && !*req.StrictGuardrails {
 		guardrails = store.SpaceGuardrails{}
 	}
+	if err := validateWorkloadGuardrails(guardrails); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	guardrails.EgressPolicyStatus = ""
 	strict := guardrails.BlockDirectPVC || guardrails.BlockDirectExposure || guardrails.BlockHostPath || guardrails.BlockStatefulDelete
 	createNS := true
 	if req.CreateNamespace != nil {
@@ -976,25 +984,25 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sp := &store.Space{
-		ID:               uuid.NewString(),
-		ClusterID:        c.ID,
-		ClusterName:      c.Name,
-		ClusterEnv:       c.Env,
-		TeamID:           req.TeamID,
-		Name:             req.Name,
-		Namespace:        req.Namespace,
-		Description:      strings.TrimSpace(req.Description),
-		RegistryID:       req.RegistryID,
-		RegistryURL:      regURL,
-		Quota:            req.Quota,
-		Guardrails:       guardrails,
+		ID:                uuid.NewString(),
+		ClusterID:         c.ID,
+		ClusterName:       c.Name,
+		ClusterEnv:        c.Env,
+		TeamID:            req.TeamID,
+		Name:              req.Name,
+		Namespace:         req.Namespace,
+		Description:       strings.TrimSpace(req.Description),
+		RegistryID:        req.RegistryID,
+		RegistryURL:       regURL,
+		Quota:             req.Quota,
+		Guardrails:        guardrails,
 		StrictGuardrails:  strict,
 		AutoSleepSchedule: strings.TrimSpace(req.AutoSleepSchedule),
 		TTLExpiresAt:      ttlExp,
-		SourceRef:        strings.TrimSpace(req.SourceRef),
-		Annotations:      req.Annotations,
-		OwnerMemberID:    me.UserID,
-		OwnerUsername:    me.Username,
+		SourceRef:         strings.TrimSpace(req.SourceRef),
+		Annotations:       req.Annotations,
+		OwnerMemberID:     me.UserID,
+		OwnerUsername:     me.Username,
 	}
 
 	if createNS {
@@ -1016,6 +1024,12 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, fmt.Sprintf("create space failed: %v", err))
 		return
 	}
+	if sp.Guardrails.RestrictEgress {
+		if err := s.persistSpaceEgress(r.Context(), c, sp); err != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("submit space egress policy: %v", err))
+			return
+		}
+	}
 	writeJSON(w, http.StatusCreated, sp)
 }
 
@@ -1031,14 +1045,14 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name             string                   `json:"name"`
-		Description      string                   `json:"description"`
-		TeamID           string                   `json:"teamId"`
-		RegistryID       *string                  `json:"registryId"`
-		RegistryURL      string                   `json:"registryUrl"`
-		Quota            *store.ResourceQuotaSpec `json:"quota"`
-		Guardrails       *store.SpaceGuardrails   `json:"guardrails"`
-		StrictGuardrails *bool                    `json:"strictGuardrails"`
+		Name              string                   `json:"name"`
+		Description       string                   `json:"description"`
+		TeamID            string                   `json:"teamId"`
+		RegistryID        *string                  `json:"registryId"`
+		RegistryURL       string                   `json:"registryUrl"`
+		Quota             *store.ResourceQuotaSpec `json:"quota"`
+		Guardrails        *json.RawMessage          `json:"guardrails"`
+		StrictGuardrails  *bool                    `json:"strictGuardrails"`
 		TTLDays           *int                     `json:"ttlDays"`
 		AutoSleepSchedule *string                  `json:"autoSleepSchedule"`
 		SourceRef         *string                  `json:"sourceRef"`
@@ -1086,15 +1100,37 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 			sp.TTLExpiresAt = nil
 		}
 	}
+	previousEgress := sp.Guardrails.RestrictEgress
+	previousEgressStatus := sp.Guardrails.EgressPolicyStatus
 	if req.Guardrails != nil {
-		sp.Guardrails = *req.Guardrails
+		nextGuardrails := sp.Guardrails
+		if err := json.Unmarshal(*req.Guardrails, &nextGuardrails); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid guardrails")
+			return
+		}
+		if err := validateWorkloadGuardrails(nextGuardrails); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		sp.Guardrails = nextGuardrails
+		sp.Guardrails.EgressPolicyStatus = previousEgressStatus
 		sp.StrictGuardrails = sp.Guardrails.BlockDirectPVC || sp.Guardrails.BlockDirectExposure || sp.Guardrails.BlockHostPath || sp.Guardrails.BlockStatefulDelete
 	} else if req.StrictGuardrails != nil {
 		sp.StrictGuardrails = *req.StrictGuardrails
-		if *req.StrictGuardrails {
-			sp.Guardrails = store.DefaultSpaceGuardrails()
-		} else {
-			sp.Guardrails = store.SpaceGuardrails{}
+		sp.Guardrails.BlockDirectPVC = *req.StrictGuardrails
+		sp.Guardrails.BlockDirectExposure = *req.StrictGuardrails
+		sp.Guardrails.BlockHostPath = *req.StrictGuardrails
+		sp.Guardrails.BlockStatefulDelete = *req.StrictGuardrails
+	}
+	if (req.Guardrails != nil || req.StrictGuardrails != nil) && (previousEgress || sp.Guardrails.RestrictEgress || previousEgressStatus == "submission-failed") {
+		c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "space cluster unavailable")
+			return
+		}
+		if err := s.persistSpaceEgress(r.Context(), c, sp); err != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("submit space egress policy: %v", err))
+			return
 		}
 	}
 	if req.SourceRef != nil {
@@ -1279,7 +1315,7 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	publicURL := s.resolvePublicURL(r)
-	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken)
+	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1296,8 +1332,6 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
 	skillCtx := openapi.SkillContext{
-		PublicURL:    publicURL,
-		RawToken:     rawToken,
 		Cluster:      cluster,
 		Team:         team,
 		Space:        space,
@@ -1311,14 +1345,14 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 	zipBytes, _ := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":            tok,
-		"rawToken":         rawToken,
-		"kubeconfigYaml":   kubeconfigYAML,
-		"skillMd":          skillZH,
-		"skillMdEn":        skillEN,
-		"aiAccessPackB64":  base64.StdEncoding.EncodeToString(zipBytes),
-		"openApiUrl":       publicURL + "/openapi/v1",
-		"mcpUrl":           publicURL + "/mcp",
+		"token":           tok,
+		"rawToken":        rawToken,
+		"kubeconfigYaml":  kubeconfigYAML,
+		"skillMd":         skillZH,
+		"skillMdEn":       skillEN,
+		"aiAccessPackB64": base64.StdEncoding.EncodeToString(zipBytes),
+		"openApiUrl":      publicURL + "/openapi/v1",
+		"mcpUrl":          publicURL + "/mcp",
 	})
 }
 
@@ -1377,6 +1411,8 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") { writeErr(w, http.StatusForbidden, "audit permission required"); return }
+	if id := r.URL.Query().Get("taskId"); id != "" && !store.ValidTaskID(id) { writeErr(w, http.StatusBadRequest, "invalid task identifier"); return }
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	teamID := q.Get("teamId")
@@ -1384,6 +1420,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		teamID = me.TeamID
 	}
 	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
+		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: q.Get("onlyDenied") == "true",
 		ClusterID: q.Get("clusterId"),
 		TeamID:    teamID,
 		SpaceID:   q.Get("spaceId"),
