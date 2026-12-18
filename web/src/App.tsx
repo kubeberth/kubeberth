@@ -127,8 +127,8 @@ function Shell() {
   }, []);
 
   useEffect(() => {
-    document.title = `KubeBerth${serverVersion ? ` ${serverVersion}` : ''} · AI-Governed Kubernetes Platform`;
-  }, [serverVersion]);
+    document.title = `KubeBerth${serverVersion ? ` ${serverVersion}` : ''} · ${t.brand.subtitle}`;
+  }, [serverVersion, t.brand.subtitle]);
 
   const loadGlobal = async () => {
     try {
@@ -322,7 +322,6 @@ function Shell() {
                   {serverVersion}
                 </span>}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">{t.brand.subtitle}</div>
             </div>
           </div>
 
@@ -671,8 +670,8 @@ function Shell() {
 
               <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
                 {lang === 'zh'
-                  ? '菜单按「工作区（日常高频）」与「基础设施与治理（低频配置）」分组。按以下 4 步即可 5 分钟走完 AI 安全部署到生产发布闭环：'
-                  : 'Follow these 4 steps to go from bare-metal K8s to AI-governed dev sandboxes and production Helm releases:'}
+                  ? '以下四个步骤介绍集群接入、项目空间、成员接入与应用交付。请根据团队的授权范围和环境配置操作。'
+                  : 'These four steps introduce cluster access, project spaces, member access, and application delivery. Follow your team’s permissions and environment configuration.'}
               </p>
 
               <div className="space-y-3">
@@ -682,8 +681,8 @@ function Shell() {
                     title: lang === 'zh' ? '接入集群与启用网关' : 'Connect Cluster & Gateway',
                     desc:
                       lang === 'zh'
-                        ? '在「集群管理」导入 kubeconfig 或一键 SSH 初始化 k3s；在「插件中心」启用 Envoy Gateway 或离线导入 Zot 私有镜像仓。'
-                        : 'Import a kubeconfig or bootstrap k3s via SSH in Clusters; activate Envoy Gateway or install Zot Registry in Plugins.',
+                        ? '在「集群管理」导入集群配置，或按引导通过 SSH 初始化 k3s；按需在「插件中心」启用 Envoy Gateway 或导入 Zot 镜像仓。'
+                        : 'Import cluster configuration or follow the k3s bootstrap guide in Clusters. Enable Envoy Gateway or import Zot Registry in Plugins as needed.',
                     tab: 'clusters',
                     btn: lang === 'zh' ? '前往集群管理' : 'Open Clusters',
                   },
@@ -692,8 +691,8 @@ function Shell() {
                     title: lang === 'zh' ? '创建空间模板或项目空间' : 'Create Spaces or Templates',
                     desc:
                       lang === 'zh'
-                        ? '给核心业务在「项目空间」建隔离环境（配额 + 密钥保险箱），或到「团队与接入」建空间模板并生成团队邀请码。'
-                        : 'Create isolated Spaces with quotas & Secret Vaults, or create Space Templates + Invite Codes for 100-person self-service.',
+                        ? '在「项目空间」配置配额与密钥引用，或在「团队与接入」设置空间模板和邀请码。'
+                        : 'Configure quotas and secret references in Project Spaces, or set up space templates and invite codes in Teams & Access.',
                     tab: 'teams',
                     btn: lang === 'zh' ? '前往团队与接入' : 'Open Teams & Access',
                   },
@@ -702,8 +701,8 @@ function Shell() {
                     title: lang === 'zh' ? '员工去自助门户领 AI 接入包' : 'Claim AI Access Pack in Portal',
                     desc:
                       lang === 'zh'
-                        ? '产品经理 / 开发者无需管理员账号，打开 /#/portal 输入邀请码一键领取个人 Dev 沙箱、kubeconfig.yaml、SKILL.md 与 MCP JSON。'
-                        : 'Developers & PMs open /#/portal with an invite code (or run `kubeberth login`) to self-vend a guarded Dev Sandbox for Cursor/Claude Code.',
+                        ? '成员使用邀请码加入团队，按已授权模板申请项目空间并领取接入配置；也可使用 kubeberth login 完成命令行接入。'
+                        : 'Members can join with an invite code, request a space from authorized templates, and obtain access configuration. Use kubeberth login for command-line onboarding.',
                     tab: 'portal',
                     btn: lang === 'zh' ? '打开员工自助门户' : 'Open Employee Portal',
                   },
@@ -712,8 +711,8 @@ function Shell() {
                     title: lang === 'zh' ? '发布晋级上生产 & 导出 Helm' : 'Promote to Prod & Export Helm',
                     desc:
                       lang === 'zh'
-                        ? '在「发布晋级」绑定 Dev → Test → Prod 通道，冻结不可变版本、隔离生产密钥、红灯审批上生产，随时 10 秒回滚或导出标准 Helm .tgz。'
-                        : 'Bind Dev → Test → Prod in Releases, cut immutable versions with Vault secret remapping, Red-light approve Prod, or export standard Helm .tgz.',
+                        ? '通过 Dev → Test → Prod 通道推进发布，查看版本快照与审批，按需回滚应用清单或导出 Helm Chart。'
+                        : 'Promote releases through Dev → Test → Prod channels, review snapshots and approvals, and roll back application manifests or export a Helm chart as needed.',
                     tab: 'releases',
                     btn: lang === 'zh' ? '前往发布晋级' : 'Open Releases',
                   },

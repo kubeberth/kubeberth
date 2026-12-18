@@ -76,7 +76,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
   return (
     <div className="min-h-screen kb-canvas-bg relative overflow-hidden flex flex-col">
       {/* Subtle top-right theme + language bar */}
-      <div className="relative z-20 flex items-center justify-between px-6 py-4">
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4">
         <div className="flex items-center gap-2.5">
           <img
             src="/logo.jpg"
@@ -114,10 +114,10 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
         >
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-white/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 text-indigo-700 dark:text-indigo-300">
             <Sparkles className="w-3.5 h-3.5" />
-            AI-Native Kubernetes Governance & Release Platform
+            {t.brand.name}
           </div>
 
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
             {t.login.heroTitle}
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 max-w-xl leading-relaxed">
@@ -154,8 +154,8 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
 
               <g transform="translate(12, 63)">
                 <rect width="106" height="64" rx="12" className="fill-white dark:fill-zinc-900 stroke-slate-200 dark:stroke-white/15" strokeWidth="1.5" />
-                <text x="53" y="28" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[11px] font-semibold">AI / PM Portal</text>
-                <text x="53" y="45" textAnchor="middle" className="fill-slate-400 dark:fill-zinc-500 text-[9px] font-mono">Cursor · CLI</text>
+                <text x="53" y="28" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[11px] font-semibold">{lang === 'zh' ? '编程智能体' : 'Coding Agents'}</text>
+                <text x="53" y="45" textAnchor="middle" className="fill-slate-400 dark:fill-zinc-500 text-[9px] font-mono">Cursor · Claude Code</text>
               </g>
 
               <g transform="translate(215, 55)">
@@ -180,7 +180,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
           </div>
 
           <div className="flex flex-wrap gap-2 text-xs">
-            {[t.login.pill1, t.login.pill2, t.login.pill3].map((p) => (
+            {[t.login.pill1, t.login.pill2, t.login.pill3, t.login.pill4].map((p) => (
               <span
                 key={p}
                 className="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-zinc-300 kb-mono text-[11px]"

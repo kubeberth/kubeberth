@@ -1,6 +1,13 @@
 # KubeBerth
 
-KubeBerth 是一个开源的 Kubernetes 平台。开发者可以在项目空间中部署应用、申请资源。管理员可以分配权限和配额，审批变更，查看操作记录和资源用量。
+**面向编程智能体的 Kubernetes 管控平台**
+
+统一管理编程智能体在 Kubernetes 中的操作权限、资源申请与应用部署。通过安全护栏、审批机制和操作审计，帮助团队掌握智能体的部署行为与资源使用情况。
+
+- **权限管控**：限定集群与项目空间内的授权操作范围，配置工作负载引用规则。
+- **资源管理**：提交和审批资源申请，查看请求量、实际用量与采样覆盖率。
+- **操作审计**：通过任务标识关联变更与审批，查询已有操作记录。
+- **应用交付**：通过发布通道将应用从开发推进到测试及生产，结合审批、快照和回滚管理发布。
 
 开发者可使用 kubectl 部署和排查应用，或通过 MCP 接入 Cursor、Claude Code 等编程助手。脚本可调用 OpenAPI，团队成员也可直接在控制台手工操作。空间规则可限制工作负载引用的 Secret 和 ServiceAccount 名称。
 
@@ -14,7 +21,7 @@ KubeBerth 是一个开源的 Kubernetes 平台。开发者可以在项目空间�
 
 之后，团队可以在资源视图中看这个空间申请了多少存储、Pod 实际使用多少 CPU 和内存，以及哪些卷需要排查。PVC 申请容量不是已用数据量，闲置线索也不会触发自动删除。
 
-[体验审批流程](https://kubeberth.github.io/#demo) · [了解受控操作](https://kubeberth.github.io/guide/guardrail-proxy)
+[观看实机演示](https://kubeberth.github.io/experience#demo-film)（受控 API 与控制台操作） · [体验审批流程](https://kubeberth.github.io/#demo) · [了解受控操作](https://kubeberth.github.io/guide/guardrail-proxy)
 
 ## v1.1.0 正式版
 
@@ -72,7 +79,14 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 ## English
 
-KubeBerth is an open-source Kubernetes platform. Developers can deploy applications and request resources within project spaces. Administrators can assign permissions and quotas, review changes, and inspect operation records and resource usage.
+**Kubernetes Governance for Coding Agents**
+
+Unify the management of coding agents’ permissions, resource requests, and application deployment in Kubernetes. Safety guardrails, approval workflows, and operation auditing help teams understand agents’ deployment actions and resource usage.
+
+- **Permission Control**: define authorized operations within clusters and project spaces, including workload reference rules.
+- **Resource Management**: request and review resource allocations, and inspect requests, actual usage and sampling coverage.
+- **Operation Auditing**: associate changes and approvals through task IDs and inspect recorded operations.
+- **Application Delivery**: promote applications from development to test and production using approvals, snapshots and rollback.
 
 Developers can use kubectl to deploy and troubleshoot applications, or connect coding assistants such as Cursor and Claude Code through MCP. Scripts can call OpenAPI, and team members can use the console directly. Space rules can restrict which Secret and ServiceAccount names workloads may reference.
 

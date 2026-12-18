@@ -1,8 +1,8 @@
 export const zh = {
   brand: {
     name: 'KubeBerth',
-    subtitle: 'AI 管控 K8s 部署平台',
-    tagline: '单静态二进制 · 纯 Go SQLite · Gateway API 原生 · 为 AI 助手与产品经理打造的安全 K8s 治理底座',
+    subtitle: '面向编程智能体的 Kubernetes 管控平台',
+    tagline: '统一管理编程智能体在 Kubernetes 中的操作权限、资源申请与应用部署。通过安全护栏、审批机制和操作审计，帮助团队掌握智能体的部署行为与资源使用情况。',
   },
   nav: {
     coreSection: '工作区',
@@ -56,17 +56,18 @@ export const zh = {
   },
   login: {
     title: '集群管理员登录',
-    desc: '产品经理、开发者与 AI 助手无需控制台账号，直接领取 AI 接入包即可受控部署。',
+    desc: '管理员使用控制台配置授权、审批规则并查看操作记录。',
     username: '管理员账号',
     password: '密码',
     submit: '进入治理控制台',
     signingIn: '验证中...',
     errFailed: '登录失败，请检查账号和密码',
-    heroTitle: '让 AI 与非研发团队安全驾驭 Kubernetes',
-    heroDesc: '无需本地 Docker、不暴露明文密钥、三色分级自动审批与原生 Gateway API 流量闭环。',
-    pill1: '单二进制零 CGO · SQLite/PG/MySQL',
-    pill2: '密钥保险箱盲引用 · 防泄露给大模型',
-    pill3: 'Gateway API 原生 · 绿/黄/红三色风控',
+    heroTitle: '面向编程智能体的 Kubernetes 管控平台',
+    heroDesc: '统一管理编程智能体在 Kubernetes 中的操作权限、资源申请与应用部署。通过安全护栏、审批机制和操作审计，帮助团队掌握智能体的部署行为与资源使用情况。',
+    pill1: '权限管控',
+    pill2: '资源管理',
+    pill3: '操作审计',
+    pill4: '应用交付',
   },
   overview: {
     title: '平台总览',

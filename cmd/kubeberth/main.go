@@ -34,7 +34,7 @@ import (
 func main() {
 	rootCmd := &cobra.Command{
 		Use:   "kubeberth",
-		Short: "KubeBerth - AI-Governed Kubernetes Deployment Platform (Single Static Binary · SQLite/PG/MySQL)",
+		Short: "Kubernetes Governance for Coding Agents",
 	}
 	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
 	if err := rootCmd.Execute(); err != nil {
@@ -460,7 +460,7 @@ EOF`, kcPath)
 				}
 				unitScript := fmt.Sprintf(`mkdir -p /var/lib/kubeberth && cat <<'EOF' > /etc/systemd/system/kubeberth.service
 [Unit]
-Description=KubeBerth AI-Governed Kubernetes Deployment Platform
+Description=KubeBerth - Kubernetes Governance for Coding Agents
 After=network-online.target k3s.service
 Wants=network-online.target
 

@@ -1,8 +1,8 @@
 export const en = {
   brand: {
     name: 'KubeBerth',
-    subtitle: 'AI Kubernetes Platform',
-    tagline: 'Single Static Binary · Pure-Go SQLite · Native Gateway API · Safe Kubernetes Governance for AI & Product Teams',
+    subtitle: 'Kubernetes Governance for Coding Agents',
+    tagline: 'Unify the management of coding agents’ permissions, resource requests, and application deployment in Kubernetes. Safety guardrails, approval workflows, and operation auditing help teams understand agents’ deployment actions and resource usage.',
   },
   nav: {
     coreSection: 'Workspace',
@@ -56,17 +56,18 @@ export const en = {
   },
   login: {
     title: 'Cluster Admin Sign In',
-    desc: 'PMs, developers & AI agents never need console accounts — issue them a scoped AI Access Pack instead.',
+    desc: 'Administrators configure permissions and approvals and review operation records in the console.',
     username: 'Admin Username',
     password: 'Password',
     submit: 'Enter Console',
     signingIn: 'Signing in...',
     errFailed: 'Sign in failed. Please check username and password.',
-    heroTitle: 'Safe Kubernetes Governance for AI & Product Builders',
-    heroDesc: 'Zero local Docker, blind Secret Vault references, tri-color auto-approvals, and pure Kubernetes Gateway API routing.',
-    pill1: 'Single Binary (Zero CGO) · SQLite/PG/MySQL',
-    pill2: 'Secret Vault Blind Ref · Zero LLM Leak',
-    pill3: 'Pure Gateway API · Green/Yellow/Red Risk Control',
+    heroTitle: 'Kubernetes Governance for Coding Agents',
+    heroDesc: 'Unify the management of coding agents’ permissions, resource requests, and application deployment in Kubernetes. Safety guardrails, approval workflows, and operation auditing help teams understand agents’ deployment actions and resource usage.',
+    pill1: 'Permission Control',
+    pill2: 'Resource Management',
+    pill3: 'Operation Auditing',
+    pill4: 'Application Delivery',
   },
   overview: {
     title: 'Platform Overview',
