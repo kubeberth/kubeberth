@@ -734,7 +734,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     if (resp.status === 401 && path !== '/auth/login') {
       localStorage.removeItem('kb_token');
     }
-    throw new Error(data?.error || `HTTP ${resp.status}`);
+    throw Object.assign(new Error(data?.error || `HTTP ${resp.status}`), { status: resp.status });
   }
   return data as T;
 }

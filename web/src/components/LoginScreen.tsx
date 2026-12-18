@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Globe, Moon, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
+import { ArrowRight, Globe, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { api, Identity } from '../api';
@@ -21,7 +21,8 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
   const [displayName, setDisplayName] = useState('平台管理员');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [err, setErr] = useState('');
+  const [err, setErr] = useState<'' | 'auth' | 'network' | 'unavailable' | 'setup' | 'short' | 'mismatch'>('');
+  const errorText = err === 'auth' ? t.login.errFailed : err === 'network' ? t.login.errNetwork : err === 'unavailable' ? t.login.errUnavailable : err === 'setup' ? t.login.errSetup : err === 'short' ? t.setup.errShort : err === 'mismatch' ? t.setup.errMismatch : '';
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -39,11 +40,11 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
     setErr('');
     if (initialized === false) {
       if (password.length < 6) {
-        setErr(t.setup.errShort);
+        setErr('short');
         return;
       }
       if (password !== confirmPassword) {
-        setErr(t.setup.errMismatch);
+        setErr('mismatch');
         return;
       }
       setLoading(true);
@@ -52,7 +53,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
         localStorage.setItem('kb_token', res.token);
         onSuccess(res.user, res.token);
       } catch (e: any) {
-        setErr(e.message || t.login.errFailed);
+        setErr(e instanceof TypeError ? 'network' : 'setup');
       } finally {
         setLoading(false);
       }
@@ -65,7 +66,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
       localStorage.setItem('kb_token', res.token);
       onSuccess(res.user, res.token);
     } catch (e: any) {
-      setErr(e.message || t.login.errFailed);
+      setErr(e instanceof TypeError ? 'network' : e?.status === 401 || e?.status === 403 ? 'auth' : 'unavailable');
     } finally {
       setLoading(false);
     }
@@ -112,11 +113,6 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
           transition={{ duration: 0.45, ease: 'easeOut' }}
           className="lg:col-span-7 space-y-6"
         >
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-white/80 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 text-indigo-700 dark:text-indigo-300">
-            <Sparkles className="w-3.5 h-3.5" />
-            {t.brand.name}
-          </div>
-
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
             {t.login.heroTitle}
           </h1>
@@ -154,27 +150,27 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
 
               <g transform="translate(12, 63)">
                 <rect width="106" height="64" rx="12" className="fill-white dark:fill-zinc-900 stroke-slate-200 dark:stroke-white/15" strokeWidth="1.5" />
-                <text x="53" y="28" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[11px] font-semibold">{lang === 'zh' ? '编程智能体' : 'Coding Agents'}</text>
-                <text x="53" y="45" textAnchor="middle" className="fill-slate-400 dark:fill-zinc-500 text-[9px] font-mono">Cursor · Claude Code</text>
+                <text x="53" y="28" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '编程智能体' : 'Coding Agents'}</text>
+                <text x="53" y="45" textAnchor="middle" className="fill-slate-400 dark:fill-zinc-500 text-[8px] font-mono">{lang === 'zh' ? '工具调用' : 'Tool calls'}</text>
               </g>
 
               <g transform="translate(215, 55)">
                 <rect width="130" height="80" rx="14" className="fill-indigo-50/90 dark:fill-indigo-500/15 stroke-indigo-400/70" strokeWidth="1.5" />
-                <text x="65" y="30" textAnchor="middle" className="fill-indigo-700 dark:fill-indigo-300 text-[12px] font-bold">KubeBerth Proxy</text>
-                <text x="65" y="47" textAnchor="middle" className="fill-slate-600 dark:fill-zinc-400 text-[9px] font-mono">Guardrails · Vault</text>
-                <text x="65" y="63" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">🟢 / 🟡 / 🔴 Policy</text>
+                <text x="65" y="30" textAnchor="middle" className="fill-indigo-700 dark:fill-indigo-300 text-[12px] font-bold">KubeBerth</text>
+                <text x="65" y="47" textAnchor="middle" className="fill-slate-600 dark:fill-zinc-400 text-[9px] font-mono">{lang === 'zh' ? '权限检查' : 'Permission checks'}</text>
+                <text x="65" y="63" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">{lang === 'zh' ? '资源审批' : 'Resource approval'}</text>
               </g>
 
               <g transform="translate(455, 18)">
                 <rect width="132" height="62" rx="12" className="fill-white dark:fill-zinc-900 stroke-emerald-400/70" strokeWidth="1.5" />
-                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[11px] font-semibold">Gateway API</text>
-                <text x="66" y="44" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">Envoy · HTTPRoute</text>
+                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '应用部署' : 'Application Deployment'}</text>
+                <text x="66" y="44" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">{lang === 'zh' ? '项目空间' : 'Project Spaces'}</text>
               </g>
 
               <g transform="translate(455, 110)">
                 <rect width="132" height="62" rx="12" className="fill-white dark:fill-zinc-900 stroke-amber-400/70" strokeWidth="1.5" />
-                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[11px] font-semibold">Release & Helm</text>
-                <text x="66" y="44" textAnchor="middle" className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono">Dev → Test → Prod</text>
+                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '操作审计' : 'Operation Auditing'}</text>
+                <text x="66" y="44" textAnchor="middle" className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono">{lang === 'zh' ? '变更与审批记录' : 'Changes & approvals'}</text>
               </g>
             </svg>
           </div>
@@ -216,9 +212,9 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
                 </div>
               )}
 
-              {err && (
-                <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-xl p-3">
-                  {err}
+              {errorText && (
+                <div role="alert" className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-xl p-3">
+                  {errorText}
                 </div>
               )}
 
