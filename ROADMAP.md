@@ -1,0 +1,61 @@
+# KubeBerth Roadmap
+
+[简体中文](#路线图) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot)
+
+KubeBerth is for Kubernetes teams giving AI agents a role in application delivery. The test is whether an agent can finish a task with scoped access while the team retains control of production decisions and can verify the outcome.
+
+## Available in the public beta
+
+[0.1 Beta 1](https://kubeberth.github.io/en/guide/changelog) provides revocable space grants, a kubectl proxy, resource requests via MCP and OpenAPI, and task-level audit records. Teams can set up release tracks, sign off tests, review production releases and restore configuration. See the [field test](https://kubeberth.github.io/en/guide/field-test) for coverage.
+
+## Under evaluation
+
+| Question | Evidence we look for |
+| --- | --- |
+| Can the agent resume after approval? | The agent checks the original request, verifies the resource and completes a real write and read. An audit outage produces clear guidance. |
+| How can a ready replica still leave users stranded? | The console distinguishes workload readiness, Service backends and application checks. A changed endpoint set requires a fresh observation. |
+| Did we test this version? | The sign-off check uses deployed objects, image references and readiness. Earlier evidence cannot stand in for a replaced workload. |
+| Can operations recover the service? | A human reviews the objects in scope and restores their configuration. Reading the original orders checks the retained volume separately. |
+
+The [film](https://kubeberth.github.io/en/experience#demo-film) and [team pilot guide](https://kubeberth.github.io/en/guide/pilot) show a development build. Check the release notes for capabilities in a particular download.
+
+## Priorities for later trials
+
+1. **Controlled access.** Test isolated agent workspaces. Give administrators a way to review independent credentials, network reachability, Kubernetes permissions and platform policy together.
+2. **Identity and evidence.** Improve the link between a member, access grant, client session and recorded result. Caller-supplied task IDs alone cannot establish who wrote a prompt.
+3. **Resumable requests.** Compare how clients handle a denial, request lookup, uncertain outcomes and revoked grants. Avoid duplicate work.
+4. **Delivery boundaries.** Verify artifact identity, approval evidence and recovery. Keep existing CI and GitOps tools and identify the system responsible for writes in each environment.
+
+These are priorities without committed release dates. General-purpose pipelines, autonomous production operations and multi-agent orchestration are outside the current scope.
+
+[Share pilot feedback](https://github.com/kubeberth/kubeberth/issues) with the version, role, redacted steps and expected and observed results. Omit access packs, raw logs and sensitive configuration.
+
+## 路线图
+
+KubeBerth 面向已经使用 Kubernetes、准备让 AI Agent 参与开发和交付的团队。我们优先验证开发者能否用有限的授权把任务做完，团队又能否查清谁批准了什么、实际发生了什么、出现问题如何恢复。
+
+### 当前公开测试版
+
+[0.1 Beta 1](https://kubeberth.github.io/guide/changelog) 支持按空间签发与撤销授权、通过代理使用 kubectl、通过 MCP 或 OpenAPI 申请资源、按任务核对审计记录。团队可以建立发布通道，完成验收、生产审批和人工配置恢复。完整范围见[测试记录](https://kubeberth.github.io/guide/field-test)。
+
+### 正在验证
+
+| 团队遇到的问题 | 如何判断改进有效 |
+| --- | --- |
+| 审批后，Agent 能否继续原任务 | 使用同一申请单检查进度，验证资源可用，完成真实写入与读回。审计不可用时给出明确下一步 |
+| 副本就绪，用户却用不了服务 | 区分副本、服务后端和业务访问。配置变化后要求重新验证 |
+| 测试验收与实际版本不一致 | 核对部署对象、镜像与测试就绪状态，旧版本不能替当前对象完成验收 |
+| 运维能否接手异常 | 预览影响范围，复核后执行恢复，重新读取原订单，区分配置与数据恢复 |
+
+[订单演练](https://kubeberth.github.io/experience#demo-film)和[团队试点手册](https://kubeberth.github.io/guide/pilot)展示开发构建的验证过程。公开安装包的行为以对应的版本说明为准。
+
+### 后续重点
+
+1. **受控入口**。验证隔离的 Agent 工作区部署方式，让管理员能核对独立凭据、网络可达范围、集群原生授权与平台策略。
+2. **身份与审计**。进一步关联发起成员、授权、客户端会话与执行证据。现有任务标识由调用方提供，不足以证明具体提示词作者。
+3. **可恢复的申请流程**。跨客户端核对拒绝原因、原单查询、结果不确定和授权撤销的处理，避免重复申请或重复操作。
+4. **交付边界**。优先验证制品一致性、审批证据和恢复结果。已有 GitOps 或 CI 流程的团队应明确每个环境由谁写入，沿用现有工具。
+
+本页说明优先级。后续项目尚无固定发布日期。我们暂不扩展通用流水线、自动生产运维和多 Agent 编排。
+
+[反馈试点问题](https://github.com/kubeberth/kubeberth/issues)时，请附版本、角色、脱敏步骤、预期与实际结果。请勿公开接入包、原始日志或敏感配置。

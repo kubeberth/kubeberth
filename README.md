@@ -19,7 +19,13 @@
 
 在开发空间，若单次自动审批上限是 10 GiB，且配额充足、存储可供应，申请 5 GiB 可由策略自动处理，20 GiB 则需要审核。审批通过后，采用延迟绑定的卷可能仍在等第一个工作负载。工作台展示交付进度、待办与近期操作，申请容量、实际 CPU 和内存、采样覆盖率在资源管理里查看。
 
-[查看实机演示](https://kubeberth.github.io/experience#demo-film) · [模拟审批流程](https://kubeberth.github.io/#demo) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy)
+[![观看订单服务演练，副本就绪，服务为何中断？](https://kubeberth.github.io/media/orders.zh.webp)](https://kubeberth.github.io/experience#demo-film)
+
+[观看中文演练 · 2:55](https://kubeberth.github.io/experience#demo-film) · [示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [路线图](./ROADMAP.md#路线图)
+
+视频回放了隔离环境中的 Codex 工具调用与团队审批操作，包含开发版的就绪复核和业务验证记录。当前下载版本的覆盖范围见 [Beta 1 实机记录](https://kubeberth.github.io/guide/field-test)。
+
+[模拟审批流程](https://kubeberth.github.io/#demo) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy)
 
 ## 生产保护与恢复范围
 
@@ -95,6 +101,10 @@ Give developers a scoped way to deploy in development, request resources and res
 - In v0.1.0-beta.1, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
 - Test with an isolated cluster and review permissions before handling sensitive workloads. Configuration restores exclude persistent data, databases, secrets and routes.
 - Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space. They cannot prove who authored a prompt.
+
+[Watch the English demo · 2:29](https://kubeberth.github.io/en/experience#demo-film) · [Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Roadmap](./ROADMAP.md)
+
+The film replays Codex calls and human approvals from an isolated trial. It includes development-build checks for readiness and operator verification. See [Beta 1 field test results](https://kubeberth.github.io/en/guide/field-test) for the current download.
 
 [First deployment](https://kubeberth.github.io/en/guide/first-deployment) · [Installation](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Deployment checks](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v0.1.0-beta.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.1)
 
