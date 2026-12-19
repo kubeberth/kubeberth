@@ -51,7 +51,7 @@ if u.startswith('https://api.github.com/') and ('/releases/latest' in u or '/rel
     if s=='api_duplicate': assets.append(assets[0])
     if s=='api_wrong_tag': tag='v9.9.9'
     if s=='api_bad_json': out.write_text('<html>blocked</html>'); sys.exit(0)
-    out.write_text(json.dumps({'tag_name':tag,'draft':False,'prerelease':s=='api_rc','assets':assets}))
+    out.write_text(json.dumps({'tag_name':tag,'draft':False,'prerelease':s=='api_rc' or ('-beta.' in tag and s!='api_beta_stable'),'assets':assets}))
 else:
     assert 'Accept: application/octet-stream' in a
     if u.endswith('sha256sums.txt') or u.endswith('/assets/2'):
@@ -91,6 +91,25 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('simulated transport failure',result.stderr)
         if not success: self.assertEqual((self.install/'kubeberth').read_bytes(),b'old installation')
         return result
+
+    def test_beta_default_uses_the_published_tag(self):
+        tag = 'v0.1.0-beta.1'
+        self.env.pop('KUBEBERTH_VERSION', None)
+        for script in INSTALLERS:
+            for scenario, settings, expected in (
+                ('direct', {}, f'github.com/kubeberth/kubeberth/releases/download/{tag}/'),
+                ('api_forced', {'KUBEBERTH_DOWNLOAD_MODE':'api'}, f'/releases/tags/{tag}'),
+                ('direct', {'KUBEBERTH_RELEASE_BASE':'https://mirror.example/releases'}, f'mirror.example/releases/{tag}/'),
+            ):
+                with self.subTest(script=script, scenario=scenario, expected=expected):
+                    if self.log.exists():
+                        self.log.unlink()
+                    self.run_script(script, scenario, **settings)
+                    requests = self.log.read_text()
+                    self.assertIn(expected, requests)
+                    self.assertNotIn('/latest', requests)
+                    (self.install/'kubeberth').write_bytes(b'old installation')
+            self.run_script(script, 'api_beta_stable', success=False, KUBEBERTH_DOWNLOAD_MODE='api')
 
     def test_network_success_paths(self):
         for script in INSTALLERS:

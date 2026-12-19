@@ -1,12 +1,12 @@
 export const en = {
   brand: {
     name: 'KubeBerth',
-    subtitle: 'Kubernetes Governance for Coding Agents',
-    tagline: 'Unify the management of coding agents’ permissions, resource requests, and application deployment in Kubernetes. Safety guardrails, approval workflows, and operation auditing help teams understand agents’ deployment actions and resource usage.',
+    subtitle: 'Kubernetes Governance and Application Delivery for AI Agents',
+    tagline: 'Give agents scoped access to development spaces. Review resource requests, approve production releases and trace changes made through KubeBerth.',
   },
   nav: {
     coreSection: 'Workspace',
-    infraSection: 'Infrastructure & Governance',
+    infraSection: 'Platform',
     extensionsSection: 'Extensions',
     moreExtensions: 'More Plugins',
     overview: 'Overview',
@@ -14,7 +14,7 @@ export const en = {
     releases: 'Releases',
     approvals: 'Approvals',
     portal: 'Employee Portal',
-    pools: 'Resources & Gateway',
+    pools: 'Resources',
     clusters: 'Clusters',
     teams: 'Teams & Access',
     plugins: 'Plugins',
@@ -65,7 +65,7 @@ export const en = {
     errNetwork: 'Unable to connect. Check your network and try again.',
     errUnavailable: 'Sign-in is temporarily unavailable. Please try again later.',
     errSetup: 'Setup is temporarily unavailable. Please try again later.',
-    heroTitle: 'Kubernetes Governance for Coding Agents',
+    heroTitle: 'Kubernetes Governance and Application Delivery for AI Agents',
     heroDesc: 'Set project permissions and quotas, review resource requests and production releases, and inspect change records.',
     pill1: 'Permission Control',
     pill2: 'Resource Management',

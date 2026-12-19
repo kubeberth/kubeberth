@@ -28,6 +28,13 @@ export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => 
   const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
   const envLabel = (env: string) => (zh ? environments[env] || env : env) || (zh ? '未指定' : 'Unspecified');
   const statusLabels: Record<string, string> = { connected: '已连接', disconnected: '已断开', error: '连接异常', pending: '连接中' };
+  const gatewayLabels = new Map([
+    ['gateway-api', zh ? 'Kubernetes Gateway API（标准）' : 'Kubernetes Gateway API (Standard)'],
+    ['envoy-gateway', 'Envoy Gateway (Gateway API)'],
+    ['kong', 'Kong Gateway (Gateway API)'],
+    ['istio', 'Istio Gateway (Gateway API)'],
+    ['traefik', 'Traefik / APISIX (Gateway API)'],
+  ]);
 
   const [showAddCluster, setShowAddCluster] = useState(false);
   const [clForm, setClForm] = useState({ name: '', env: 'dev', description: '', kubeconfig: '' });
@@ -178,7 +185,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
           const pol = c.poolConfig?.approvalPolicy;
           const manual = pol?.requireManualForNonDev && c.env?.toLowerCase() !== 'dev';
           return (
-            <SpotlightCard key={c.id} className="p-4">
+            <SpotlightCard key={c.id} className="kb-cluster-row p-5">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -205,18 +212,12 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 dark:text-zinc-300 bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 rounded-xl p-3">
                   <div className="space-y-1">
                     <h4 className="font-semibold">{zh ? '网关' : 'Gateway'}</h4>
-                    <p>{c.poolConfig?.gatewayPlugin
-                      ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${c.poolConfig.gatewayPlugin}`
+                    <p>{c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin!=='none'
+                      ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${gatewayLabels.get(c.poolConfig.gatewayPlugin) ?? c.poolConfig.gatewayPlugin}`
                       : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
-                    {clusters.length === 1 ? (
-                      <a href="#/plugins" className="inline-block text-xs text-indigo-700 dark:text-indigo-300 hover:underline">
-                        {zh ? '查看网关探测结果' : 'View gateway detection results'}
-                      </a>
-                    ) : (
-                      <p className="text-xs text-slate-500 dark:text-zinc-400">
-                        {zh ? '在插件中心选择该集群，查看网关探测结果。' : 'Select this cluster in Plugins to check its gateway.'}
-                      </p>
-                    )}
+                    <a href={'#/plugins?cluster='+encodeURIComponent(c.id)} className="kb-text-link">
+                      {zh?'查看网关探测结果':'View gateway detection results'} →
+                    </a>
                   </div>
                   <div className="space-y-1">
                     <h4 className="font-semibold">{zh ? '审批规则' : 'Approval rules'}</h4>
@@ -319,7 +320,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{zh ? '网关名称' : 'Gateway name'}</label>
                 <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
@@ -386,7 +387,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <ShieldCheck className="w-4 h-4" />
                 {t.clusters.policyTitle}
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="kb-label">{t.clusters.policyStorageGi}</label>
                   <input
@@ -517,7 +518,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     {copiedCmd ? t.common.copied : t.common.copy}
                   </button>
                 </details>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="kb-label">{zh ? '安装方式' : 'Deployment method'}</label>
                     <select
@@ -539,7 +540,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     </select>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="kb-label">{zh ? '集群名称 *' : 'Cluster name *'}</label>
                     <input required value={bootForm.clusterName} onChange={(e) => setBootForm({ ...bootForm, clusterName: e.target.value })} className="kb-input" />
@@ -647,7 +648,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
               </button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{zh ? '集群名称' : 'Cluster name'}</label>
                 <input required value={clForm.name} onChange={(e) => setClForm({ ...clForm, name: e.target.value })} className="kb-input" placeholder="staging-k8s" />

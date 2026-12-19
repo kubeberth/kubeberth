@@ -1,8 +1,8 @@
 export const zh = {
   brand: {
     name: 'KubeBerth',
-    subtitle: '面向 AI 编程助手的 Kubernetes 操作治理与应用交付平台',
-    tagline: '团队成员用编程助手部署应用，负责人在控制台管理权限、审批资源申请并查看发布记录。',
+    subtitle: '面向 AI Agent 的 Kubernetes 管控与应用交付平台',
+    tagline: '为 AI Agent 分配开发空间和操作权限。团队可审批资源申请、核对生产发布，追溯经平台执行的变更。',
   },
   nav: {
     coreSection: '工作区',
@@ -65,7 +65,7 @@ export const zh = {
     errNetwork: '网络连接失败，请检查网络后重试。',
     errUnavailable: '暂时无法登录，请稍后重试。',
     errSetup: '暂时无法完成初始化，请稍后重试。',
-    heroTitle: '面向 AI 编程助手的 Kubernetes 操作治理与应用交付平台',
+    heroTitle: '面向 AI Agent 的 Kubernetes 管控与应用交付平台',
     heroDesc: '开发者在自己的工具中部署应用，负责人在控制台审批资源申请和生产发布。',
     pill1: '团队权限',
     pill2: '资源管理',

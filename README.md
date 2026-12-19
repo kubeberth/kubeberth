@@ -1,30 +1,32 @@
 # KubeBerth
 
-**面向 AI 编程助手的 Kubernetes 操作治理与应用交付平台**
+[0.1 测试版 · v0.1.0-beta.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1)　建议先在独立开发环境试用。当前没有正式版。
 
-开发者可以用本地编程助手更新测试应用、申请存储并检查部署结果。管理员决定哪个团队能操作哪些空间、哪些请求需要人工审批，生产变更由人复核。开发工具无需持有集群管理员凭据。
+**面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
-[官网](https://kubeberth.github.io/) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [国内安装](https://kubeberth.github.io/guide/china-install) · [生产应用](https://kubeberth.github.io/guide/production) · [English](#english)
+无需授予集群管理员权限，Codex、Claude Code 等编程智能体就能在指定的 Kubernetes 空间内部署应用、申请资源和检查结果。团队可审批生产发布，追溯经 KubeBerth 执行的变更。
+
+[官网](https://kubeberth.github.io/) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [国内安装](https://kubeberth.github.io/guide/china-install) · [生产应用](https://kubeberth.github.io/guide/production) · [English](#english)
 
 ## 从一次受控部署开始
 
 | 任务 | KubeBerth 怎么处理 | 如何确认结果 |
 | --- | --- | --- |
-| 开发者通过 MCP、kubectl 或 OpenAPI 部署 | 按授权检查集群、命名空间、操作和工作负载限制 | 用受限身份查看实例，核对操作审计 |
-| 助手需要一块数据盘 | 直接创建受限时返回申请路径。按配额及策略自动处理或交给人工审批 | 用申请编号查询卷名，挂载后确认绑定和服务响应 |
+| 开发者用 MCP 确认权限，通过受控的 kubectl 部署 | 按授权检查集群、命名空间、操作和工作负载限制 | 用受限身份查看实例，核对操作审计 |
+| Agent 需要一块数据盘 | 直接创建受限时返回申请路径。按配额及策略自动处理或交给人工审批 | 用申请编号查询卷名，挂载后确认绑定和服务响应 |
 | 团队准备上线 | 从开发空间创建版本，检查差异、测试验收，再申请生产发布 | 核对实际镜像、就绪副本和业务访问 |
 | 值班人员接手生产 | 在控制台预览滚动重启、调整副本或恢复范围，填写原因并按权限执行 | 对照审核人、操作结果和当前状态，验证实际服务 |
 
-在开发空间，若单次自动审批上限是 10 GiB，且配额充足、存储可供应，申请 5 GiB 可由策略自动处理，20 GiB 则需要审核。审批通过后，采用延迟绑定的卷可能仍在等第一个工作负载。工作台只提示需要关注的事项，申请容量、实际 CPU 和内存、采样覆盖率在资源管理里查看。
+在开发空间，若单次自动审批上限是 10 GiB，且配额充足、存储可供应，申请 5 GiB 可由策略自动处理，20 GiB 则需要审核。审批通过后，采用延迟绑定的卷可能仍在等第一个工作负载。工作台展示交付进度、待办与近期操作，申请容量、实际 CPU 和内存、采样覆盖率在资源管理里查看。
 
 [查看实机演示](https://kubeberth.github.io/experience#demo-film) · [模拟审批流程](https://kubeberth.github.io/#demo) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy)
 
-## v1.2.0 的生产保护与升级
+## 生产保护与恢复范围
 
 - 发布通道的生产目标、明确指定的生产空间、生产集群内的空间，任一条件命中即受保护。即便与开发共用集群，也不能通过工具代理直接修改生产应用或对整个生产空间设置定时休眠。
 - 管理员和运维可在预览后填写原因执行变更。团队负责人只能在本团队发起此类申请。目标已变化时需重新预览。生产发布仍需人工审批。
 - 配置恢复会重新应用快照中的工作负载、服务和 ConfigMap。空快照无法恢复。数据库、卷数据、密钥、路由和发布后新增的对象需要单独处理。
-- 升级前备份数据并核对生产绑定和现有授权。旧版未完成的生产发布申请缺少变更校验信息，需要驳回后重新提交。详见[升级检查](https://kubeberth.github.io/guide/compatibility)。
+- 在测试环境验证空间绑定、授权和恢复流程，涉及真实数据前先做好独立备份。详见[使用前检查](https://kubeberth.github.io/guide/compatibility)。
 
 **管控范围**　KubeBerth 只治理经过平台的请求。管理员应隔离助手工作区中的独立集群凭据，另行配置集群权限与网络访问。任务标识用于关联同一空间、同一授权下的记录，无法单独证明是谁输入了提示。公网可达性和业务可用性要独立验证。[查看管控边界](https://kubeberth.github.io/guide/control-scope)
 
@@ -36,18 +38,19 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机试用
 
-下载 [CNB 国内发行](https://cnb.cool/kubeberth/releases/-/releases)或 [GitHub 正式版](https://github.com/kubeberth/kubeberth/releases/tag/v1.2.0)，核对同一版本的 SHA256 校验值。下方安装脚本默认跟随稳定版。国内下载与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载 [CNB 国内测试版](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.1) 或 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 
 ```bash
 curl -fsSL https://kubeberth.github.io/install.sh -o install.sh
-sh -n install.sh
-mkdir -p "$HOME/.local/bin"
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v1.2.0 sh ./install.sh
+(printf '%s  install.sh\n' 7e51943d20290f48226dab950bfc009a142eb05e2508aedbe13ea222f4dbca2b | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+sh -n install.sh &&
+mkdir -p "$HOME/.local/bin" &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.1 sh ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 kubeberth version
 ```
 
-示例固定安装 v1.2.0。请先按[安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 PATH 中。
+示例固定安装 v0.1.0-beta.1。请先按[安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 PATH 中。
 
 先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
 
@@ -82,16 +85,18 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 ## English
 
-**Kubernetes governance for coding agents**
+**Kubernetes governance and application delivery for AI agents**
 
-Give developers a scoped way to deploy in development, request resources and resume work after approval. A coding assistant can use MCP, kubectl or OpenAPI without holding cluster administrator credentials. The management console lets people review releases, inspect runtime state and manage production changes.
+Our first public beta is v0.1.0-beta.1. We recommend using a dedicated development environment. There is no stable release yet.
+
+Give developers a scoped way to deploy in development, request resources and resume work after approval. Coding agents can check scope with MCP and deploy via authorized kubectl without cluster administrator credentials. The management console lets people review releases, inspect runtime state and manage production changes.
 
 - If direct storage creation is blocked, request a managed volume. Poll the request, mount the approved claim, then verify binding and application health.
-- In v1.2.0, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
-- Recheck production mappings and existing grants before upgrading. Reject and resubmit pending production releases from earlier versions. Configuration restores exclude persistent data, databases, secrets and routes.
+- In v0.1.0-beta.1, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
+- Test with an isolated cluster and review permissions before handling sensitive workloads. Configuration restores exclude persistent data, databases, secrets and routes.
 - Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space. They cannot prove who authored a prompt.
 
-[Get started](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Upgrades](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v1.2.0](https://github.com/kubeberth/kubeberth/releases/tag/v1.2.0) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases)
+[First deployment](https://kubeberth.github.io/en/guide/first-deployment) · [Installation](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Deployment checks](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v0.1.0-beta.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.1)
 
 ## License
 

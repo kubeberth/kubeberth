@@ -1,18 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  Download,
-  FileDiff,
   GitBranch,
   Lock,
   Package,
   Plus,
   RefreshCw,
   Rocket,
-  RotateCcw,
-  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,13 +20,13 @@ import {
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
 import { isProduction, ProductionReview } from './ProductionReview';
-import { SpotlightCard } from './ui/Primitives';
+import { ReleaseHistory } from './ReleaseHistory';
 
 interface Props {
+  initialTrack?: string;
   canExecute: boolean;
   spaces: Space[];
   teams: Team[];
-  onNavigate: (tab: string) => void;
   onRefreshGlobal: () => void;
 }
 
@@ -57,10 +50,11 @@ function formatSecretMapText(m?: Record<string, string>): string {
     .join('\n');
 }
 
-export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRefreshGlobal, canExecute }) => {
+export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onRefreshGlobal, canExecute }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
   const [tracks, setTracks] = useState<ReleaseTrack[]>([]);
+  const [trackError,setTrackError]=useState(false);
   const [loading, setLoading] = useState(true);
   const [errMsg, setErrMsg] = useState('');
   const [toast, setToast] = useState('');
@@ -126,8 +120,10 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
     try {
       const res = await api.listReleaseTracks();
       setTracks(res.items || []);
-    } catch (e: any) {
-      setErrMsg(e.message);
+      setTrackError(false);
+    } catch {
+      setTracks([]);
+      setTrackError(true);
     } finally {
       setLoading(false);
     }
@@ -168,6 +164,7 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
         autoFreezeProd: trackForm.autoFreezeProd,
       });
       setShowTrackModal(false);
+      if (initialTrack) window.location.hash='#/releases';
       onRefreshGlobal();
       await load();
       showToast(zh ? '已创建发布通道。' : 'Release Track created');
@@ -281,6 +278,7 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
       : `Delete release track "${tr.name}" and all of its release records? This cannot be undone.`)) return;
     try {
       await api.deleteReleaseTrack(tr.id);
+      if (initialTrack===tr.id) window.location.hash='#/releases';
       onRefreshGlobal();
       await load();
     } catch (e: any) {
@@ -323,7 +321,14 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
         </div>
       )}
 
-      {tracks.length === 0 && !loading ? (
+      {trackError && <p className="kb-soft-message" role="alert">{zh?'未能读取发布通道，请刷新重试。':'Could not load tracks. Please refresh.'}</p>}
+      {initialTrack && !loading && !trackError && <div className="kb-context-filter">
+        <span>{tracks.some(t => t.id === initialTrack)
+          ? (zh?'当前只显示所选通道。':'Showing the selected track.')
+          : (zh?'该通道已不存在或无权查看。':'This track is unavailable or outside your access.')}</span>
+        <a href="#/releases" className="kb-text-link">{zh?'查看全部通道':'Show all tracks'}</a>
+      </div>}
+      {tracks.length === 0 && !loading && !initialTrack && !trackError ? (
         <div className="kb-card p-10 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
             <GitBranch className="w-6 h-6" />
@@ -337,19 +342,16 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
         </div>
       ) : (
         <div className="space-y-6">
-          {tracks.map((tr) => {
+          {tracks.filter(tr => !initialTrack || tr.id === initialTrack).map((tr) => {
             const rels = tr.releases || [];
-            const latestTest = rels.find(r => r.testStatus !== 'pending');
-            const latestProd = rels.find(r => r.prodStatus !== 'pending');
-            const secretMapEntries = Object.entries(tr.prodOverlay?.vaultSecretMap || {});
 
             return (
-              <SpotlightCard key={tr.id} className="p-5">
-                <div className="space-y-4">
+              <section key={tr.id} className="kb-card kb-track-card">
+                <div>
                   {/* Track Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
+                  <div className="kb-track-header">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center flex-wrap gap-2">
                         <GitBranch className="w-4 h-4 text-indigo-500" />
                         <h2 className="text-base font-bold text-slate-900 dark:text-white">{tr.name}</h2>
                         {tr.teamName && (
@@ -358,7 +360,7 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
                           </span>
                         )}
                         {tr.prodFrozen && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-400/25">
+                          <span className="kb-protected-label">
                             <Lock className="w-3 h-3" />
                             {t.releases.frozenBadge}
                           </span>
@@ -390,284 +392,12 @@ export const ReleasesView: React.FC<Props> = ({ spaces, teams, onNavigate, onRef
                     </div>
                   </div>
 
-                  {/* 3-Column Environment Swimlane: Dev -> Test -> Prod */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    {/* Column 1: DEV */}
-                    <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-900/60 p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
-                          1. {t.releases.colDev}
-                        </span>
-                        <span className="text-[11px] kb-mono text-slate-500 dark:text-zinc-400">
-                          {tr.devSpaceName || tr.devSpaceId} (ns/{tr.devNamespace || '?'})
-                        </span>
-                      </div>
-
-                      {rels.length === 0 ? (
-                        <div className="text-xs text-slate-400 dark:text-zinc-500 py-6 text-center">
-                          {zh ? `点击「${t.releases.cutRelease}」保存开发空间中的资源配置。` : `Click "${t.releases.cutRelease}" to snapshot Dev workloads.`}
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {rels.slice(0, 5).map((rel) => (
-                            <div
-                              key={rel.id}
-                              className="p-3 rounded-xl bg-white dark:bg-zinc-950 border border-slate-200/80 dark:border-white/10 space-y-2"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="px-2 py-0.5 text-xs kb-mono font-bold rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                                    {rel.version}
-                                  </span>
-                                  {rel.hasMigration && (
-                                    <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                      {t.releases.migrationBadge}
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[10px] text-slate-400 kb-mono">{formatTime(rel.createdAt)}</span>
-                              </div>
-                              {rel.notes && <div className="text-xs text-slate-600 dark:text-zinc-300">{rel.notes}</div>}
-                              <div className="flex flex-wrap gap-1">
-                                {(rel.images || []).slice(0, 2).map((img) => (
-                                  <span key={img} className="text-[10px] kb-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 truncate max-w-full">
-                                    {img}
-                                  </span>
-                                ))}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                {tr.testSpaceId && (
-                                  <>
-                                    <button
-                                      onClick={() => handleOpenDiff(rel, 'test')}
-                                      disabled={busyId === `diff-${rel.id}-test`}
-                                      className="kb-btn-secondary py-1 px-2 text-[11px]"
-                                    >
-                                      <FileDiff className="w-3 h-3" />
-                                      {t.releases.diffPreview}
-                                    </button>
-                                    <button
-                                      onClick={() => handlePromoteTest(rel)}
-                                      disabled={busyId === `test-${rel.id}`}
-                                      className="kb-btn-primary py-1 px-2 text-[11px]"
-                                    >
-                                      {t.releases.promoteTest}
-                                      <ArrowRight className="w-3 h-3" />
-                                    </button>
-                                  </>
-                                )}
-                                {tr.prodSpaceId && !tr.testSpaceId && !tr.requireTestPass && <>
-                                  <button className="kb-btn-secondary text-xs" onClick={()=>handleOpenDiff(rel,'prod')}>{zh?'查看生产变更':'Production diff'}</button>
-                                  <button className="kb-btn-primary text-xs" onClick={()=>handlePromoteProd(rel)} disabled={busyId!==''||['approval_pending','deployed','rolled_back'].includes(rel.prodStatus)}>{t.releases.promoteProd}</button>
-                                </>}
-                                <button
-                                  onClick={() => handleExportHelm(tr, rel, 'prod')}
-                                  disabled={busyId === `helm-${rel.id}`}
-                                  className="kb-btn-secondary py-1 px-2 text-[11px]"
-                                  title={zh ? '导出生产环境的 Helm v3 包（.tgz）' : 'Export standard Helm v3 .tgz'}
-                                >
-                                  <Download className="w-3 h-3" />
-                                  {t.releases.exportHelm}
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Column 2: TEST */}
-                    <div className="rounded-xl border border-cyan-200/70 dark:border-cyan-500/20 bg-cyan-50/30 dark:bg-cyan-950/10 p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300 uppercase tracking-wide">
-                          2. {t.releases.colTest}
-                        </span>
-                        <span className="text-[11px] kb-mono text-slate-500 dark:text-zinc-400">
-                          {tr.testSpaceName ? `${tr.testSpaceName} (ns/${tr.testNamespace})` : zh ? '未关联测试空间' : 'Not Bound'}
-                        </span>
-                      </div>
-
-                      {tr.testOverlay?.gatewayHost && (
-                        <div className="text-[11px] kb-mono text-cyan-700 dark:text-cyan-300 bg-white/80 dark:bg-zinc-900/80 px-2.5 py-1.5 rounded-lg border border-cyan-200/60 dark:border-cyan-500/20">
-                          {zh ? '访问域名' : 'Host:'} {tr.testOverlay.gatewayHost} · {zh ? '副本数' : 'Replicas:'}{' '}
-                          {tr.testOverlay.replicas || (zh ? '沿用版本配置' : 'inherit')}
-                        </div>
-                      )}
-
-                      {!latestTest ? (
-                        <div className="text-xs text-slate-400 dark:text-zinc-500 py-6 text-center">
-                          {zh ? '暂无测试部署记录。' : 'No release promoted to Test yet.'}
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {rels
-                            .filter((r) => r.testStatus !== 'pending')
-                            .slice(0, 4)
-                            .map((rel) => (
-                              <div
-                                key={rel.id}
-                                className="p-3 rounded-xl bg-white dark:bg-zinc-950 border border-cyan-200/70 dark:border-cyan-500/20 space-y-2"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="px-2 py-0.5 text-xs kb-mono font-bold rounded-md bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
-                                    {rel.version}
-                                  </span>
-                                  {rel.testStatus === 'verified' ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                                      <CheckCircle2 className="w-3 h-3" />
-                                      {t.releases.verifiedBadge} (@{rel.testVerifiedBy})
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] kb-mono text-cyan-600 dark:text-cyan-400">
-                                      {zh && rel.testStatus === 'deployed'
-                                        ? '已下发到测试，待验收'
-                                        : zh && rel.testStatus === 'failed' ? '测试部署失败' : rel.testStatus}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap gap-1.5 pt-1">
-                                  {rel.testStatus === 'deployed' && (
-                                    <button
-                                      onClick={() => handleVerifyTest(rel)}
-                                      disabled={busyId === `verify-${rel.id}`}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                                    >
-                                      <CheckCircle2 className="w-3 h-3" />
-                                      {t.releases.verifyTest}
-                                    </button>
-                                  )}
-                                  {tr.prodSpaceId && (
-                                    <>
-                                      <button
-                                        onClick={() => handleOpenDiff(rel, 'prod')}
-                                        disabled={busyId === `diff-${rel.id}-prod`}
-                                        className="kb-btn-secondary py-1 px-2 text-[11px]"
-                                      >
-                                        <FileDiff className="w-3 h-3" />
-                                        {zh ? '查看生产变更' : 'Prod Diff'}
-                                      </button>
-                                      <button
-                                        onClick={() => handlePromoteProd(rel)}
-                                        disabled={
-                                          busyId === `prod-${rel.id}` ||
-                                          (tr.requireTestPass && rel.testStatus !== 'verified') ||
-                                          ['approval_pending','deployed','rolled_back'].includes(rel.prodStatus)
-                                        }
-                                        className="kb-btn-primary py-1.5 px-2.5 text-xs"
-                                      >
-                                        <ShieldAlert className="w-3 h-3" />
-                                        {t.releases.promoteProd}
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Column 3: PROD */}
-                    <div className="rounded-xl border border-rose-200/70 dark:border-rose-500/20 bg-rose-50/30 dark:bg-rose-950/10 p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-rose-700 dark:text-rose-300 uppercase tracking-wide">
-                          3. {t.releases.colProd}
-                        </span>
-                        <span className="text-[11px] kb-mono text-slate-500 dark:text-zinc-400">
-                          {tr.prodSpaceName ? `${tr.prodSpaceName} (ns/${tr.prodNamespace})` : zh ? '未关联生产空间' : 'Not Bound'}
-                        </span>
-                      </div>
-
-                      <div className="text-[11px] kb-mono text-slate-600 dark:text-zinc-300 bg-white/80 dark:bg-zinc-900/80 px-2.5 py-1.5 rounded-lg border border-rose-200/60 dark:border-rose-500/20 space-y-0.5">
-                        <div>
-                          {zh ? '副本数' : 'Replicas:'} {tr.prodOverlay?.replicas || (zh ? '沿用版本配置' : 'inherit')} ·{' '}
-                          {zh ? 'CPU 上限' : 'CPU:'} {tr.prodOverlay?.cpuLimit || '-'} ·{' '}
-                          {zh ? '内存上限' : 'Mem:'} {tr.prodOverlay?.memoryLimit || '-'}
-                        </div>
-                        {tr.prodOverlay?.gatewayHost && <div>{zh ? '访问域名' : 'Host:'} {tr.prodOverlay.gatewayHost}</div>}
-                        {secretMapEntries.length > 0 && (
-                          <div className="text-emerald-700 dark:text-emerald-400">
-                            {zh ? '密钥引用' : 'Vault Map:'} {secretMapEntries.map(([k, v]) => `${k} → ${v}`).join(', ')}
-                          </div>
-                        )}
-                      </div>
-
-                      {!latestProd ? (
-                        <div className="text-xs text-slate-400 dark:text-zinc-500 py-6 text-center">
-                          {zh ? '暂无待审批或已下发的生产版本。' : 'No production releases awaiting approval or deployed.'}
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {rels
-                            .filter((r) => r.prodStatus !== 'pending')
-                            .slice(0, 4)
-                            .map((rel) => (
-                              <div
-                                key={rel.id}
-                                className="p-3 rounded-xl bg-white dark:bg-zinc-950 border border-rose-200/70 dark:border-rose-500/20 space-y-2"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="px-2 py-0.5 text-xs kb-mono font-bold rounded-md bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">
-                                    {rel.version}
-                                  </span>
-                                  {rel.prodStatus === 'approval_pending' && (
-                                    <button
-                                      onClick={() => onNavigate('approvals')}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 cursor-pointer"
-                                    >
-                                      <Clock className="w-3 h-3" />
-                                      {t.releases.prodPending} →
-                                    </button>
-                                  )}
-                                  {rel.prodStatus === 'deployed' && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                                      <CheckCircle2 className="w-3 h-3" />
-                                      {t.releases.prodLive}
-                                    </span>
-                                  )}
-                                  {rel.prodStatus === 'failed' && <span className="text-sm text-rose-700 dark:text-rose-300">{zh?'发布失败':'Failed'}</span>}
-                                  {rel.prodStatus === 'rolled_back' && (
-                                    <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                                      {zh ? '已执行配置恢复，待验证' : 'Configuration restore recorded, verification pending'}
-                                    </span>
-                                  )}
-                                </div>
-
-                                {rel.prodDeployedBy && (
-                                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                                    {zh ? '审批人' : 'Approved by'} @{rel.prodDeployedBy} · {rel.prodDeployedAt ? formatTime(rel.prodDeployedAt) : ''}
-                                  </div>
-                                )}
-
-                                <div className="flex flex-wrap gap-1.5 pt-1">
-                                  {tr.prodSpaceId && <a className="kb-btn-secondary text-xs" href={'#/production/'+tr.prodSpaceId}>{zh?'查看线上应用':'View application'}</a>}
-                                  {rel.prodStatus === 'deployed' && !rel.prodPreSnapshotId && <span className="text-xs py-1 text-amber-800 dark:text-amber-300">{zh?'无可恢复的发布前配置':'No pre-release configuration to restore'}</span>}
-                                  {rel.prodStatus === 'deployed' && rel.prodPreSnapshotId && (
-                                    <button
-                                      onClick={() => { const space = spaces.find(sp=>sp.id===tr.prodSpaceId); if (space) setRestore({space,release:rel}); }}
-                                      disabled={!spaces.some(sp => sp.id===tr.prodSpaceId)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      {canExecute ? t.releases.rollbackProd : zh ? '申请恢复配置' : 'Request restore'}
-                                    </button>
-                                  )}
-                                  <button
-                                    onClick={() => handleExportHelm(tr, rel, 'prod')}
-                                    className="kb-btn-secondary py-1 px-2 text-[11px]"
-                                  >
-                                    <Download className="w-3 h-3" />
-                                    {zh ? t.releases.exportHelm : 'Helm .tgz'}
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <ReleaseHistory track={tr} canExecute={canExecute} production={spaces.find(sp=>sp.id===tr.prodSpaceId)}
+                    busy={!!busyId} onDiff={handleOpenDiff} onDeploy={handlePromoteTest} onVerify={handleVerifyTest}
+                    onRequest={handlePromoteProd} onRestore={(space,release)=>setRestore({space,release})}
+                    onExport={rel=>handleExportHelm(tr,rel,'prod')}/>
                 </div>
-              </SpotlightCard>
+              </section>
             );
           })}
         </div>

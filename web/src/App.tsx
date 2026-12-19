@@ -1,17 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
+import { SetupGuide } from './components/SetupGuide';
 import {
   Box,
   Menu,
   BookOpen,
   CheckSquare,
   ChevronDown,
-  Command,
+  Search,
   Database,
-  ExternalLink,
   FileSpreadsheet,
   Globe,
-  HelpCircle,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -24,16 +22,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  api,
-  Cluster,
-  Identity,
-  Plugin,
-  RegistryConfig,
-  ResourceRequest,
-  Space,
-  Team,
-} from './api';
+import { api, Cluster, Identity, Plugin, RegistryConfig, ResourceRequest, Space, Team } from './api';
 import { I18nProvider, useI18n } from './i18n';
 import { ThemeProvider, useTheme } from './theme';
 import { LoginScreen } from './components/LoginScreen';
@@ -41,32 +30,74 @@ import { OverviewView } from './components/OverviewView';
 import { PortalView } from './components/PortalView';
 import { CommandPalette } from './components/ui/Primitives';
 
-const SpacesView = React.lazy(() => import('./components/SpacesView').then(m => ({ default: m.SpacesView })));
-const ReleasesView = React.lazy(() => import('./components/ReleasesView').then(m => ({ default: m.ReleasesView })));
-const ProductionView = React.lazy(() => import('./components/ProductionView').then(m => ({ default: m.ProductionView })));
-const ApprovalsView = React.lazy(() => import('./components/ApprovalsView').then(m => ({ default: m.ApprovalsView })));
-const ResourcePoolsView = React.lazy(() => import('./components/ResourcePoolsView').then(m => ({ default: m.ResourcePoolsView })));
-const ClustersView = React.lazy(() => import('./components/ClustersView').then(m => ({ default: m.ClustersView })));
-const TeamsAccessView = React.lazy(() => import('./components/TeamsAccessView').then(m => ({ default: m.TeamsAccessView })));
-const PluginsView = React.lazy(() => import('./components/PluginsView').then(m => ({ default: m.PluginsView })));
-const HelmDeliveryView = React.lazy(() => import('./components/HelmDeliveryView').then(m => ({ default: m.HelmDeliveryView })));
-const AuditView = React.lazy(() => import('./components/AuditView').then(m => ({ default: m.AuditView })));
+const SpacesView = React.lazy(() => import('./components/SpacesView').then((m) => ({ default: m.SpacesView })));
+const ReleasesView = React.lazy(() =>
+  import('./components/ReleasesView').then((m) => ({ default: m.ReleasesView }))
+);
+const ProductionView = React.lazy(() =>
+  import('./components/ProductionView').then((m) => ({ default: m.ProductionView }))
+);
+const ApprovalsView = React.lazy(() =>
+  import('./components/ApprovalsView').then((m) => ({ default: m.ApprovalsView }))
+);
+const ResourcePoolsView = React.lazy(() =>
+  import('./components/ResourcePoolsView').then((m) => ({ default: m.ResourcePoolsView }))
+);
+const ClustersView = React.lazy(() =>
+  import('./components/ClustersView').then((m) => ({ default: m.ClustersView }))
+);
+const TeamsAccessView = React.lazy(() =>
+  import('./components/TeamsAccessView').then((m) => ({ default: m.TeamsAccessView }))
+);
+const PluginsView = React.lazy(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
+const HelmDeliveryView = React.lazy(() =>
+  import('./components/HelmDeliveryView').then((m) => ({ default: m.HelmDeliveryView }))
+);
+const AuditView = React.lazy(() => import('./components/AuditView').then((m) => ({ default: m.AuditView })));
 
-class ViewBoundary extends React.Component<{zh:boolean;children:React.ReactNode},{failed:boolean}> {
-  state={failed:false};
-  static getDerivedStateFromError(){return {failed:true};}
-  render(){
+class ViewBoundary extends React.Component<{ zh: boolean; children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
     if (!this.state.failed) return this.props.children;
-    return <section className="kb-card p-5 space-y-3" role="alert">
-      <p>{this.props.zh?'页面加载失败，版本更新后可能需要刷新。':'This page did not load. Reload after an upgrade.'}</p>
-      <button className="kb-btn-secondary" onClick={()=>window.location.reload()}>{this.props.zh?'刷新页面':'Reload page'}</button>
-    </section>;
+    return (
+      <section className="kb-card p-5 space-y-3" role="alert">
+        <p>
+          {this.props.zh
+            ? '页面加载失败，版本更新后可能需要刷新。'
+            : 'This page did not load. Reload after an upgrade.'}
+        </p>
+        <button className="kb-btn-secondary" onClick={() => window.location.reload()}>
+          {this.props.zh ? '刷新页面' : 'Reload page'}
+        </button>
+      </section>
+    );
   }
 }
 
-const VALID_TABS = new Set(['overview', 'production', 'spaces', 'releases', 'approvals', 'pools', 'clusters', 'teams', 'plugins', 'audit', 'portal']);
+const VALID_TABS = new Set([
+  'overview',
+  'production',
+  'spaces',
+  'releases',
+  'approvals',
+  'pools',
+  'clusters',
+  'teams',
+  'plugins',
+  'audit',
+  'portal',
+]);
 
-function parseHashRoute(): { tab: string; spaceId?: string; inviteCode?: string; panel?: string; query?: URLSearchParams } {
+function parseHashRoute(): {
+  tab: string;
+  spaceId?: string;
+  inviteCode?: string;
+  panel?: string;
+  query?: URLSearchParams;
+} {
   const raw = window.location.hash.replace(/^#\/?/, '').trim();
   if (!raw) return { tab: 'overview' };
   const [pathPart, queryPart] = raw.split('?');
@@ -82,6 +113,13 @@ function parseHashRoute(): { tab: string; spaceId?: string; inviteCode?: string;
     return { tab: parts[0], panel: parts[1], query: params };
   }
   return { tab: 'overview' };
+}
+
+function clusterEnvironment(env: string, zh: boolean) {
+  const labels: Record<string, string> = zh
+    ? { dev: '开发', development: '开发', test: '测试', staging: '预发布', prod: '生产', production: '生产' }
+    : { dev: 'Development', test: 'Test', staging: 'Staging', prod: 'Production' };
+  return labels[env?.toLowerCase()] || env || (zh ? '未指定' : 'Unspecified');
 }
 
 function Shell() {
@@ -119,7 +157,7 @@ function Shell() {
   // track was opened from a different cluster scope.
   useEffect(() => {
     const target = route.tab === 'production' ? route.panel : route.spaceId || route.query?.get('space');
-    const space = spaces.find(sp => sp.id === target);
+    const space = spaces.find((sp) => sp.id === target);
     if (space) setSelectedClusterId(space.clusterId);
   }, [route, spaces]);
 
@@ -147,19 +185,24 @@ function Shell() {
 
   useEffect(() => {
     let cancelled = false;
-    api.health().then((res) => {
-      if (!cancelled) setServerVersion(res.version);
-    }).catch(() => {
-      // Keep the title unversioned while the service is unavailable.
-    });
-    return () => { cancelled = true; };
+    api
+      .health()
+      .then((res) => {
+        if (!cancelled) setServerVersion(res.version);
+      })
+      .catch(() => {
+        // Keep the title unversioned while the service is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     document.title = `KubeBerth${serverVersion ? ` ${serverVersion}` : ''} · ${t.brand.subtitle}`;
   }, [serverVersion, t.brand.subtitle]);
 
-  const loadGlobal = async () => {
+  const loadGlobal = React.useCallback(async () => {
     try {
       const [cl, tm, sp, pl, rg, rq] = await Promise.all([
         api.listClusters(),
@@ -179,7 +222,7 @@ function Shell() {
     } catch {
       setGlobalError(true);
     }
-  };
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -187,7 +230,7 @@ function Shell() {
         const res = await api.me();
         setUser(res.user);
         setServerVersion(res.version);
-        if (['admin','ops','lead'].includes(res.user.role)) await loadGlobal();
+        if (['admin', 'ops', 'lead'].includes(res.user.role)) await loadGlobal();
       } catch {
         setUser(null);
       } finally {
@@ -206,6 +249,8 @@ function Shell() {
   useEffect(() => {
     if (!user) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenu(false);
+      if (document.querySelector('dialog[open]')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((v) => !v);
@@ -295,511 +340,376 @@ function Shell() {
     ? globalPlugins.find((p) => `plugin:${p.id}` === activeTab)
     : null;
 
-  const renderNavItem = (item: { id: string; label: string; icon: any; badge?: number }) => {
-    const Icon = item.icon;
-    const isActive = activeTab === item.id;
-    return (
-      <button
-        key={item.id}
-        onClick={() => setActiveTab(item.id)}
-        className={`relative w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-xl transition-colors cursor-pointer ${
-          isActive
-            ? 'text-indigo-700 dark:text-indigo-200'
-            : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
-        }`}
-      >
-        {isActive && (
-          <motion.div
-            layoutId="sidebar-active-pill"
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            className="absolute inset-0 rounded-xl bg-indigo-50/90 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-400/25"
-          />
-        )}
-        <span className="relative z-10 flex items-center gap-2.5 truncate">
-          <Icon
-            className={`w-4 h-4 shrink-0 ${
-              isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-zinc-500'
-            }`}
-          />
-          <span className="truncate">{item.label}</span>
-        </span>
-        {item.badge ? (
-          <span className="relative z-10 px-1.5 py-0.5 text-[10px] kb-mono font-semibold rounded-full bg-amber-500 text-white shadow-sm">
-            {item.badge}
-          </span>
-        ) : null}
-      </button>
-    );
-  };
+  const navGroup = (title: string, items: { id: string; label: string; icon: typeof Box; badge?: number }[]) => (
+    <section aria-label={title}>
+      <h2>{title}</h2>
+      {items.map(({ id, label, icon: Icon, badge }) => (
+        <button
+          key={id}
+          onClick={() => setActiveTab(id)}
+          aria-current={activeTab === id ? 'page' : undefined}
+          title={label}
+        >
+          <Icon size={18} />
+          <span>{label}</span>
+          {!!badge && <b>{badge}</b>}
+        </button>
+      ))}
+    </section>
+  );
+  const zh = lang === 'zh';
+  const acrossClusters = ['teams', 'clusters', 'releases'].includes(activeTab);
+  const linkedCluster = route.tab === 'plugins' ? route.query?.get('cluster') : null;
+  const pluginClusterId = linkedCluster || selectedClusterId || clusters[0]?.id || '';
+  const pluginTargetMissing =
+    activeTab === 'plugins' && !!pluginClusterId && !clusters.some((c) => c.id === pluginClusterId);
+  const roleLabel = zh
+    ? ({ admin: '管理员', ops: '运维', lead: '团队负责人' } as Record<string, string>)[user.role]
+    : user.role;
+  const extensions = (morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
+    id: 'plugin:' + p.id,
+    label: p.displayName,
+    icon: Puzzle,
+  }));
+  const displayName =
+    !zh && user.displayName === '平台管理员' ? 'Platform Admin' : user.displayName || user.username;
+  const currentCluster = clusters.find((c) => c.id === selectedClusterId) || clusters[0];
 
   return (
-    <div className="h-screen overflow-hidden flex kb-canvas-bg text-slate-900 dark:text-zinc-100">
-      {/* Left Fixed Frosted Sidebar */}
-      {mobileMenu && <button className="fixed inset-0 bg-slate-950/40 z-10 md:hidden" aria-label={lang === 'zh' ? '关闭导航' : 'Close navigation'} onClick={() => setMobileMenu(false)}/>}
-      <aside className={`${mobileMenu ? 'fixed inset-y-0 left-0 flex' : 'hidden md:flex'} md:relative z-20 w-60 shrink-0 bg-white/85 dark:bg-zinc-950/85 backdrop-blur-xl border-r border-slate-200/80 dark:border-white/10 flex-col justify-between`}>
-        <div className="flex flex-col min-h-0 flex-1">
-          {/* Brand Header with Custom Logo */}
-          <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/10 flex items-center gap-2.5 shrink-0">
-            <img
-              src="/logo.jpg"
-              alt="KubeBerth"
-              className="w-8 h-8 rounded-xl object-cover shrink-0 shadow-sm border border-indigo-400/25"
-            />
-            <div className="min-w-0">
-              <div className="flex flex-col gap-0.5 items-start">
-                <span className="font-bold text-sm text-slate-900 dark:text-white tracking-tight truncate">
-                  {t.brand.name}
-                </span>
-                {serverVersion && <span title={serverVersion} className="min-w-0 max-w-40 truncate shrink-0 px-1.5 py-0.2 text-[10px] kb-mono font-medium rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/20">
-                  {serverVersion}
-                </span>}
-              </div>
-            </div>
-          </div>
-
-          {/* 2 Orthogonal Navigation Groups + Tier-3 Global Extensions */}
-          <nav className="p-3 space-y-5 overflow-y-auto flex-1">
-            <div>
-              <div className="px-2.5 mb-1.5 text-[10px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider">
-                {t.nav.coreSection}
-              </div>
-              <div className="space-y-1">{workspaceNav.map(renderNavItem)}</div>
-            </div>
-
-            <div>
-              <div className="px-2.5 mb-1.5 text-[10px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider">
-                {t.nav.infraSection}
-              </div>
-              <div className="space-y-1">{infraNav.map(renderNavItem)}</div>
-            </div>
-
-            {globalPlugins.length > 0 && (
-              <div>
-                <div className="px-2.5 mb-1.5 text-[10px] font-semibold text-slate-400 dark:text-zinc-500 uppercase tracking-wider">
-                  {t.nav.extensionsSection}
-                </div>
-                <div className="space-y-1">
-                  {pinnedGlobalPlugins.map((pl) => {
-                    const isActive = activeTab === `plugin:${pl.id}`;
-                    return (
-                      <button
-                        key={pl.id}
-                        onClick={() => setActiveTab(`plugin:${pl.id}`)}
-                        className={`relative w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-xl transition-colors cursor-pointer ${
-                          isActive
-                            ? 'text-indigo-700 dark:text-indigo-200 bg-indigo-50/90 dark:bg-indigo-500/15'
-                            : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
-                        }`}
-                      >
-                        <Puzzle className="w-4 h-4 shrink-0 text-indigo-500" />
-                        <span className="truncate">{pl.displayName}</span>
-                      </button>
-                    );
-                  })}
-                  {overflowGlobalPlugins.length > 0 && (
-                    <div>
-                      <button
-                        onClick={() => setMorePluginsOpen((v) => !v)}
-                        className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-slate-100/70 dark:hover:bg-white/[0.04] rounded-xl cursor-pointer"
-                      >
-                        <span>
-                          {t.nav.moreExtensions} ({overflowGlobalPlugins.length})
-                        </span>
-                        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${morePluginsOpen ? 'rotate-180' : ''}`} />
-                      </button>
-                      {morePluginsOpen && (
-                        <div className="pl-3 mt-0.5 space-y-0.5">
-                          {overflowGlobalPlugins.map((pl) => (
-                            <button
-                              key={pl.id}
-                              onClick={() => setActiveTab(`plugin:${pl.id}`)}
-                              className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                                activeTab === `plugin:${pl.id}`
-                                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
-                                  : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
-                              }`}
-                            >
-                              <Puzzle className="w-3.5 h-3.5 text-indigo-400" />
-                              <span className="truncate">{pl.displayName}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </nav>
-        </div>
-
-        {/* Bottom Admin Profile + Change Password */}
-        <div className="p-3 border-t border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
-              {lang === 'en' && user.displayName === '平台管理员' ? 'Platform Admin' : user.displayName || user.username}
-            </div>
-            <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 truncate">
-              @{user.username} · {user.role}
-            </div>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={() => {
-                setPwdForm({ current: '', next: '', confirm: '' });
-                setPwdMsg('');
-                setShowPwdModal(true);
-              }}
-              title={lang === 'zh' ? '修改密码' : 'Change Password'}
-              className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 rounded-lg transition-colors cursor-pointer"
-            >
-              <KeyRound className="w-4 h-4" />
+    <div className="kb-shell flex overflow-hidden text-slate-900 dark:text-zinc-100">
+      {mobileMenu && (
+        <button
+          className="fixed inset-0 bg-slate-950/40 z-10 md:hidden"
+          aria-label={zh ? '关闭导航' : 'Close navigation'}
+          onClick={() => setMobileMenu(false)}
+        />
+      )}
+      <aside className={'kb-sidebar ' + (mobileMenu ? 'fixed inset-y-0 left-0 flex' : 'hidden md:flex')}>
+        <a className="kb-logo" href="#/overview" onClick={() => setMobileMenu(false)}>
+          <img src="/logo.jpg" alt="" width={32} height={32} />
+          <strong>{t.brand.name}</strong>
+          {serverVersion && <small title={serverVersion}>{serverVersion}</small>}
+        </a>
+        <nav aria-label={zh ? '主导航' : 'Main navigation'}>
+          {navGroup(t.nav.coreSection, workspaceNav)}
+          {navGroup(t.nav.infraSection, infraNav)}
+          {extensions.length > 0 && navGroup(t.nav.extensionsSection, extensions)}
+          {overflowGlobalPlugins.length > 0 && (
+            <button onClick={() => setMorePluginsOpen((v) => !v)} aria-expanded={morePluginsOpen}>
+              <ChevronDown size={16} />
+              <span>
+                {morePluginsOpen
+                  ? zh
+                    ? '收起'
+                    : 'Show less'
+                  : t.nav.moreExtensions + ' (' + overflowGlobalPlugins.length + ')'}
+              </span>
             </button>
-            <button
-              onClick={handleLogout}
-              title={t.nav.logout}
-              aria-label={t.nav.logout}
-              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+          )}
+        </nav>
+        <footer>
+          <span className="kb-avatar" aria-hidden="true">
+            {user.username.slice(0, 1).toUpperCase()}
+          </span>
+          <div title={displayName + ' · @' + user.username}>
+            <strong>{displayName}</strong>
+            <span>{roleLabel}</span>
           </div>
-        </div>
+          <button
+            type="button"
+            aria-label={zh ? '修改密码' : 'Change password'}
+            title={zh ? '修改密码' : 'Change password'}
+            onClick={() => {
+              setPwdForm({ current: '', next: '', confirm: '' });
+              setPwdMsg('');
+              setShowPwdModal(true);
+            }}
+          >
+            <KeyRound size={16} />
+          </button>
+          <button onClick={handleLogout} title={t.nav.logout} aria-label={t.nav.logout}>
+            <LogOut size={16} />
+          </button>
+        </footer>
       </aside>
 
-      {/* Right Main Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
-        {/* Top Frosted Utility Header (responsive, zero horizontal overflow) */}
-        <header className="min-h-14 py-2 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-3 max-w-full">
-            <button className="kb-btn-secondary md:!hidden" aria-label={lang === 'zh' ? '显示导航' : 'Open navigation'} onClick={() => setMobileMenu(true)}><Menu size={16}/></button>
-            {!['teams','clusters','releases'].includes(activeTab) && clusters.length>1 ? <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-medium text-slate-500 dark:text-zinc-400 whitespace-nowrap">
-                {t.common.cluster}:
-              </span>
+        <header className="kb-topbar">
+          <div className="kb-scope">
+            <button
+              type="button"
+              className="md:!hidden"
+              aria-expanded={mobileMenu}
+              aria-label={zh ? '显示导航' : 'Open navigation'}
+              onClick={() => setMobileMenu(true)}
+            >
+              <Menu size={19} />
+            </button>
+            <Server size={16} className="hidden sm:block" />
+            {!acrossClusters && (clusters.length > 1 || pluginTargetMissing) ? (
               <select
                 aria-label={t.common.cluster}
-                value={selectedClusterId}
-                onChange={(e) => { setSelectedClusterId(e.target.value); setActiveTab(activeTab); }}
-                className="px-2.5 py-1.5 text-xs font-medium bg-white/90 dark:bg-zinc-900 border border-slate-200 dark:border-white/10 rounded-xl text-slate-800 dark:text-zinc-100 focus:outline-none focus:border-indigo-500"
+                value={activeTab === 'plugins' ? pluginClusterId : selectedClusterId}
+                onChange={(e) => {
+                  setSelectedClusterId(e.target.value);
+                  setActiveTab(activeTab);
+                }}
               >
-                <option value="">
-                  {t.nav.allClusters} ({clusters.length})
-                </option>
+                {activeTab !== 'plugins' && (
+                  <option value="">
+                    {t.nav.allClusters} ({clusters.length})
+                  </option>
+                )}
+                {pluginTargetMissing && (
+                  <option value={pluginClusterId} disabled>
+                    {zh ? '目标集群不可用' : 'Cluster unavailable'}
+                  </option>
+                )}
                 {clusters.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({c.env})
+                    {c.name} · {clusterEnvironment(c.env, zh)}
                   </option>
                 ))}
               </select>
-            </div> : <span className="text-xs text-slate-600 dark:text-zinc-300 max-w-44 truncate">{['teams','clusters','releases'].includes(activeTab) ? (lang==='zh'?'跨集群视图':'Across clusters') : clusters[0]?.name}</span>}
-
-            <button
-              onClick={() => setCmdOpen(true)}
-              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 text-xs text-slate-500 dark:text-zinc-400 bg-slate-100/80 dark:bg-zinc-900/90 hover:bg-slate-200/70 dark:hover:bg-zinc-800 border border-slate-200/80 dark:border-white/10 rounded-xl transition-colors cursor-pointer"
-            >
-              <Command className="w-3.5 h-3.5 text-indigo-500" />
-              <span>{t.nav.cmdTrigger}</span>
-              <kbd className="ml-2 px-1.5 py-0.5 text-[10px] kb-mono rounded bg-white dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border border-slate-200 dark:border-white/10">
-                ⌘K
-              </kbd>
-            </button>
+            ) : (
+              <span>
+                {acrossClusters
+                  ? zh
+                    ? '跨集群视图'
+                    : 'Across clusters'
+                  : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
+              </span>
+            )}
+            {!acrossClusters && !pluginTargetMissing && clusters.length === 1 && currentCluster?.env && (
+              <small>{clusterEnvironment(currentCluster.env, zh)}</small>
+            )}
           </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowGuideDrawer(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/80 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-400/25 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>{lang === 'zh' ? '使用指南' : 'Docs'}</span>
+          <div className="kb-top-actions">
+            <button className="kb-find" aria-label={t.nav.cmdTrigger} onClick={() => setCmdOpen(true)}>
+              <Search size={16} />
+              <span>{t.nav.cmdTrigger}</span>
+              <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
             </button>
-
+            <button className="kb-help" onClick={() => setShowGuideDrawer(true)}>
+              <BookOpen size={17} />
+              <span>{zh ? '首次部署指南' : 'First deployment'}</span>
+            </button>
             <button
               onClick={toggleTheme}
+              aria-label={theme === 'light' ? t.nav.themeDark : t.nav.themeLight}
               title={theme === 'light' ? t.nav.themeDark : t.nav.themeLight}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white/80 dark:bg-zinc-900 border border-slate-200/80 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
             >
-              {theme === 'light' ? (
-                <Moon className="w-3.5 h-3.5 text-indigo-500" />
-              ) : (
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-              )}
-              <span className="hidden md:inline">
-                {theme === 'light' ? t.nav.themeDark : t.nav.themeLight}
-              </span>
+              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
             </button>
-
-            <button
-              onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white/80 dark:bg-zinc-900 border border-slate-200/80 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <Globe className="w-3.5 h-3.5 text-cyan-500" />
-              {lang === 'zh' ? 'EN' : '中文'}
+            <button onClick={() => setLang(zh ? 'en' : 'zh')} aria-label={zh ? 'Switch to English' : '切换到中文'}>
+              <Globe size={16} />
+              {zh ? 'EN' : '中文'}
             </button>
           </div>
         </header>
 
-        {/* Scrollable Content Canvas — crisp full-width adaptive console */}
-        <main key={activeTab} className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-5">
+        <main key={activeTab} data-view={activeTab} className="kb-content flex-1 overflow-y-auto overflow-x-hidden">
           <div className="w-full min-w-0 max-w-[1680px] mx-auto">
-            {globalError && <div role="alert" className="kb-card mb-4 p-4 text-sm text-rose-700 dark:text-rose-300">{lang==='zh'?'部分平台数据加载失败，显示的内容可能已过期。':'Some console data may be stale.'} <button className="underline" onClick={loadGlobal}>{t.common.refresh}</button></div>}
-            <ViewBoundary key={activeTab} zh={lang==='zh'}>
-            <React.Suspense fallback={<p role="status" className="p-5 text-sm">{t.common.loading}</p>}>
-            {activeTab === 'production' && <ProductionView key={route.panel + ':' + route.query?.toString()} selectedClusterId={selectedClusterId} spaces={spaces} spaceId={route.panel} canExecute={isGlobalAdmin} onRefreshGlobal={loadGlobal} initialView={route.query?.get('view') || undefined}/>}
-            {activeTab === 'overview' && (
-              <OverviewView
-                selectedClusterId={selectedClusterId}
-                clusters={clusters}
-                spaces={spaces}
-                pendingRequests={pendingRequests}
-                onNavigate={setActiveTab}
-                onRefreshGlobal={loadGlobal}
-              />
+            {globalError && (
+              <div role="alert" className="kb-card mb-4 p-4 text-sm text-rose-700 dark:text-rose-300">
+                {lang === 'zh' ? '部分平台数据加载失败，显示的内容可能已过期。' : 'Some console data may be stale.'}{' '}
+                <button className="underline" onClick={loadGlobal}>
+                  {t.common.refresh}
+                </button>
+              </div>
             )}
-            {activeTab === 'spaces' && (
-              <SpacesView
-                canExecute={isGlobalAdmin}
-                selectedClusterId={selectedClusterId}
-                clusters={clusters}
-                teams={teams}
-                plugins={plugins}
-                registries={registries}
-                initialSpaceId={jumpSpaceId}
-                routeSpaceId={route.spaceId}
-                onClearInitialSpace={() => setJumpSpaceId(undefined)}
-                onGoIssuePack={(spaceId) => {
-                  setPreselectSpaceForPack(spaceId);
-                  setActiveTab('teams');
-                }}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'releases' && (
-              <ReleasesView
-                canExecute={isGlobalAdmin}
-                spaces={spaces}
-                teams={teams}
-                onNavigate={setActiveTab}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'approvals' && (
-              <ApprovalsView
-                key={route.panel + ':' + route.query?.toString()}
-                spaces={spaces}
-                canExecute={isGlobalAdmin}
-                initialHistory={route.panel === 'history'}
-                initialQuery={route.query?.get('q') || ''}
-                selectedClusterId={selectedClusterId}
-                clusters={clusters}
-                plugins={plugins}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'pools' && (
-              <ResourcePoolsView
-                initialTab={route.panel === 'storage' || route.panel === 'routes' || route.panel === 'registries' ? route.panel : 'usage'}
-                initialSpaceId={route.query?.get('space') || undefined}
-                initialResource={route.query?.get('resource') || undefined}
-                teamNames={Object.fromEntries(teams.map(t => [t.id,t.name]))}
-                ownerNames={Object.fromEntries(spaces.filter(s=>s.ownerMemberId && s.ownerUsername).map(s=>[s.ownerMemberId!,s.ownerUsername!]))}
-                selectedClusterId={selectedClusterId}
-                clusters={clusters}
-                registries={registries}
-                onNavigate={setActiveTab}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'clusters' && (
-              <ClustersView
-                clusters={clusters}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'teams' && (
-              <TeamsAccessView
-                initialTab={route.panel === 'templates' ? 'templates' : undefined}
-                registries={registries}
-                preselectedSpaceId={preselectSpaceForPack}
-                onClearPreselect={() => setPreselectSpaceForPack(undefined)}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'plugins' && (
-              <PluginsView
-                selectedClusterId={selectedClusterId}
-                clusters={clusters}
-                plugins={plugins}
-                onRefreshGlobal={loadGlobal}
-              />
-            )}
-            {activeTab === 'audit' && <AuditView key={route.query?.toString()} selectedClusterId={selectedClusterId} initialSpaceId={route.query?.get('space') || undefined} initialDenied={route.query?.get('denied')==='1'}/>}
-            {activeGlobalPlugin && (
-              activeGlobalPlugin.endpoint === 'builtin://helm-delivery' || activeGlobalPlugin.name === 'helm-delivery' ? (
-                <HelmDeliveryView spaces={spaces} />
-              ) : activeGlobalPlugin.endpoint.startsWith('builtin://') ? (
-                <div className="kb-card p-6 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{activeGlobalPlugin.displayName}</h1>
-                      <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{activeGlobalPlugin.description}</p>
-                    </div>
-                    <span className="px-2 py-0.5 text-xs rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 kb-mono">
-                      {activeGlobalPlugin.endpoint}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-zinc-300">
-                    {lang === 'zh'
-                      ? '该内置能力插件已激活并集成到各项目空间工作台与 AI SKILL.md 中。'
-                      : 'This built-in capability plugin is active and integrated into Space Workbenches and AI SKILL.md.'}
+            <ViewBoundary key={activeTab} zh={lang === 'zh'}>
+              <React.Suspense
+                fallback={
+                  <p role="status" className="p-5 text-sm">
+                    {t.common.loading}
                   </p>
-                </div>
-              ) : (
-                <div className="kb-card p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h1 className="text-lg font-semibold text-slate-900 dark:text-white">
-                        {activeGlobalPlugin.displayName}
-                      </h1>
-                      <p className="text-xs text-slate-500 dark:text-zinc-400">
-                        {activeGlobalPlugin.description || activeGlobalPlugin.endpoint}
+                }
+              >
+                {activeTab === 'production' && (
+                  <ProductionView
+                    key={route.panel + ':' + route.query?.toString()}
+                    selectedClusterId={selectedClusterId}
+                    spaces={spaces}
+                    spaceId={route.panel}
+                    canExecute={isGlobalAdmin}
+                    onRefreshGlobal={loadGlobal}
+                    initialView={route.query?.get('view') || undefined}
+                  />
+                )}
+                {activeTab === 'overview' && (
+                  <OverviewView
+                    selectedClusterId={selectedClusterId}
+                    clusters={clusters}
+                    spaces={spaces}
+                    pendingRequests={pendingRequests}
+                    admin={isGlobalAdmin}
+                    dataError={globalError}
+                    teams={teams}
+                    onGuide={() => setShowGuideDrawer(true)}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'spaces' && (
+                  <SpacesView
+                    canExecute={isGlobalAdmin}
+                    selectedClusterId={selectedClusterId}
+                    clusters={clusters}
+                    teams={teams}
+                    plugins={plugins}
+                    registries={registries}
+                    initialSpaceId={jumpSpaceId}
+                    routeSpaceId={route.spaceId}
+                    onClearInitialSpace={() => setJumpSpaceId(undefined)}
+                    onGoIssuePack={(spaceId) => {
+                      setPreselectSpaceForPack(spaceId);
+                      setActiveTab('teams');
+                    }}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'releases' && (
+                  <ReleasesView
+                    initialTrack={route.query?.get('track') || undefined}
+                    canExecute={isGlobalAdmin}
+                    spaces={spaces}
+                    teams={teams}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'approvals' && (
+                  <ApprovalsView
+                    key={route.panel + ':' + route.query?.toString()}
+                    spaces={spaces}
+                    canExecute={isGlobalAdmin}
+                    initialHistory={route.panel === 'history'}
+                    initialQuery={route.query?.get('q') || ''}
+                    selectedClusterId={selectedClusterId}
+                    clusters={clusters}
+                    plugins={plugins}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'pools' && (
+                  <ResourcePoolsView
+                    initialTab={
+                      route.panel === 'storage' || route.panel === 'routes' || route.panel === 'registries'
+                        ? route.panel
+                        : 'usage'
+                    }
+                    initialSpaceId={route.query?.get('space') || undefined}
+                    initialResource={route.query?.get('resource') || undefined}
+                    teamNames={Object.fromEntries(teams.map((t) => [t.id, t.name]))}
+                    ownerNames={Object.fromEntries(
+                      spaces
+                        .filter((s) => s.ownerMemberId && s.ownerUsername)
+                        .map((s) => [s.ownerMemberId!, s.ownerUsername!])
+                    )}
+                    selectedClusterId={selectedClusterId}
+                    clusters={clusters}
+                    registries={registries}
+                    onNavigate={setActiveTab}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'clusters' && <ClustersView clusters={clusters} onRefreshGlobal={loadGlobal} />}
+                {activeTab === 'teams' && (
+                  <TeamsAccessView
+                    initialTab={
+                      route.panel === 'templates' ||
+                      route.panel === 'teams' ||
+                      route.panel === 'invites' ||
+                      route.panel === 'access' ||
+                      route.panel === 'settings'
+                        ? route.panel
+                        : undefined
+                    }
+                    registries={registries}
+                    preselectedSpaceId={preselectSpaceForPack}
+                    onClearPreselect={() => setPreselectSpaceForPack(undefined)}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {pluginTargetMissing && (
+                  <p className="kb-card p-5" role="alert">
+                    {zh
+                      ? '无法查看指定集群，请核对集群和权限。'
+                      : 'The selected cluster is unavailable. Check access.'}
+                  </p>
+                )}
+                {activeTab === 'plugins' && !pluginTargetMissing && (
+                  <PluginsView
+                    key={pluginClusterId}
+                    selectedClusterId={pluginClusterId}
+                    clusters={clusters}
+                    plugins={plugins}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'audit' && (
+                  <AuditView
+                    initialEvent={route.query?.get('event') || undefined}
+                    key={route.query?.toString()}
+                    selectedClusterId={selectedClusterId}
+                    initialSpaceId={route.query?.get('space') || undefined}
+                    initialDenied={route.query?.get('denied') === '1'}
+                  />
+                )}
+                {activeGlobalPlugin &&
+                  (activeGlobalPlugin.endpoint === 'builtin://helm-delivery' ||
+                  activeGlobalPlugin.name === 'helm-delivery' ? (
+                    <HelmDeliveryView spaces={spaces} />
+                  ) : activeGlobalPlugin.endpoint.startsWith('builtin://') ? (
+                    <div className="kb-card p-6 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">
+                            {activeGlobalPlugin.displayName}
+                          </h1>
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                            {activeGlobalPlugin.description}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 text-xs rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 kb-mono">
+                          {activeGlobalPlugin.endpoint}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-zinc-300">
+                        {lang === 'zh'
+                          ? '该内置能力插件已激活并集成到各项目空间工作台与 AI SKILL.md 中。'
+                          : 'This built-in capability plugin is active and integrated into Space Workbenches and AI SKILL.md.'}
                       </p>
                     </div>
-                    <span className="px-2 py-0.5 text-xs rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono">
-                      {activeGlobalPlugin.type}
-                    </span>
-                  </div>
-                  <iframe
-                    title={activeGlobalPlugin.displayName}
-                    src={activeGlobalPlugin.endpoint}
-                    className="w-full h-[640px] border border-slate-200 dark:border-white/10 rounded-xl bg-slate-50 dark:bg-zinc-950"
-                  />
-                </div>
-              )
-            )}
-            </React.Suspense>
+                  ) : (
+                    <div className="kb-card p-5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">
+                            {activeGlobalPlugin.displayName}
+                          </h1>
+                          <p className="text-xs text-slate-500 dark:text-zinc-400">
+                            {activeGlobalPlugin.description || activeGlobalPlugin.endpoint}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 text-xs rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono">
+                          {activeGlobalPlugin.type}
+                        </span>
+                      </div>
+                      <iframe
+                        title={activeGlobalPlugin.displayName}
+                        src={activeGlobalPlugin.endpoint}
+                        className="w-full h-[640px] border border-slate-200 dark:border-white/10 rounded-xl bg-slate-50 dark:bg-zinc-950"
+                      />
+                    </div>
+                  ))}
+              </React.Suspense>
             </ViewBoundary>
           </div>
         </main>
       </div>
 
-      {/* Built-in 4-Step Quick-Start Guide Drawer (works offline + links to official docs) */}
       {showGuideDrawer && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm flex justify-end"
-          onClick={() => setShowGuideDrawer(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md h-full bg-white dark:bg-zinc-950 border-l border-slate-200 dark:border-white/10 shadow-2xl p-6 flex flex-col justify-between overflow-y-auto"
-          >
-            <div className="space-y-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="w-5 h-5 text-indigo-500" />
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    {lang === 'zh' ? 'KubeBerth 4 步上手速查' : 'KubeBerth 4-Step Quick Guide'}
-                  </h3>
-                </div>
-                <button
-                  onClick={() => setShowGuideDrawer(false)}
-                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                {lang === 'zh'
-                  ? '以下四个步骤介绍集群接入、项目空间、成员接入与应用交付。请根据团队的授权范围和环境配置操作。'
-                  : 'These four steps introduce cluster access, project spaces, member access, and application delivery. Follow your team’s permissions and environment configuration.'}
-              </p>
-
-              <div className="space-y-3">
-                {[
-                  {
-                    step: '01',
-                    title: lang === 'zh' ? '接入集群与启用网关' : 'Connect Cluster & Gateway',
-                    desc:
-                      lang === 'zh'
-                        ? '在「集群管理」导入集群配置，或按引导通过 SSH 初始化 k3s；按需在「插件中心」启用 Envoy Gateway 或导入 Zot 镜像仓。'
-                        : 'Import cluster configuration or follow the k3s bootstrap guide in Clusters. Enable Envoy Gateway or import Zot Registry in Plugins as needed.',
-                    tab: 'clusters',
-                    btn: lang === 'zh' ? '前往集群管理' : 'Open Clusters',
-                  },
-                  {
-                    step: '02',
-                    title: lang === 'zh' ? '创建空间模板或项目空间' : 'Create Spaces or Templates',
-                    desc:
-                      lang === 'zh'
-                        ? '在「项目空间」配置配额与密钥引用，或在「团队与权限」设置空间模板和邀请码。'
-                        : 'Configure quotas and secret references in Project Spaces, or set up space templates and invite codes in Teams & Access.',
-                    tab: 'teams',
-                    btn: lang === 'zh' ? '前往团队与权限' : 'Open Teams & Access',
-                  },
-                  {
-                    step: '03',
-                    title: lang === 'zh' ? '成员申请开发环境并连接工具' : 'Claim AI Access Pack in Portal',
-                    desc:
-                      lang === 'zh'
-                        ? '成员使用邀请码加入团队，按已授权模板申请项目空间并领取接入配置；也可使用 kubeberth login 完成命令行接入。'
-                        : 'Members can join with an invite code, request a space from authorized templates, and obtain access configuration. Use kubeberth login for command-line onboarding.',
-                    tab: 'portal',
-                    btn: lang === 'zh' ? '打开我的开发环境' : 'Open Employee Portal',
-                  },
-                  {
-                    step: '04',
-                    title: lang === 'zh' ? '验收、生产发布与交付' : 'Promote to Prod & Export Helm',
-                    desc:
-                      lang === 'zh'
-                        ? '通过 Dev → Test → Prod 通道推进发布，查看版本快照与审批，按需回滚应用清单或导出 Helm Chart。'
-                        : 'Promote releases through Dev → Test → Prod channels, review snapshots and approvals, and roll back application manifests or export a Helm chart as needed.',
-                    tab: 'releases',
-                    btn: lang === 'zh' ? '前往版本发布' : 'Open Releases',
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.step}
-                    className="p-3.5 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-900/70 space-y-2"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="px-1.5 py-0.5 text-[10px] kb-mono font-bold rounded bg-indigo-600 text-white">
-                        {item.step}
-                      </span>
-                      <span className="text-sm font-semibold text-slate-900 dark:text-white">{item.title}</span>
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">{item.desc}</p>
-                    <button
-                      onClick={() => {
-                        setShowGuideDrawer(false);
-                        setActiveTab(item.tab);
-                      }}
-                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                    >
-                      {item.btn} →
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="pt-4 mt-4 border-t border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
-              <a
-                href="https://kubeberth.github.io"
-                target="_blank"
-                rel="noreferrer"
-                className="kb-btn-primary text-xs py-2 flex-1 justify-center"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                {lang === 'zh' ? '访问官方完整文档站' : 'Open Official Docs'}
-              </a>
-              <button onClick={() => setShowGuideDrawer(false)} className="kb-btn-secondary text-xs py-2">
-                {t.common.close}
-              </button>
-            </div>
-          </div>
-        </div>
+        <SetupGuide admin={isGlobalAdmin} onClose={() => setShowGuideDrawer(false)} onNavigate={setActiveTab} />
       )}
 
       {/* Change Password Modal (v1.0) */}
@@ -834,24 +744,54 @@ function Shell() {
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                 {lang === 'zh' ? '修改账号密码' : 'Change Account Password'}
               </h3>
-              <button type="button" onClick={() => setShowPwdModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => setShowPwdModal(false)}
+                className="p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            {pwdMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{pwdMsg}</div>}
+            {pwdMsg && (
+              <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{pwdMsg}</div>
+            )}
             <div>
               <label className="kb-label">{lang === 'zh' ? '当前密码' : 'Current Password'}</label>
-              <input required type="password" value={pwdForm.current} onChange={(e) => setPwdForm({ ...pwdForm, current: e.target.value })} className="kb-input" />
+              <input
+                required
+                type="password"
+                value={pwdForm.current}
+                onChange={(e) => setPwdForm({ ...pwdForm, current: e.target.value })}
+                className="kb-input"
+              />
             </div>
             <div>
               <label className="kb-label">{lang === 'zh' ? '新密码 (≥6位)' : 'New Password (min 6 chars)'}</label>
-              <input required type="password" value={pwdForm.next} onChange={(e) => setPwdForm({ ...pwdForm, next: e.target.value })} className="kb-input" />
+              <input
+                required
+                type="password"
+                value={pwdForm.next}
+                onChange={(e) => setPwdForm({ ...pwdForm, next: e.target.value })}
+                className="kb-input"
+              />
             </div>
             <div>
               <label className="kb-label">{lang === 'zh' ? '确认新密码' : 'Confirm New Password'}</label>
-              <input required type="password" value={pwdForm.confirm} onChange={(e) => setPwdForm({ ...pwdForm, confirm: e.target.value })} className="kb-input" />
+              <input
+                required
+                type="password"
+                value={pwdForm.confirm}
+                onChange={(e) => setPwdForm({ ...pwdForm, confirm: e.target.value })}
+                className="kb-input"
+              />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowPwdModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={pwdSaving} className="kb-btn-primary">{t.common.save}</button>
+              <button type="button" onClick={() => setShowPwdModal(false)} className="kb-btn-secondary">
+                {t.common.cancel}
+              </button>
+              <button type="submit" disabled={pwdSaving} className="kb-btn-primary">
+                {t.common.save}
+              </button>
             </div>
           </form>
         </div>
@@ -867,7 +807,7 @@ function Shell() {
         onNavigate={(tab) => setActiveTab(tab)}
         onSelectSpace={(spaceId) => {
           setJumpSpaceId(spaceId);
-          setActiveTab('spaces/'+spaceId);
+          setActiveTab('spaces/' + spaceId);
         }}
       />
     </div>

@@ -1,3 +1,5 @@
+import { StageArt } from './StageArt';
+import { guideURL } from './SetupGuide';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -165,7 +167,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<INVITE_CODE>'} --username ${portalData?.user?.username || 'alice'} --space my-app`;
 
   return (
-    <div className="min-h-screen kb-canvas-bg text-slate-900 dark:text-zinc-100 flex flex-col">
+    <div className="min-h-screen kb-portal text-slate-900 dark:text-zinc-100 flex flex-col">
       {/* Top Bar */}
       <header className="h-14 px-6 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -175,7 +177,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
             className="w-8 h-8 rounded-xl object-cover shadow-sm border border-indigo-400/25"
           />
           <span className="font-bold text-sm">{t.brand.name}</span>
-          <span className="px-2 py-0.5 text-[10px] kb-mono font-semibold rounded-full bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-400/25">
+          <span className="px-2 py-0.5 text-[10px] hidden sm:inline kb-mono font-semibold rounded-full bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-400/25">
             {t.nav.portal}
           </span>
         </div>
@@ -203,18 +205,17 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
-        {/* Hero Banner */}
-        <div className="text-center space-y-2 max-w-2xl mx-auto">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {t.portal.title}
-          </h1>
-          {(!portalData || portalData.templates.length > 0) && (
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400">
-              {!portalData ? t.portal.subtitle : zh
-                ? '选择模板申请开发环境，按接入配置连接开发工具。'
-                : 'Choose a template to request an environment, then connect your development tools.'}
-            </p>
-          )}
+        <div className="kb-portal-intro">
+          <div>
+            <h1>{t.portal.title}</h1>
+            <p>{!portalData?t.portal.subtitle:myGrants.length?
+              (zh?'查看已授权的空间和有效期，按需连接开发工具。':'Review active grants and connect your tools.'):
+              (zh?'先领取开发空间，再用接入包配置开发工具。':'Claim a development space, then use its access pack to configure your tools.')}</p>
+            <a href={guideURL(zh,myGrants.length?'first-deployment#verify':'first-deployment#claim')} className="kb-text-link" target="_blank" rel="noopener noreferrer">
+              {zh?'查看接入和部署示例':'Access and deployment guide'} →
+            </a>
+          </div>
+          <StageArt stage="dev"/>
         </div>
 
         {checking ? (
@@ -293,11 +294,11 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         ) : (
           /* Step 2: Signed-in Employee Self-Service Workbench */
           <div className="space-y-6">
-            <div className="kb-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="kb-portal-account flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {portalData.user.displayName || portalData.user.username}{' '}
-                  <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>
+                  {portalData.user.displayName && portalData.user.displayName!==portalData.user.username && <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400">
                   {t.common.team} {portalData.team?.name || portalData.user.teamId || '—'} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
@@ -394,13 +395,15 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                                 : zh ? '长期有效' : 'No expiry'}
                             </div>
                           </div>
-                          <button
-                            onClick={() => handleRenew(tk.id)}
-                            className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
-                          >
-                            <RotateCw className="w-3 h-3" />
-                            {t.portal.renewToken}
-                          </button>
+                          {tk.expiresAt && (
+                            <button
+                              onClick={() => handleRenew(tk.id)}
+                              className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                            >
+                              <RotateCw className="w-3 h-3" />
+                              {t.portal.renewToken}
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -418,7 +421,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                 </div>
 
                 {portalData.templates.length === 0 ? (
-                  <div className="space-y-2 text-sm text-slate-600 dark:text-zinc-300">
+                  <div className="kb-portal-empty text-sm text-slate-600 dark:text-zinc-300">
                     <p>{zh ? '当前团队还没有可申请的开发环境。' : 'Your team has no development environments available to request.'}</p>
                     {canCreateTemplate ? (
                       <a href="#/teams/templates" className="kb-btn-primary">
@@ -437,12 +440,13 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   </div>
                 ) : (
                   <form onSubmit={handleVend} className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div className="kb-template-options">
                       {portalData.templates.map((tpl) => {
                         const active = selectedTpl?.id === tpl.id;
                         return (
                           <button
                             type="button"
+                            aria-pressed={active}
                             key={tpl.id}
                             onClick={() => setSelectedTpl(tpl)}
                             className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${

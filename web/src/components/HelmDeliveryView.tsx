@@ -176,15 +176,15 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
               </select>
             </div>
             <div>
-              <label className="kb-label">Chart Name</label>
+              <label className="kb-label">{lang === 'zh' ? 'Helm Chart 名称' : 'Chart Name'}</label>
               <input value={chartName} onChange={(e) => setChartName(e.target.value)} className="kb-input kb-mono text-xs" />
             </div>
             <div>
-              <label className="kb-label">Chart Version</label>
+              <label className="kb-label">{lang === 'zh' ? 'Helm Chart 版本' : 'Chart Version'}</label>
               <input value={chartVersion} onChange={(e) => setChartVersion(e.target.value)} className="kb-input kb-mono text-xs" />
             </div>
             <div>
-              <label className="kb-label">Description</label>
+              <label className="kb-label">{lang === 'zh' ? '说明' : 'Description'}</label>
               <input
                 placeholder="Production delivery chart"
                 value={description}
@@ -259,12 +259,12 @@ export const HelmDeliveryView: React.FC<Props> = ({ spaces }) => {
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left text-slate-500 border-b border-slate-200/70 dark:border-white/10">
-                  <th className="pb-2">Chart</th>
-                  <th className="pb-2">Version</th>
-                  <th className="pb-2">Source NS</th>
-                  <th className="pb-2">Images</th>
-                  <th className="pb-2">Size</th>
-                  <th className="pb-2">Created</th>
+                  <th className="pb-2">{lang === 'zh' ? 'Helm Chart 名称' : 'Chart'}</th>
+                  <th className="pb-2">{lang === 'zh' ? '版本' : 'Version'}</th>
+                  <th className="pb-2">{lang === 'zh' ? '来源命名空间' : 'Source NS'}</th>
+                  <th className="pb-2">{lang === 'zh' ? '镜像' : 'Images'}</th>
+                  <th className="pb-2">{lang === 'zh' ? '包大小' : 'Size'}</th>
+                  <th className="pb-2">{lang === 'zh' ? '创建时间' : 'Created'}</th>
                   <th className="pb-2 text-right">{t.common.actions}</th>
                 </tr>
               </thead>

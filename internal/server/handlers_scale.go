@@ -292,7 +292,7 @@ func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Requ
 		TargetHost:  req.SSHHost,
 		Status:      "running",
 		Step:        "Preparing bootstrap pipeline...",
-		Logs:        []string{"KubeBerth v0.3.0 Web Cluster Bootstrapper initialized."},
+		Logs:        []string{"KubeBerth cluster setup initialized."},
 		StartedAt:   time.Now().UTC(),
 	}
 	if mode == "local" {

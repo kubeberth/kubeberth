@@ -3,4 +3,6 @@ import {createRoot} from 'react-dom/client';
 import {I18nProvider} from '../src/i18n';
 import {ResourceGovernance} from '../src/components/ResourceGovernance';
 import '../src/index.css';
-createRoot(document.getElementById('root')!).render(<I18nProvider><ResourceGovernance clusterId="" /></I18nProvider>);
+import '../src/console.css';
+import '../src/management.css';
+createRoot(document.getElementById('root')!).render(<I18nProvider><main className="kb-content"><ResourceGovernance clusterId="" /></main></I18nProvider>);

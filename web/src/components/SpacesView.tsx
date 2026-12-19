@@ -45,7 +45,7 @@ import {
 } from '../api';
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
-import { SpotlightCard } from './ui/Primitives';
+import { ArrowRight, Search } from 'lucide-react';
 import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
@@ -79,6 +79,10 @@ export const SpacesView: React.FC<Props> = ({
 }) => {
   const { t, lang } = useI18n();
   const [spaces, setSpaces] = useState<Space[]>([]);
+  const [spaceSearch,setSpaceSearch]=useState('');
+  const [spaceError,setSpaceError]=useState('');
+  const listGeneration=React.useRef(0);
+  const visibleSpaces=spaces.filter(s=>[s.name,s.namespace,s.clusterName,s.teamName,s.ownerUsername].some(x=>x?.toLowerCase().includes(spaceSearch.trim().toLowerCase())));
   const [teamFilter, setTeamFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [activeSpace, setActiveSpace] = useState<Space | null>(null);
@@ -211,9 +215,12 @@ export const SpacesView: React.FC<Props> = ({
   );
 
   const loadSpaces = async () => {
+    const generation=++listGeneration.current;
     setLoading(true);
+    setSpaceError('');
     try {
       const res = await api.listSpaces(selectedClusterId || undefined, teamFilter || undefined);
+      if(generation!==listGeneration.current) return;
       const list = res.items || [];
       setSpaces(list);
       if (activeSpace) {
@@ -229,9 +236,13 @@ export const SpacesView: React.FC<Props> = ({
         }
       }
     } catch {
-      // ignore
+      if(generation===listGeneration.current){
+        setSpaces([]);
+        setActiveSpace(null);
+        setSpaceError(zh?'未能读取空间列表，请刷新重试。':'Could not load spaces. Please retry.');
+      }
     } finally {
-      setLoading(false);
+      if(generation===listGeneration.current)setLoading(false);
     }
   };
 
@@ -1374,7 +1385,7 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-lg p-2">{errMsg}</div>}
               <div>
-                <label className="kb-label">App Name</label>
+                <label className="kb-label">{zh ? '应用名称' : 'App Name'}</label>
                 <input required value={buildForm.appName} onChange={(e) => setBuildForm({ ...buildForm, appName: e.target.value })} className="kb-input kb-mono" placeholder="order-api" />
               </div>
               <div>
@@ -1383,7 +1394,7 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="kb-label">Branch / Ref</label>
+                  <label className="kb-label">{zh ? '分支或引用' : 'Branch / Ref'}</label>
                   <input value={buildForm.gitRef} onChange={(e) => setBuildForm({ ...buildForm, gitRef: e.target.value })} className="kb-input kb-mono" />
                 </div>
                 <div>
@@ -1392,7 +1403,7 @@ export const SpacesView: React.FC<Props> = ({
                 </div>
               </div>
               <div>
-                <label className="kb-label">Target Image (optional if Registry bound)</label>
+                <label className="kb-label">{zh ? '目标镜像（已绑定镜像仓库时可选）' : 'Target Image (optional if Registry bound)'}</label>
                 <input value={buildForm.targetImage} onChange={(e) => setBuildForm({ ...buildForm, targetImage: e.target.value })} className="kb-input kb-mono" placeholder="registry.example.com/ai/order-api:v1" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1461,7 +1472,7 @@ export const SpacesView: React.FC<Props> = ({
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.spaces.subtitle}</p>
         </div>
         <div className="flex items-center gap-2">
-          <select value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
+          <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
             <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
             {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
           </select>
@@ -1474,6 +1485,8 @@ export const SpacesView: React.FC<Props> = ({
 
       {loading ? (
         <div className="text-sm text-slate-400 py-12 text-center">{t.common.loading}</div>
+      ) : spaceError ? (
+        <div role="alert" className="kb-card p-5 space-y-3"><p>{spaceError}</p><button className="kb-btn-secondary" onClick={loadSpaces}>{t.common.refresh}</button></div>
       ) : spaces.length === 0 ? (
         <div className="kb-card p-10 text-center">
           <Layers className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto mb-2" />
@@ -1484,77 +1497,58 @@ export const SpacesView: React.FC<Props> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {spaces.map((sp) => (
-            <SpotlightCard
-              key={sp.id}
-              onClick={() => {
-                window.location.hash = '#/spaces/' + sp.id;
-                setActiveSpace(sp);
-                setSpaceTab('overview');
-              }}
-              className="p-4 flex flex-col justify-between gap-3"
-            >
+        <section className="kb-card kb-space-list">
+          <header>
+            <h2>{zh?'项目空间':'Spaces'} <span>{visibleSpaces.length}</span></h2>
+            <label>
+              <Search size={16}/>
+              <input type="search" value={spaceSearch} onChange={e=>setSpaceSearch(e.target.value)}
+                aria-label={zh?'查找项目空间':'Find a space'}
+                placeholder={zh?'按名称、命名空间或负责人查找':'Space, namespace or owner'}/>
+            </label>
+          </header>
+          {!visibleSpaces.length && <p className="p-6 text-center">{zh?'没有匹配的空间。':'No matching spaces.'} <button className="kb-text-link" onClick={()=>setSpaceSearch('')}>{zh?'清空搜索':'Clear search'}</button></p>}
+          {visibleSpaces.map(sp=>{
+            const prod=isProduction(sp);
+            const controlled=sp.strictGuardrails || sp.guardrails?.restrictEgress || sp.guardrails?.restrictSecrets || sp.guardrails?.restrictServiceAccounts || sp.guardrails?.disableServiceAccountAutomount;
+            const status=prod?(zh?'生产保护':'Production protection'):sp.frozen?t.spaces.frozenBadge:sp.sleeping?t.spaces.sleepingBadge:controlled?t.spaces.guardrailsOn:t.spaces.guardrailsOff;
+            const Icon=prod?ShieldCheck:sp.frozen?Lock:sp.sleeping?Snowflake:controlled?ShieldCheck:Shield;
+            const href='#/spaces/'+sp.id;
+            return <article className="kb-space-row" key={sp.id} data-prod={prod}>
+              <div className="kb-space-id">
+                <span className="kb-protected-mark">{prod?<ShieldCheck size={20}/>:<Layers size={20}/>}</span>
+                <div>
+                  <a className="kb-item-name" href={href}>{sp.name}</a>
+                  <p>{sp.clusterName || sp.clusterId} / {sp.namespace}</p>
+                  {sp.description && <p>{sp.description}</p>}
+                </div>
+              </div>
+              <div><strong>{sp.teamName || sp.teamId}</strong>
+                <p>{sp.ownerUsername?'@'+sp.ownerUsername:zh?'未指定负责人':'No owner'}</p></div>
               <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="font-semibold text-base text-slate-900 dark:text-white truncate">{sp.name}</h3>
-                    <div className="text-xs kb-mono text-slate-400 dark:text-zinc-500 mt-0.5">{purpose(sp)} · {sp.namespace}{sp.ownerUsername && ' · @'+sp.ownerUsername}</div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1">
-                    {isProduction(sp) || sp.frozen ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
-                        <Lock className="w-3 h-3" /> {t.spaces.frozenBadge}
-                      </span>
-                    ) : sp.sleeping ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30">
-                        <Snowflake className="w-3 h-3" /> {t.spaces.sleepingBadge}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
-                        <ShieldCheck className="w-3 h-3" /> {sp.strictGuardrails || sp.guardrails?.restrictEgress || sp.guardrails?.restrictSecrets || sp.guardrails?.restrictServiceAccounts || sp.guardrails?.disableServiceAccountAutomount ? t.spaces.guardrailsOn : t.spaces.guardrailsOff}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {sp.description && <p className="text-xs text-slate-500 dark:text-zinc-400 mt-2 line-clamp-2">{sp.description}</p>}
-
-                <div className="flex flex-wrap gap-1.5 mt-3 text-[11px] kb-mono">
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                    {sp.clusterName || sp.clusterId}
-                  </span>
-                  {sp.teamName && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300">{sp.teamName}</span>}
-                  {sp.quota?.cpuLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">CPU ≤ {sp.quota.cpuLimit}</span>}
-                  {sp.quota?.memoryLimit && <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400">{zh?'内存':'Mem'} ≤ {sp.quota.memoryLimit}</span>}
-                </div>
+                <span className="kb-space-policy"><Icon size={14}/>{status}</span>
+                <p>{prod?(zh?'限制工具直接写入':'Direct writes restricted'):(zh?'用途 · ':'Purpose · ')+purpose(sp)}</p>
               </div>
-
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-white/10 text-xs">
-                <span className="kb-mono text-slate-400 dark:text-zinc-500">{formatTime(sp.createdAt)}</span>
-                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                  {isProduction(sp) ? <a className="text-sm font-semibold text-indigo-700 dark:text-indigo-300" href={'#/production/'+sp.id}>{zh?'管理生产应用':'Manage production'} →</a> : <>
-                  <button onClick={() => onGoIssuePack(sp.id)} className="text-indigo-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer">
-                    {t.spaces.issuePackBtn}
-                  </button>
-                  <button disabled={sp.frozen} aria-label={t.common.delete}
-                    onClick={async () => {
-                      if (confirm(t.common.confirmDelete)) {
-                        await api.deleteSpace(sp.id);
-                        loadSpaces();
-                        onRefreshGlobal();
-                      }
-                    }}
-                    className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+              <div>
+                <strong>{[sp.quota?.cpuLimit && 'CPU ≤ '+sp.quota.cpuLimit, sp.quota?.memoryLimit && (zh?'内存':'Memory')+' ≤ '+sp.quota.memoryLimit].filter(Boolean).join(' · ')|| (zh?'未设置计算配额':'No compute quota set')}</strong>
+                <p>{zh?'创建于 ':'Created '}{formatTime(sp.createdAt)}</p>
+              </div>
+              <div className="kb-space-actions">
+                <a href={href} className="kb-btn-secondary">{zh?'查看空间':'Details'}</a>
+                {prod?<a href={'#/production/'+sp.id} className="kb-text-link">{zh?'管理生产应用':'Production'}<ArrowRight size={14}/></a>:
+                  <>
+                    <button onClick={()=>onGoIssuePack(sp.id)} className="kb-text-link">{t.spaces.issuePackBtn}</button>
+                    <button className="kb-icon-action kb-delete" disabled={sp.frozen} aria-label={t.common.delete+' '+sp.name}
+                      title={t.common.delete+' '+sp.name} onClick={async()=>{
+                        if(!confirm(t.common.confirmDelete+'\n'+sp.name+' / '+sp.namespace)) return;
+                        try { await api.deleteSpace(sp.id); loadSpaces(); onRefreshGlobal(); }
+                        catch { alert(zh?'删除未完成，请核对空间权限和保护状态。':'Could not delete. Check access and space protection.'); }
+                      }}><Trash2 size={15}/></button>
                   </>}
-                </div>
               </div>
-            </SpotlightCard>
-          ))}
-        </div>
+            </article>
+          })}
+        </section>
       )}
 
       {/* Create Space Modal */}

@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 499">
+  <defs>
+    <linearGradient id="berth-brand" x2="1" y2=".1">
+      <stop stop-color="#8765fa"/><stop offset=".46" stop-color="#5364e4"/><stop offset="1" stop-color="#22d4e7"/>
+    </linearGradient>
+    <linearGradient id="berth-wall">
+      <stop stop-color="#bcc6ff"/><stop offset=".05" stop-color="#edeeff"/>
+      <stop offset=".42" stop-color="#c8d3ff"/><stop offset=".49" stop-color="#e6ebff"/>
+      <stop offset=".51" stop-color="#bdc9ff"/><stop offset=".94" stop-color="#b4d7ff"/>
+      <stop offset="1" stop-color="#96b9f1"/>
+    </linearGradient>
+    <linearGradient id="berth-surface" x2=".26" y2="1">
+      <stop stop-color="#fff"/><stop offset=".61" stop-color="#e4eaff"/><stop offset="1" stop-color="#fafcff"/>
+    </linearGradient>
+    <linearGradient id="berth-electric">
+      <stop stop-color="#382bba"/><stop offset=".05" stop-color="#897aff"/>
+      <stop offset=".2" stop-color="#5542ee"/><stop offset=".48" stop-color="#7561ff"/>
+      <stop offset=".50" stop-color="#a196ff"/><stop offset=".52" stop-color="#3345da"/>
+      <stop offset=".81" stop-color="#2462e0"/><stop offset=".97" stop-color="#56d2ff"/><stop offset="1" stop-color="#3250c4"/>
+    </linearGradient>
+    <linearGradient id="berth-ink" x2=".5" y2="1">
+      <stop stop-color="#444f9c"/><stop offset=".45" stop-color="#202a66"/><stop offset="1" stop-color="#10183a"/>
+    </linearGradient>
+    <linearGradient id="berth-pane" x1=".1" y1="0" x2=".9" y2="1">
+      <stop stop-color="#fff"/><stop offset=".24" stop-color="#e8f7ff"/>
+      <stop offset=".245" stop-color="#d6e3ff"/><stop offset=".6" stop-color="#f3f6ff"/>
+      <stop offset="1" stop-color="#a9d8ff"/>
+    </linearGradient>
+    <linearGradient id="berth-face" x1=".2" y1="0" x2=".88" y2="1">
+      <stop stop-color="#5863ee"/><stop offset=".3" stop-color="#2d3497"/><stop offset=".7" stop-color="#1c2164"/><stop offset="1" stop-color="#196da5"/>
+    </linearGradient>
+    <radialGradient id="berth-atmosphere">
+      <stop stop-color="#816aff" stop-opacity=".32"/><stop offset=".6" stop-color="#6196ff" stop-opacity=".11"/><stop offset="1" stop-color="#68caff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="berth-ground">
+      <stop stop-color="#3d469d" stop-opacity=".6"/><stop offset="1" stop-color="#5975ea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="berth-glow">
+      <stop stop-color="white"/><stop offset=".23" stop-color="#c1f6ff" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#2e7cff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="berth-grid" width="98" height="56" patternUnits="userSpaceOnUse">
+      <path d="M0 0 98 56M0 56 98 0" fill="none" stroke="#6f8ddb" stroke-opacity=".32"/>
+      <path d="M45 28h8m-4-3v6" stroke="#86a5f3" stroke-width="1.5"/>
+    </pattern>
+    <radialGradient id="berth-fade"><stop stop-color="#fff"/><stop offset=".63" stop-color="#fff" stop-opacity=".84"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <mask id="berth-soft-grid"><ellipse cx="400" cy="323" rx="406" ry="242" fill="url(#berth-fade)"/></mask>
+    <path id="berth-deck" d="M-154-9-16-88Q0-97 16-88L154-9Q170 0 154 9L16 88Q0 97-16 88L-154 9Q-170 0-154-9Z"/>
+    <path id="berth-skirt" d="M-162 0V22Q-162 27-154 31L-16 110Q0 119 16 110L154 31Q162 27 162 22V0L0 90Z"/>
+    <g id="berth-base">
+      <use href="#berth-skirt" fill="url(#berth-wall)" stroke="#8faaf8" stroke-width="1.5"/>
+      <use href="#berth-deck" fill="url(#berth-surface)" stroke="white" stroke-width="2.5"/>
+      <use href="#berth-deck" transform="scale(.9)" fill="none" stroke="#bacdfb" stroke-width="1.8"/>
+      <path d="m-137 28 10 5.7m6 3.5 10 5.7m6 3.5 10 5.7" stroke-linecap="round" stroke-width="4" stroke="#8191df"/>
+      <path d="m89 55 45-25" stroke-linecap="round" stroke="#fff" stroke-width="4"/>
+    </g>
+    <g id="berth-led">
+      <use href="#berth-skirt" fill="url(#berth-electric)"/>
+      <use href="#berth-deck" fill="url(#berth-face)" stroke="#dcedff" stroke-width="2"/>
+      <path d="M-162 11Q-162 16-154 20L-16 99Q0 108 16 99L154 20Q162 16 162 11" fill="none" stroke="#a4f6ff" stroke-width="2"/>
+      <ellipse cx="68" cy="69" rx="26" ry="9" fill="url(#berth-glow)" transform="rotate(-29 68 69)"/>
+    </g>
+    <g id="berth-port">
+      <ellipse cy="39" rx="130" ry="73" fill="url(#berth-ground)"/>
+      <use href="#berth-base" transform="translate(0 17) scale(.61)"/>
+      <use href="#berth-led" transform="translate(0 8) scale(.565 .42)"/>
+      <use href="#berth-base" transform="scale(.61)"/>
+    </g>
+    <linearGradient id="berth-cube-light" x2=".9" y2="1"><stop stop-color="#96a9ff"/><stop offset=".5" stop-color="#6a6dff"/><stop offset="1" stop-color="#5249cc"/></linearGradient>
+    <linearGradient id="berth-cube-shadow" x2=".2" y2="1"><stop stop-color="#457def"/><stop offset="1" stop-color="#1e337e"/></linearGradient>
+    <g id="berth-cube" stroke-linejoin="round" stroke-width="1.6">
+      <path d="M-31-16 0 2V38L-31 20Z" fill="url(#berth-cube-light)" stroke="#7e8cf8"/>
+      <path d="M31-16 0 2V38L31 20Z" fill="url(#berth-cube-shadow)" stroke="#5968e1"/>
+      <path d="M-31-16 0-34 31-16 0 2Z" fill="url(#berth-pane)" stroke="#f5f8ff"/>
+      <path d="M-20-16 0-27 20-16 0-5Z" fill="#acbeff"/>
+      <path d="m6 23 17-10" stroke="#79e1ff" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <path id="berth-badge" d="M-106-52Q-106-61-97-66L-9-117Q0-122 9-117L97-66Q106-61 106-52V52Q106 61 97 66L9 117Q0 122-9 117L-97 66Q-106 61-106 52Z"/>
+    <path id="berth-mark" fill-rule="evenodd" d="M0-78 67-39V39L0 78-67 39V-39ZM0-61-52-31V30L-19 49V34L-39 22V-17L-25-9V14L-6 25V57L0 61 6 57V25L25 14V-9L39-17V22L19 34V49L52 30V-31ZM-34-26 0-46 34-26 20-18 0-30-20-18Z"/>
+    <path id="berth-route" d="M132 350 199 311Q211 304 223 311L255 330Q267 337 279 330L399 261 521 330Q533 337 545 330L577 311Q589 304 601 311L668 350"/>
+    <g id="berth-light">
+      <circle r="19" fill="url(#berth-glow)"/><circle r="4.5" fill="#fff" stroke="#4f65fc" stroke-width="2.5"/>
+    </g>
+  </defs>
+  <ellipse cx="393" cy="267" rx="380" ry="264" fill="url(#berth-atmosphere)"/>
+  <rect width="800" height="560" mask="url(#berth-soft-grid)" fill="url(#berth-grid)"/>
+  <g fill="none" stroke="#8e9dea" stroke-width="1.6" opacity=".65">
+    <path d="M94 294 387 127Q400 120 413 127L706 294M93 403 196 462Q208 469 220 462L270 434Q282 427 294 434L388 488Q400 495 412 488L506 434Q518 427 530 434L580 462Q592 469 604 462L707 403" stroke-dasharray="6 7"/>
+    <path d="M145 304 385 167Q400 159 415 167L655 304M257 404 385 477Q400 485 415 477L543 404"/>
+    <circle cx="257" cy="404" r="5" fill="#b6c9ff"/><circle cx="543" cy="404" r="5" fill="#b6c9ff"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <use href="#berth-route" stroke="#bac8ff" stroke-width="15"/>
+    <use href="#berth-route" stroke="#f9ffff" stroke-width="11"/>
+    <use href="#berth-route" stroke="url(#berth-brand)" stroke-width="5"/>
+    <use href="#berth-route" class="kb-trace" stroke="white" opacity=".9" stroke-width="3" stroke-dasharray="9 71"/>
+  </g>
+  <use href="#berth-light" x="211" y="308"/>
+  <use href="#berth-light" x="589" y="308"/>
+  <g transform="translate(400 292)">
+    <ellipse cy="52" rx="202" ry="114" fill="url(#berth-ground)"/>
+    <use href="#berth-base" transform="translate(0 20)"/>
+    <use href="#berth-led" transform="translate(0 5) scale(.94)"/>
+    <use href="#berth-base" transform="translate(0 -17)"/>
+    <use href="#berth-deck" transform="translate(0 -22) scale(.79)" fill="#b5c4ff" stroke="#8ba3ff" stroke-width="2"/>
+    <use href="#berth-deck" transform="translate(0 -25) scale(.79)" fill="url(#berth-pane)" stroke="white" stroke-width="2"/>
+    <ellipse cy="-18" rx="97" ry="30" fill="url(#berth-ground)"/>
+    <ellipse cy="-18" rx="76" ry="14" fill="url(#berth-glow)"/>
+  </g>
+  <g class="kb-core" transform="translate(400 158)">
+    <use href="#berth-badge" transform="translate(10 -5)" fill="url(#berth-wall)" stroke="#829cf9" stroke-width="2.5"/>
+    <use href="#berth-badge" transform="translate(6 -3)" fill="none" stroke="white" stroke-width="2" opacity=".8"/>
+    <use href="#berth-badge" fill="url(#berth-pane)" stroke="#fff" stroke-width="3"/>
+    <use href="#berth-badge" transform="scale(.905)" fill="url(#berth-electric)" stroke="#a0b5ff" stroke-width="4"/>
+    <use href="#berth-badge" transform="scale(.87)" fill="url(#berth-face)" stroke="#e8faff" stroke-width="2"/>
+    <use href="#berth-mark" transform="translate(0 4)" fill="#19235e" stroke="#151d55" stroke-width="2"/>
+    <use href="#berth-mark" fill="url(#berth-brand)" stroke="#c0eaff" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M-92-44Q-92-52-84-57L-8-101Q0-106 8-101L80-60-92 10Z" fill="white" opacity=".105"/>
+    <path d="m-51-93 39-23m104 184-44 26" stroke="white" stroke-width="4" stroke-linecap="round"/>
+    <ellipse cx="-37" cy="-101" rx="41" ry="12" transform="rotate(-30 -37 -101)" fill="url(#berth-glow)"/>
+  </g>
+  <g transform="translate(137 346)">
+    <use href="#berth-port"/>
+    <g transform="matrix(.94 .44 0 1 -59 -94)">
+      <rect x="8" y="-4" width="118" height="86" rx="10" fill="url(#berth-wall)" stroke="#7682df" stroke-width="2"/>
+      <rect width="118" height="86" rx="10" fill="url(#berth-ink)" stroke="#938eff" stroke-width="3"/>
+      <path d="M2 21h114" stroke="#adb7ff" opacity=".6"/>
+      <circle cx="12" cy="11" r="3" fill="#ff9eaf"/><circle cx="23" cy="11" r="3" fill="#ffdc88"/><circle cx="34" cy="11" r="3" fill="#53f3d5"/>
+      <path d="m17 37 11 10-11 10m18 2h13" fill="none" stroke="#dffcff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M57 36h30M57 48h43M57 60h20" stroke-linecap="round" stroke="url(#berth-brand)" stroke-width="4.4"/>
+    </g>
+    <g transform="translate(44 -80)">
+      <circle r="23" fill="url(#berth-electric)" stroke="#e8fbff" stroke-width="3"/>
+      <path d="M0-14Q1-1 14 0Q1 1 0 14Q-1 1-14 0Q-1-1 0-14Z" fill="white"/>
+    </g>
+  </g>
+  <g transform="translate(663 346)">
+    <use href="#berth-port"/>
+    <use href="#berth-cube" x="-35" y="-31"/><use href="#berth-cube" x="35" y="-31"/>
+    <use href="#berth-cube" y="-10"/><use href="#berth-cube" y="-74"/>
+  </g>
+  <g fill="#8196ff" stroke="#ebf1ff" stroke-width="1.5">
+    <path d="m226 129 11-6 11 6v13l-11 6-11-6Z"/><path d="m580 156 8-5 9 5v10l-9 5-8-5Z"/>
+    <path d="m307 448 8-5 9 5v10l-9 5-8-5Z" fill="#55c4ff"/>
+    <path d="m481 433 7-4 7 4v8l-7 4-7-4Z"/>
+  </g>
+  <g fill="none" stroke="#8088ec" stroke-width="2.4" stroke-linecap="round">
+    <path d="M175 199h14m-7-7v14M534 92h12m-6-6v12M702 193h12m-6-6v12"/>
+  </g>
+</svg>

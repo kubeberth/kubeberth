@@ -107,22 +107,26 @@ export const PluginsView: React.FC<Props> = ({
   const [flashMsg, setFlashMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
+  const gatewayRead=React.useRef(0);
   const loadGateways = async (cid: string) => {
     if (!cid) return;
+    const generation=++gatewayRead.current;
     setGwLoading(true);
     setGatewayError('');
     try {
       const res = await api.clusterGateways(cid);
+      if(generation!==gatewayRead.current)return;
       setGateways(res.adapters || []);
       setGatewayClasses(res.gatewayClasses || []);
       setClusterGateways(res.gateways || []);
     } catch (err: any) {
+      if(generation!==gatewayRead.current)return;
       setGatewayError(err.message);
       setGateways([]);
       setGatewayClasses([]);
       setClusterGateways([]);
     } finally {
-      setGwLoading(false);
+      if(generation===gatewayRead.current)setGwLoading(false);
     }
   };
 
@@ -147,6 +151,7 @@ export const PluginsView: React.FC<Props> = ({
 
   useEffect(() => {
     if (targetClusterId) loadGateways(targetClusterId);
+    return ()=>{gatewayRead.current++};
   }, [targetClusterId, clusters]);
 
   useEffect(() => {
@@ -510,7 +515,7 @@ export const PluginsView: React.FC<Props> = ({
       </div>
 
       {/* Tier 2 & Tier 3: Registered Extension Plugins */}
-      <div className="kb-card p-5 space-y-3">
+      {plugins.length>0 && <div className="kb-card p-5 space-y-3">
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
             <Puzzle className="w-4 h-4 text-indigo-500" />
@@ -519,11 +524,6 @@ export const PluginsView: React.FC<Props> = ({
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.extSectionDesc}</p>
         </div>
 
-        {plugins.length === 0 ? (
-          <div className="text-xs text-slate-400 py-6 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
-            {zh ? '尚未注册扩展。可在插件市场选择插件，或注册已有服务。' : 'No extensions registered. Install one from the marketplace or register a service.'}
-          </div>
-        ) : (
           <div className="divide-y divide-slate-100 dark:divide-white/5">
             {plugins.map((pl) => (
               <div key={pl.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -533,6 +533,13 @@ export const PluginsView: React.FC<Props> = ({
                     <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 kb-mono" title={pl.type}>{typeLabel(pl.type)}</span>
                     <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium">
                       {tierLabel(pl.displayTier || 'infrastructure')}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-medium border ${
+                      pl.enabled
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/25'
+                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-white/10'
+                    }`}>
+                      {pl.enabled ? t.common.enabled : t.common.disabled}
                     </span>
                   </div>
                   <div className="text-slate-500 dark:text-zinc-400 mt-1">{pl.description || pl.endpoint}</div>
@@ -564,13 +571,9 @@ export const PluginsView: React.FC<Props> = ({
                       await api.updatePlugin(pl.id, { enabled: !pl.enabled });
                       onRefreshGlobal();
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer border ${
-                      pl.enabled
-                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/25'
-                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-white/10'
-                    }`}
+                    className="kb-btn-secondary py-1 px-2.5 text-xs"
                   >
-                    {pl.enabled ? t.common.enabled : t.common.disabled}
+                    {pl.enabled ? (zh ? '停用' : 'Disable') : (zh ? '启用' : 'Enable')}
                   </button>
                   <button
                     aria-label={t.common.delete}
@@ -587,8 +590,7 @@ export const PluginsView: React.FC<Props> = ({
               </div>
             ))}
           </div>
-        )}
-      </div>
+      </div>}
 
       {/* Official Plugin Marketplace (kubeberth/plugins v1alpha1) */}
       <div className="kb-card p-5 space-y-4">
@@ -596,7 +598,7 @@ export const PluginsView: React.FC<Props> = ({
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
               <Package className="w-4 h-4 text-indigo-500" />
-              {zh ? '插件市场' : 'Plugin Marketplace'} ({catalog.length})
+              {zh ? '插件市场' : 'Plugin Marketplace'}{catalogLoading ? ' · '+t.common.loading : !catalogErr || catalog.length>0 ? ' ('+catalog.length+')' : ''}
             </h2>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
               {zh ? '按需安装扩展，安装前请核对作用范围和目标集群。' : 'Check the scope and target cluster before installing an extension.'}
@@ -608,6 +610,9 @@ export const PluginsView: React.FC<Props> = ({
           </button>
         </div>
 
+        {!plugins.length && !catalogLoading && !catalogErr && <p className="kb-no-extension">
+          {zh?'尚未注册扩展。可从下方选择插件，也可以注册已有服务。':'No registered extensions. Choose a plugin below or register an existing service.'}
+        </p>}
         {catalogErr && (
           <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
             {lang === 'zh'

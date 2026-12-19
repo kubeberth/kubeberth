@@ -1,6 +1,5 @@
 import { UsageByMember } from './UsageByMember';
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   AlertTriangle,
   Container,
@@ -230,9 +229,8 @@ export const ResourcePoolsView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Magnetic Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
+        <div className="kb-section-tabs">
           {tabs.map((tb) => {
             const active = tab === tb.id;
             return (
@@ -243,19 +241,9 @@ export const ResourcePoolsView: React.FC<Props> = ({
                   if (!active) clearFilters();
                   setTab(tb.id);
                 }}
-                className={`relative px-3.5 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                  active ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                {active && (
-                  <motion.div
-                    layoutId="pools-tab-pill"
-                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                    className="absolute inset-0 bg-white dark:bg-zinc-800 rounded-lg shadow-sm border border-slate-200/60 dark:border-white/10"
-                  />
-                )}
-                <span className="relative z-10">{tb.label}</span>
-              </button>
+                >
+              {tb.label}
+            </button>
             );
           })}
         </div>
@@ -495,7 +483,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
                           <h3 className="font-semibold text-sm text-slate-900 dark:text-white">{r.name}</h3>
                           {r.isDefault && (
                             <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-indigo-600 text-white">
-                              DEFAULT
+                              {zh ? '默认仓库' : 'DEFAULT'}
                             </span>
                           )}
                         </div>
@@ -525,7 +513,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
                       </span>
                       {r.insecure && (
                         <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                          INSECURE-HTTP
+                          {zh ? 'HTTP 未加密' : 'INSECURE-HTTP'}
                         </span>
                       )}
                     </div>

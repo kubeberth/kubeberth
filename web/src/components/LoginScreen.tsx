@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Globe, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import { guideURL } from './SetupGuide';
+import { ArrowRight, BookOpen, Globe, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { api, Identity } from '../api';
@@ -24,15 +25,18 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
   const [err, setErr] = useState<'' | 'auth' | 'network' | 'unavailable' | 'setup' | 'short' | 'mismatch'>('');
   const errorText = err === 'auth' ? t.login.errFailed : err === 'network' ? t.login.errNetwork : err === 'unavailable' ? t.login.errUnavailable : err === 'setup' ? t.login.errSetup : err === 'short' ? t.setup.errShort : err === 'mismatch' ? t.setup.errMismatch : '';
   const [loading, setLoading] = useState(false);
+  const [statusUnknown,setStatusUnknown]=useState(false);
 
   useEffect(() => {
-    api
-      .authStatus()
-      .then((res) => {
-        setInitialized(res.initialized);
-        setSsoInfo({ enabled: !!res.ssoEnabled, provider: res.ssoProvider || '' });
-      })
-      .catch(() => setInitialized(true));
+    let active=true;
+    api.authStatus().then(res=>{
+      if(!active)return;
+      setInitialized(res.initialized);
+      setSsoInfo({enabled:!!res.ssoEnabled,provider:res.ssoProvider||''});
+    }).catch(()=>{
+      if(active) {setStatusUnknown(true);setInitialized(true);}
+    });
+    return ()=>{active=false};
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -75,7 +79,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
   const isSetup = initialized === false;
 
   return (
-    <div className="min-h-screen kb-canvas-bg relative overflow-hidden flex flex-col">
+    <div className="min-h-screen kb-login relative overflow-hidden flex flex-col">
       {/* Subtle top-right theme + language bar */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4">
         <div className="flex items-center gap-2.5">
@@ -93,109 +97,38 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={toggleTheme} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+          <button aria-label={theme === 'light' ? t.nav.themeDark : t.nav.themeLight} onClick={toggleTheme} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
-            {theme === 'light' ? t.nav.themeDark : t.nav.themeLight}
+            <span className="hidden sm:inline">{theme === 'light' ? t.nav.themeDark : t.nav.themeLight}</span>
           </button>
           <button onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
             <Globe className="w-3.5 h-3.5" />
-            {lang === 'zh' ? 'English' : '中文'}
+            {lang === 'zh' ? 'EN' : '中文'}
           </button>
         </div>
       </div>
 
       {/* Main Split-Screen Layout */}
       <div className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-        {/* Left: Animated SVG Architecture Showcase */}
-        <motion.div
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: 'easeOut' }}
-          className="lg:col-span-7 space-y-6"
-        >
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
-            {t.login.heroTitle}
-          </h1>
-          <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 max-w-xl leading-relaxed">
-            {t.login.heroDesc}
-          </p>
+        <section className="kb-login-pitch lg:col-span-7">
+          <h1>{t.login.heroTitle}</h1>
+          <p>{t.login.heroDesc}</p>
+          <img alt="" src={new URL('../berth.svg',import.meta.url).href} />
+        </section>
 
-          {/* Animated SVG Live Architecture Diagram */}
-          <div className="kb-card p-5 overflow-hidden">
-            <svg viewBox="0 0 600 190" className="w-full h-auto">
-              <defs>
-                <linearGradient id="beam-ok" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#4F46E5" />
-                  <stop offset="100%" stopColor="#06B6D4" />
-                </linearGradient>
-                <linearGradient id="beam-warn" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#F59E0B" />
-                  <stop offset="100%" stopColor="#F43F5E" />
-                </linearGradient>
-              </defs>
-
-              <path id="p1" d="M 118 95 C 165 95, 165 95, 215 95" fill="none" stroke="url(#beam-ok)" strokeWidth="2" strokeOpacity="0.45" />
-              <path id="p2" d="M 345 80 C 395 80, 405 50, 455 50" fill="none" stroke="url(#beam-ok)" strokeWidth="2" strokeOpacity="0.5" />
-              <path id="p3" d="M 345 110 C 395 110, 405 140, 455 140" fill="none" stroke="url(#beam-warn)" strokeWidth="2" strokeDasharray="4 4" strokeOpacity="0.6" />
-
-              <circle r="4" fill="#4F46E5">
-                <animateMotion dur="2.2s" repeatCount="indefinite" path="M 118 95 C 165 95, 165 95, 215 95" />
-              </circle>
-              <circle r="4" fill="#06B6D4">
-                <animateMotion dur="2.4s" repeatCount="indefinite" path="M 345 80 C 395 80, 405 50, 455 50" />
-              </circle>
-              <circle r="3.5" fill="#F59E0B">
-                <animateMotion dur="2.8s" repeatCount="indefinite" path="M 345 110 C 395 110, 405 140, 455 140" />
-              </circle>
-
-              <g transform="translate(12, 63)">
-                <rect width="106" height="64" rx="12" className="fill-white dark:fill-zinc-900 stroke-slate-200 dark:stroke-white/15" strokeWidth="1.5" />
-                <text x="53" y="28" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '编程智能体' : 'Coding Agents'}</text>
-                <text x="53" y="45" textAnchor="middle" className="fill-slate-400 dark:fill-zinc-500 text-[8px] font-mono">{lang === 'zh' ? '工具调用' : 'Tool calls'}</text>
-              </g>
-
-              <g transform="translate(215, 55)">
-                <rect width="130" height="80" rx="14" className="fill-indigo-50/90 dark:fill-indigo-500/15 stroke-indigo-400/70" strokeWidth="1.5" />
-                <text x="65" y="30" textAnchor="middle" className="fill-indigo-700 dark:fill-indigo-300 text-[12px] font-bold">KubeBerth</text>
-                <text x="65" y="47" textAnchor="middle" className="fill-slate-600 dark:fill-zinc-400 text-[9px] font-mono">{lang === 'zh' ? '权限检查' : 'Permission checks'}</text>
-                <text x="65" y="63" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">{lang === 'zh' ? '资源审批' : 'Resource approval'}</text>
-              </g>
-
-              <g transform="translate(455, 18)">
-                <rect width="132" height="62" rx="12" className="fill-white dark:fill-zinc-900 stroke-emerald-400/70" strokeWidth="1.5" />
-                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '应用部署' : 'Application Deployment'}</text>
-                <text x="66" y="44" textAnchor="middle" className="fill-emerald-600 dark:fill-emerald-400 text-[9px] font-mono">{lang === 'zh' ? '项目空间' : 'Project Spaces'}</text>
-              </g>
-
-              <g transform="translate(455, 110)">
-                <rect width="132" height="62" rx="12" className="fill-white dark:fill-zinc-900 stroke-amber-400/70" strokeWidth="1.5" />
-                <text x="66" y="27" textAnchor="middle" className="fill-slate-900 dark:fill-zinc-100 text-[10px] font-semibold">{lang === 'zh' ? '操作审计' : 'Operation Auditing'}</text>
-                <text x="66" y="44" textAnchor="middle" className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono">{lang === 'zh' ? '变更与审批记录' : 'Changes & approvals'}</text>
-              </g>
-            </svg>
-          </div>
-
-          <div className="flex flex-wrap gap-2 text-xs">
-            {[t.login.pill1, t.login.pill2, t.login.pill3, t.login.pill4].map((p) => (
-              <span
-                key={p}
-                className="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-zinc-300 kb-mono text-[11px]"
-              >
-                {p}
-              </span>
-            ))}
-          </div>
-        </motion.div>
-
-        {/* Right: Floating Frosted First-Boot Setup OR Login Card */}
+        {/* Sign in or initialize the platform */}
         <motion.div
           initial={{ opacity: 0, y: 20, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.45, delay: 0.08 }}
           className="lg:col-span-5"
         >
-          <div className="kb-border-beam">
+          <div className="kb-login-panel">
             <div className="rounded-[15px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl p-7 space-y-5">
+              {statusUnknown && <div role="alert" className="kb-setup-error">
+                {lang==='zh'?'未能读取初始化状态。已有账号可继续登录，首次使用请先刷新。':'Setup status is unavailable. Existing users may sign in. Retry before first use.'}
+                <button type="button" className="kb-text-link" onClick={()=>window.location.reload()}>{t.common.refresh}</button>
+              </div>}
               {isSetup ? (
                 <div>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 mb-2">
@@ -283,6 +216,9 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
                   </button>
                 </div>
               )}
+              <a className="kb-text-link" target="_blank" rel="noopener noreferrer" href={guideURL(lang==='zh')}>
+                <BookOpen size={16}/>{lang==='zh'?'首次部署指南':'First deployment guide'}
+              </a>
             </div>
           </div>
         </motion.div>

@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   Bell,
   CheckCircle2,
@@ -121,7 +120,9 @@ export const ApprovalsView: React.FC<Props> = ({
 
   const notifiers = plugins.filter((p) => p.type === 'approval-notifier');
 
+  const requestLoad=useRef(0);
   const loadRequests = async () => {
+    const current=++requestLoad.current;
     setLoading(true);
     try {
       const res = await api.listRequests({
@@ -129,17 +130,19 @@ export const ApprovalsView: React.FC<Props> = ({
         status: tab === 'pending' ? 'pending' : undefined,
         withHealth: tab === 'pending',
       });
+      if(current!==requestLoad.current) return;
       setRequests(res.items || []);
       setLoadError(false);
     } catch {
-      setRequests([]); setLoadError(true);
+      if(current===requestLoad.current){setRequests([]);setLoadError(true);}
     } finally {
-      setLoading(false);
+      if(current===requestLoad.current)setLoading(false);
     }
   };
 
   useEffect(() => {
     if (tab !== 'notifiers') loadRequests();
+    return ()=>{requestLoad.current++};
   }, [selectedClusterId, tab]);
 
   const openApprove = async (rq: ResourceRequest) => {
@@ -276,7 +279,7 @@ export const ApprovalsView: React.FC<Props> = ({
     if (r.riskTier === 'yellow') {
       return (
         <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-400/25 whitespace-nowrap">
-          {t.approvals.tierYellow} {r.leaseHours ? `(${r.leaseHours}h)` : ''}
+          {t.approvals.tierYellow} {r.leaseHours ? `(${r.leaseHours}${zh?' 小时':'h'})` : ''}
         </span>
       );
     }
@@ -324,26 +327,16 @@ export const ApprovalsView: React.FC<Props> = ({
         change={review.change} canExecute={canExecute} onClose={()=>setReview(undefined)}
         onDone={()=>{setReview(undefined);setNotice(zh?'变更已下发，请到生产应用检查结果。':'Change applied. Verify the result in Production.');loadRequests();onRefreshGlobal();}}/>}
       {review && !reviewSpace && <p role="alert">{zh?'找不到申请对应的生产空间，请刷新。':'Production space not found. Refresh the list.'}</p>}
-      {/* Magnetic Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10">
+      <div className="kb-section-tabs">
         {tabs.map((tb) => {
           const active = tab === tb.id;
           return (
             <button
               key={tb.id}
               onClick={() => setTab(tb.id)}
-              className={`relative px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                active ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              {active && (
-                <motion.div
-                  layoutId="approvals-tab-pill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 bg-white dark:bg-zinc-800 rounded-lg shadow-sm border border-slate-200/60 dark:border-white/10"
-                />
-              )}
-              <span className="relative z-10">{tb.label}</span>
+              aria-pressed={active}
+              >
+              {tb.label}
             </button>
           );
         })}
@@ -352,32 +345,37 @@ export const ApprovalsView: React.FC<Props> = ({
       {/* Tab 1 & 2: Pending Queue & All History */}
       {(tab === 'pending' || tab === 'history') && (
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-2 items-center">
+          {(requests.length>0 || query) && <div className="flex flex-wrap gap-2 items-center">
             <input aria-label={zh?'查找申请':'Find requests'} type="search" className="kb-input max-w-md" value={query} onChange={e=>setQuery(e.target.value)} placeholder={zh?'按申请编号、应用、申请人或空间查找':'Request ID, application, applicant or space'}/>
             {query && <button className="kb-btn-secondary" onClick={()=>setQuery('')}>{zh?'清空筛选':'Clear'}</button>}
-          </div>
+          </div>}
           {loadError && <p role="alert">{zh?'加载失败，请刷新。':'Unable to load requests.'}</p>}
           {loading ? <p>{t.common.loading}</p> : loadError ? null : matched.length === 0 ? (
-            <div className="kb-card p-10 text-center text-sm text-slate-400 dark:text-zinc-500">
-              {query ? (zh?'没有匹配的申请':'No matching requests') : tab === 'pending' ? t.approvals.noPending : t.common.empty}
-              {tab==='pending'&&<button className="ml-3 underline text-indigo-700 dark:text-indigo-300" onClick={()=>setTab('history')}>{zh?'查看全部申请':'View all requests'}</button>}
+            <div className="kb-card kb-inbox-empty">
+              {query ? <XCircle size={26}/> : <CheckCircle2 size={28}/>}
+              <h2>{query ? (zh?'没有匹配的申请':'No matching requests') : tab === 'pending' ? t.approvals.noPending : t.common.empty}</h2>
+              <p>{query ? (zh?'试试申请人、资源名或完整申请编号。':'Try an applicant name, resource or request ID.') :
+                tab==='pending' ? (zh?'需要人工处理的资源申请、生产发布和运维变更会出现在这里。':'Requests for resources, releases and production changes that require review appear here.')
+                : (zh?'这里会记录申请、审批和执行结果。':'Request, approval and execution history will appear here.')}</p>
+              {tab==='pending'&&<button className="kb-btn-secondary" onClick={()=>{setQuery('');setTab('history')}}>{zh?'查看全部申请':'View all requests'}</button>}
             </div>
           ) : (
-            matched.map((r) => (
-              <div key={r.id} className="kb-card p-4 flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1.5 min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
+            <div className="kb-card kb-request-list">
+            {matched.map((r) => (
+              <div key={r.id} className="kb-request-row">
+                <div className="kb-request-summary min-w-0 flex-1" data-history={tab==='history'}>
+                  <div className="kb-request-title flex flex-wrap items-center gap-2">
                     <span className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                       {typeLabel(r)}
                     </span>
-                    {tierBadge(r)}
+                    {r.status==='pending' ? tierBadge(r) : <span className="kb-request-source">{r.autoApproved?(zh?'自动审批':'Automatic'):r.reviewedBy?(zh?'人工审批':'Manual review'):null}</span>}
                     <span className="font-semibold text-sm text-slate-900 dark:text-white">
                       {r.type === 'storage' && `PVC ${r.volumeName} · ${r.size}`}
                       {r.type === 'route' && `${r.serviceName}:${r.servicePort} (${r.subdomain || r.protocol})`}
-                      {r.type === 'release_prod' && `${r.trackName || 'Release'} · ${r.releaseVersion || ''} → ${r.spaceName || r.namespace}`}
+                      {r.type === 'release_prod' && `${r.trackName || (zh?'版本':'Release')} · ${r.releaseVersion || ''} → ${r.spaceName || r.namespace}`}
                       {r.change && (r.change.action==='restore' ? r.spaceName : r.change.kind+'/'+r.change.name+(r.change.action==='scale' ? ' → '+r.change.replicas : ''))}
                       {r.type === 'nodeport' && `${r.serviceName}:${r.servicePort}`}
-                      {r.type === 'quota' && `CPU ${r.targetQuota?.cpuLimit || '-'} / Mem ${r.targetQuota?.memoryLimit || '-'}`}
+                      {r.type === 'quota' && `CPU ${r.targetQuota?.cpuLimit || '-'} / ${zh?'内存':'Memory'} ${r.targetQuota?.memoryLimit || '-'}`}
                     </span>
                     {healthBadge(r.targetServiceHealth)}
                     {tab === 'history' && (
@@ -402,29 +400,32 @@ export const ApprovalsView: React.FC<Props> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-600 dark:text-zinc-300">{r.reason}</div>
-                  <div className="text-[11px] kb-mono text-slate-400 dark:text-zinc-500 flex flex-wrap gap-x-3 gap-y-1">
-                    <span>{r.id}</span>
-                    <span>{r.clusterName || r.clusterId} · {r.spaceName || r.namespace} (ns/{r.namespace})</span>
+                  {r.reason && <div className="kb-request-reason">{r.reason}</div>}
+                  <div className="kb-request-meta">
+                    {tab!=='history' && <span>{r.id}</span>}
+                    <span>{r.clusterName || r.clusterId} · {r.spaceName || r.namespace}</span>
                     <span>@{r.username}</span>
                     <span>{formatTime(r.createdAt)}</span>
                     {r.expiresAt && (
                       <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3" /> exp {formatTime(r.expiresAt)}
+                        <Clock className="w-3 h-3" /> {zh?'到期':'Expires'} {formatTime(r.expiresAt)}
                       </span>
                     )}
                     {tab !== 'history' && r.accessUrl && <span className="text-indigo-600 dark:text-cyan-400">{r.accessUrl}</span>}
                     {tab !== 'history' && r.claimName && <span className="text-emerald-600 dark:text-emerald-400">PVC: {r.claimName}</span>}
                     {tab !== 'history' && r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
                   </div>
+                  <div className="kb-request-links">
                   {(r.type==='release_prod'||r.type==='production_change') && <a className="text-sm text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/production/'+r.spaceId}>{zh?'查看生产应用':'View production application'}</a>}
                   {r.status==='approved' && ['storage','route','nodeport'].includes(r.type) && canExecute &&
                     <a className="text-sm inline-block text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/pools/'+(r.type==='storage'?'storage':'routes')+'?space='+encodeURIComponent(r.spaceId)+'&resource='+encodeURIComponent(r.claimName||r.resourceName||r.volumeName||'')}>
                       {zh?'核对资源状态':'Check resource status'}
                     </a>}
+                  </div>
                   {r.executionReason && <p className="text-sm break-words">{zh?'执行说明':'Execution note'} · {r.executionReason}</p>}
                   {tab === 'history' && (
                     <details><summary className="cursor-pointer text-xs text-slate-600 dark:text-zinc-300">{zh?'查看处理过程':'View timeline'}</summary>
+                    <p className="kb-request-meta">{zh?'申请编号':'Request ID'} · {r.id}　{zh?'命名空间':'Namespace'} · {r.namespace}</p>
                     <ol className="mt-3 border-l border-slate-200 dark:border-white/15 pl-3 space-y-2 text-xs text-slate-600 dark:text-zinc-300" aria-label={lang === 'zh' ? '申请时间线' : 'Request timeline'}>
                       <li>{formatTime(r.createdAt)} · @{r.username || '—'} · {lang === 'zh' ? '提交申请' : 'Requested'} · {r.id}</li>
                       {r.reviewedAt && <li>{formatTime(r.reviewedAt)} · {r.autoApproved ? (lang === 'zh' ? '系统自动审批' : 'Automatic approval') : `@${r.reviewedBy || (lang === 'zh' ? '未记录' : 'Not recorded')}`} · {r.status === 'rejected' ? (lang === 'zh' ? '拒绝' : 'Rejected') : (r.status === 'approved' || r.status === 'expired') ? (lang === 'zh' ? '批准' : 'Approved') : r.status}</li>}
@@ -437,7 +438,7 @@ export const ApprovalsView: React.FC<Props> = ({
                 </div>
 
                 {r.status === 'pending' && (canExecute || (r.type!=='release_prod' && r.type!=='production_change' && !spaces.some(sp=>sp.id===r.spaceId && isProduction(sp)))) && (
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="kb-request-actions">
                     <button onClick={() => r.type==='production_change' ? setReview(r) : openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : t.approvals.approveBtn}
@@ -455,7 +456,8 @@ export const ApprovalsView: React.FC<Props> = ({
                   </div>
                 )}
               </div>
-            ))
+            ))}
+            </div>
           )}
         </div>
       )}
@@ -601,7 +603,7 @@ export const ApprovalsView: React.FC<Props> = ({
                     onChange={(e) => setApproveForm({ ...approveForm, storageClass: e.target.value, staticPvName: '' })}
                     className="kb-input"
                   >
-                    <option value="">Default StorageClass</option>
+                    <option value="">{zh ? '默认存储类型' : 'Default StorageClass'}</option>
                     {approveSCs.map((sc) => <option key={sc} value={sc}>{sc}</option>)}
                   </select>
                 </div>
@@ -613,7 +615,7 @@ export const ApprovalsView: React.FC<Props> = ({
                       onChange={(e) => setApproveForm({ ...approveForm, staticPvName: e.target.value })}
                       className="kb-input"
                     >
-                      <option value="">Dynamic Provisioning</option>
+                      <option value="">{zh ? '动态分配' : 'Dynamic Provisioning'}</option>
                       {approvePVs.map((pv) => (
                         <option key={pv.name} value={pv.name}>{pv.name} ({pv.capacity})</option>
                       ))}

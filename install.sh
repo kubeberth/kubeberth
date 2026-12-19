@@ -4,7 +4,8 @@
 set -eu
 
 REPO="${KUBEBERTH_REPO:-kubeberth/kubeberth}"
-VERSION="${KUBEBERTH_VERSION:-latest}"
+# The beta is deliberately pinned. An explicit "latest" still means a stable release.
+VERSION="${KUBEBERTH_VERSION:-v0.1.0-beta.1}"
 INSTALL_DIR="${KUBEBERTH_INSTALL_DIR:-/usr/local/bin}"
 RELEASE_BASE="${KUBEBERTH_RELEASE_BASE:-}"
 GH_PROXY="${GH_PROXY:-}"
@@ -117,6 +118,8 @@ if sys.argv[2] == 'latest':
     require(r.get('prerelease') is False and '-' not in tag.split('+')[0])
 else:
     require(tag == sys.argv[2])
+    if '-beta.' in tag.split('+')[0]:
+        require(r.get('prerelease') is True)
 print(tag)
 for name in (sys.argv[3], 'sha256sums.txt'):
     assets = [a for a in r['assets'] if a['name'] == name]
@@ -150,9 +153,9 @@ else
   command -v curl >/dev/null 2>&1 || fail 'curl is required for online downloads'
   NETWORK_DEADLINE=$(( $(date +%s) + TOTAL_TIMEOUT ))
   echo "Network limits: ${CONNECT_TIMEOUT}s connect, ${DOWNLOAD_TIMEOUT}s/request, ${TOTAL_TIMEOUT}s total; ${DOWNLOAD_RETRIES} retries/request."
-  # Try the stable latest download endpoint before API metadata. This keeps
+  # Try a direct versioned download before API metadata. This keeps
   # working when API quotas are exhausted and when an explicit proxy streams assets.
-  echo "Downloading KubeBerth ($OS/$ARCH)..."
+  echo "Downloading KubeBerth $VERSION ($OS/$ARCH)..."
   if [ -n "$RELEASE_BASE" ]; then
     base="${RELEASE_BASE%/}/$VERSION"
     fetch "$base/$BIN_NAME" "$TMP_FILE" application/octet-stream && \

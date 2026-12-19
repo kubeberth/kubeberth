@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   Ban,
   Clock,
@@ -41,7 +40,7 @@ import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
   registries?: RegistryConfig[];
-  initialTab?: 'templates';
+  initialTab?: 'templates' | 'teams' | 'invites' | 'members' | 'access' | 'settings';
   preselectedSpaceId?: string;
   onClearPreselect?: () => void;
   onRefreshGlobal: () => void;
@@ -565,7 +564,7 @@ export const TeamsAccessView: React.FC<Props> = ({
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.teams.title}</h1>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.teams.subtitle}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center flex-wrap gap-2">
           <button onClick={load} className="kb-btn-secondary">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             {t.common.refresh}
@@ -638,28 +637,19 @@ export const TeamsAccessView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Magnetic Tabs (wraps cleanly on 1440px viewports) */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/60 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-white/10 w-fit max-w-full">
+      <div className="kb-section-tabs">
         {tabs.map((tb) => {
           const active = tab === tb.id;
           return (
             <button
               key={tb.id}
-              onClick={() => setTab(tb.id)}
-              className={`relative px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                active
-                  ? 'text-slate-900 dark:text-white'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              {active && (
-                <motion.div
-                  layoutId="teams-tab-pill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 bg-white dark:bg-zinc-800 rounded-lg shadow-sm border border-slate-200/60 dark:border-white/10"
-                />
-              )}
-              <span className="relative z-10">{tb.label}</span>
+              aria-pressed={active}
+              onClick={() => {
+                setTab(tb.id);
+                window.location.hash = tb.id === 'members' ? '#/teams' : '#/teams/' + tb.id;
+              }}
+              >
+              {tb.label}
             </button>
           );
         })}
@@ -691,7 +681,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="kb-responsive-table w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
                     <th className="pb-2.5 pr-3 font-medium whitespace-nowrap">{t.common.member}</th>
@@ -709,19 +699,19 @@ export const TeamsAccessView: React.FC<Props> = ({
                     const hasExtraPermissions = perms.allowWrite || perms.allowDelete || perms.allowPortForward || perms.allowExec || perms.allowSecrets;
                     return (
                       <tr key={tk.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                        <td className="py-3 pr-3 whitespace-nowrap max-w-[200px]">
+                        <td data-label={t.common.member} className="py-3 pr-3 whitespace-nowrap max-w-[200px]">
                           <div className="font-semibold text-slate-800 dark:text-zinc-100 truncate">{tk.displayName || tk.username}</div>
                           <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate" title={`${tk.name} · ${tk.tokenPrefix}`}>
                             {tk.name} · {tk.tokenPrefix}
                           </div>
                         </td>
-                        <td className="py-3 pr-3 whitespace-nowrap max-w-[180px]">
+                        <td data-label={t.common.space+' / '+t.common.namespace} className="py-3 pr-3 whitespace-nowrap max-w-[180px]">
                           <div className="font-medium text-slate-800 dark:text-zinc-100 truncate">{tk.spaceName || tk.namespace}</div>
                           <div className="text-slate-400 dark:text-zinc-500 kb-mono text-[11px] truncate">
                             {tk.clusterName || tk.clusterId} · ns/{tk.namespace}
                           </div>
                         </td>
-                        <td className="py-3 pr-3">
+                        <td data-label={lang === 'zh' ? '权限' : 'Permissions'} className="py-3 pr-3">
                           <div className="flex flex-wrap gap-1">
                             {production && (
                               <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
@@ -762,7 +752,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                             )}
                           </div>
                         </td>
-                        <td className="py-3 pr-3 whitespace-nowrap">
+                        <td data-label={t.common.status} className="py-3 pr-3 whitespace-nowrap">
                           <div className="flex flex-col gap-1 items-start">
                             <span
                               className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${
@@ -785,7 +775,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                             )}
                           </div>
                         </td>
-                        <td className="py-3 text-right whitespace-nowrap">
+                        <td data-label={t.common.actions} className="py-3 text-right whitespace-nowrap">
                           {!tk.revoked && (
                             <div className="inline-flex items-center gap-1">
                               {target && (!production || (hasExtraPermissions && !isExpired(tk))) && (
@@ -831,7 +821,7 @@ export const TeamsAccessView: React.FC<Props> = ({
       {tab === 'members' && (
         <div className="kb-card p-4">
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="kb-responsive-table w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-slate-500 dark:text-zinc-400 border-b border-slate-200/70 dark:border-white/10">
                   <th className="pb-2.5 font-medium whitespace-nowrap">{t.common.member}</th>
@@ -851,16 +841,16 @@ export const TeamsAccessView: React.FC<Props> = ({
                 )}
                 {members.map((m) => (
                   <tr key={m.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                    <td className="py-3 whitespace-nowrap">
+                    <td data-label={t.common.member} className="py-3 whitespace-nowrap">
                       <span className="font-semibold text-slate-800 dark:text-zinc-100">{m.displayName}</span>
                       <span className="text-slate-400 dark:text-zinc-500 ml-1.5 kb-mono">@{m.username}</span>
                     </td>
-                    <td className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{m.teamName || m.teamId}</td>
-                    <td className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{roleLabel(m.role)}</td>
-                    <td className="py-3 whitespace-nowrap">
+                    <td data-label={t.common.team} className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{m.teamName || m.teamId}</td>
+                    <td data-label={lang === 'zh' ? '角色' : 'Role'} className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{roleLabel(m.role)}</td>
+                    <td data-label={zh ? '接入方式' : 'Access method'} className="py-3 whitespace-nowrap">
                       {m.disabled ? (
                         <span className="px-2 py-0.5 rounded-full font-medium text-[11px] bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-400/20">
-                          {lang === 'zh' ? '已离职 / 已禁用' : 'Offboarded / Disabled'}
+                          {zh ? '已禁用' : 'Disabled'}
                         </span>
                       ) : m.canLogin ? (
                         m.role === 'admin' || m.role === 'ops' || m.role === 'lead' ? (
@@ -878,14 +868,14 @@ export const TeamsAccessView: React.FC<Props> = ({
                         </span>
                       )}
                     </td>
-                    <td className="py-3 text-right whitespace-nowrap">
+                    <td data-label={t.common.actions} className="py-3 text-right whitespace-nowrap">
                       {m.username !== 'admin' && (
                         <div className="inline-flex items-center gap-1">
                           {!m.disabled && (
                             <button
                               onClick={() => handleOffboard(m)}
                               title={t.scale.offboard}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-lg text-slate-600 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
                             >
                               <UserMinus className="w-3.5 h-3.5" />
                               {t.scale.offboard}
@@ -1059,7 +1049,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+                <table className="kb-responsive-table w-full text-xs">
                   <thead>
                     <tr className="text-left text-slate-500 border-b border-slate-200/70 dark:border-white/10">
                       <th className="pb-2">{lang === 'zh' ? '邀请码' : 'Code'}</th>
@@ -1073,14 +1063,14 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                     {invites.map((inv) => (
                       <tr key={inv.id}>
-                        <td className="py-2.5 kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</td>
-                        <td className="py-2.5">{inv.teamName || inv.teamId}</td>
-                        <td className="py-2.5 uppercase kb-mono">{roleLabel(inv.role)}</td>
-                        <td className="py-2.5 kb-mono">
+                        <td data-label={lang === 'zh' ? '邀请码' : 'Code'} className="py-2.5 kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</td>
+                        <td data-label={t.common.team} className="py-2.5">{inv.teamName || inv.teamId}</td>
+                        <td data-label={lang === 'zh' ? '角色' : 'Role'} className="py-2.5 uppercase kb-mono">{roleLabel(inv.role)}</td>
+                        <td data-label={lang === 'zh' ? '使用次数' : 'Usage'} className="py-2.5 kb-mono">
                           {inv.usedCount} / {inv.maxUses || '∞'}
                         </td>
-                        <td className="py-2.5 kb-mono text-slate-500">{inv.expiresAt ? formatTime(inv.expiresAt) : zh ? '长期有效' : 'Never'}</td>
-                        <td className="py-2.5 text-right whitespace-nowrap">
+                        <td data-label={lang === 'zh' ? '过期时间' : 'Expires'} className="py-2.5 kb-mono text-slate-500">{inv.expiresAt ? formatTime(inv.expiresAt) : zh ? '长期有效' : 'Never'}</td>
+                        <td data-label={t.common.actions} className="py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               onClick={async () => {
@@ -1274,7 +1264,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               <label className="kb-label">{lang === 'zh' ? '模板说明' : 'Description'}</label>
               <input value={tplForm.description} onChange={(e) => setTplForm({ ...tplForm, description: e.target.value })} className="kb-input" />
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="kb-label">{lang === 'zh' ? 'CPU 配额' : 'CPU Limit'}</label>
                 <input value={tplForm.cpuLimit} onChange={(e) => setTplForm({ ...tplForm, cpuLimit: e.target.value })} className="kb-input kb-mono" />
@@ -1288,7 +1278,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <input value={tplForm.storageLimit} onChange={(e) => setTplForm({ ...tplForm, storageLimit: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="kb-label">{lang === 'zh' ? '有效期 (天)' : 'TTL (Days)'}</label>
                 <input type="number" min={1} value={tplForm.ttlDays} onChange={(e) => setTplForm({ ...tplForm, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
@@ -1351,7 +1341,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
               </select>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
                 <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
@@ -1554,7 +1544,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="kb-label">{zh ? '授权名称' : 'Grant Name'}</label>
                 <input value={issueForm.name} onChange={(e) => setIssueForm({ ...issueForm, name: e.target.value })} className="kb-input" placeholder="cursor-dev" />

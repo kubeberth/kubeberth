@@ -1,33 +1,19 @@
+import { auditOutcome } from './workbench';
+import { verbLabels, resourceLabels, shortLabel } from './auditLabels';
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw, FileSpreadsheet } from 'lucide-react';
+import { RefreshCw, ShieldAlert, CircleCheck, CircleAlert, Clock3 } from 'lucide-react';
 import { api, AuditEvent, AuditTaskDetail, Space, KubeconfigToken } from '../api';
 import { useI18n } from '../i18n';
 
 interface Props {
   selectedClusterId: string;
   initialSpaceId?: string;
+  initialEvent?: string;
   initialDenied?: boolean;
 }
 
 const filterVerbs = ['create', 'update', 'patch', 'delete', 'exec', 'portforward', 'reuse', 'restart', 'scale', 'restore'];
-const verbLabels: Record<string, string> = {
-  create: '创建', update: '更新', patch: '局部更新', delete: '删除', exec: '容器内命令',
-  portforward: '端口转发', reuse: '复用', restart: '重启', scale: '扩缩容', restore: '恢复快照',
-  get: '读取', list: '查询列表', watch: '监听', logs: '查看日志',
-};
-const resourceLabels: Record<string, string> = {
-  deployment: '无状态工作负载', deployments: '无状态工作负载', statefulset: '有状态工作负载',
-  statefulsets: '有状态工作负载', services: '服务', spacesnapshot: '空间快照',
-  persistentvolumeclaims: '存储卷', pods: '容器实例', ingresses: '访问入口', gateways: '网关',
-  httproutes: 'HTTP 路由', tcproutes: 'TCP 路由', tlsroutes: 'TLS 路由', configmaps: '配置项',
-  secrets: '密钥', namespaces: '命名空间', jobs: '任务', cronjobs: '定时任务',
-};
 const environmentLabels: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
-
-const shortLabel = (value?: string) => {
-  if (!value || /localhost|(?:\d{1,3}\.){3}\d{1,3}|[\\/?:=&\r\n]/i.test(value)) return '—';
-  return value.length > 28 ? value.slice(0, 12) + '…' + value.slice(-6) : value;
-};
 
 // Command text and arbitrary proxy diagnostics may include private addresses or credentials.
 const safeReason = (event: AuditEvent, zh: boolean) => {
@@ -85,9 +71,10 @@ const resultLabel = (event: AuditEvent, zh: boolean) => {
   return zh ? '已记录' : 'Recorded';
 };
 
-export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId = '', initialDenied = false }) => {
+export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId = '', initialDenied = false, initialEvent }) => {
   const { lang } = useI18n();
   const zh = lang === 'zh';
+  const [focus, setFocus] = useState(initialEvent);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [tokens, setTokens] = useState<KubeconfigToken[]>([]);
@@ -153,6 +140,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
     setVerb('');
     setOnlyExec(false);
     setOnlyDenied(false);
+    setFocus(undefined);
     setResetVersion(v => v + 1);
   };
   const formatDate = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
@@ -188,7 +176,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <FileSpreadsheet className="w-5 h-5" />{zh ? '操作审计' : 'Operation audit'}
+          {zh ? '操作审计' : 'Operation audit'}
         </h1>
         <p className="text-sm text-slate-600 dark:text-zinc-300 mt-1">
           {zh ? '按空间、人员和操作查询记录，展开查看原因和处理结果。' : 'Filter by space, actor and action. Expand an operation to review its reason and result.'}
@@ -204,10 +192,10 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
         </button>
       </div>
     </div>
-    <form className="kb-card p-4 space-y-3 text-sm" onSubmit={e => { e.preventDefault(); load(); }}>
+    <form className="kb-card kb-audit-controls text-sm" onSubmit={e => { e.preventDefault(); setFocus(undefined); load(); }}>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <label className="min-w-0">{zh ? '空间' : 'Space'}
-          <select className="kb-input w-full mt-1" value={spaceId} onChange={e => setSpaceId(e.target.value)}>
+          <select className="kb-input w-full mt-1" value={spaceId} onChange={e => {setFocus(undefined);setSpaceId(e.target.value)}}>
             <option value="">{zh ? '所有可见空间' : 'All visible spaces'}</option>
             {spaceId && !spaceById.has(spaceId) && <option value={spaceId}>{zh ? '指定空间' : 'Selected space'}</option>}
             {spaces.map(s => <option key={s.id} value={s.id}>{shortLabel(s.name)}{s.clusterName && ' · ' + shortLabel(s.clusterName)}</option>)}
@@ -217,7 +205,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
           <input className="kb-input w-full mt-1" value={username} onChange={e => setUsername(e.target.value)} />
         </label>
         <label>{zh ? '操作类型' : 'Action'}
-          <select className="kb-input w-full mt-1" value={verb} onChange={e => setVerb(e.target.value)}>
+          <select className="kb-input w-full mt-1" value={verb} onChange={e => {setFocus(undefined);setVerb(e.target.value)}}>
             <option value="">{zh ? '全部操作' : 'All actions'}</option>
             {filterVerbs.map(v => <option key={v} value={v}>{verbLabel(v)}</option>)}
           </select>
@@ -252,7 +240,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
       </details>
       <div className="flex items-center flex-wrap justify-between gap-3">
         <label className="inline-flex gap-2 items-center cursor-pointer">
-          <input type="checkbox" checked={onlyDenied} onChange={e => setOnlyDenied(e.target.checked)} />{zh ? '仅看已拦截' : 'Denied only'}
+          <input type="checkbox" checked={onlyDenied} onChange={e => {setFocus(undefined);setOnlyDenied(e.target.checked)}} />{zh ? '仅看已拦截' : 'Denied only'}
         </label>
         <div className="flex gap-2">
           <button className="kb-btn-secondary" type="button" onClick={resetFilters}>{zh ? '重置筛选' : 'Reset filters'}</button>
@@ -281,7 +269,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
         </li>
       ))}</ol>
     </section>}
-    <div className="kb-card p-4 space-y-3" aria-busy={loading}>
+    <div className="kb-card kb-audit-events" aria-busy={loading}>
       {!error && <p role="status" className="text-sm text-slate-600 dark:text-zinc-300">
         {loading ? (zh ? '加载中…' : 'Loading…')
           : zh ? '已显示 ' + events.length + ' 条匹配记录（最多显示最近 200 条）'
@@ -290,17 +278,25 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
       {!loading && !error && events.length === 0 && (
         <p className="text-sm py-6 text-center">{zh ? '没有匹配的操作记录，请调整或重置筛选条件。' : 'No matching operations. Adjust or reset your filters.'}</p>
       )}
-      {events.map(ev => {
+      {focus && !loading && !error && <div className="kb-context-filter">
+        <span>{events.some(ev=>String(ev.id)===focus) ? (zh?'已定位工作台选择的操作。':'Showing the selected operation.') :
+          (zh?'当前结果内未找到所选操作，可能已超出最近 200 条记录。':'The selected operation may have fallen outside the latest 200 matches.')}</span>
+        <button type="button" className="kb-text-link" onClick={()=>setFocus(undefined)}>{zh?'查看其他记录':'See other matches'}</button>
+      </div>}
+      {events.filter(ev=>!focus || String(ev.id)===focus).map(ev => {
         const space = spaceById.get(ev.spaceId);
         const source = ev.source === 'console'
           ? (zh ? '管理员操作' : 'Administrator action')
           : ev.source === 'proxy' ? (zh ? '代理操作' : 'Proxy operation')
           : zh ? '来源未识别' : 'Unidentified source';
         const reason = safeReason(ev, zh);
+        const outcome=auditOutcome(ev,zh);
+        const Icon=ev.denied?ShieldAlert:outcome.tone==='danger'?CircleAlert:outcome.tone==='good'?CircleCheck:Clock3;
         const scope = [space?.name || ev.namespace, space?.clusterName, space?.clusterEnv && (
           (zh ? '集群环境 ' : 'Cluster environment ') + (zh ? environmentLabels[space.clusterEnv] || space.clusterEnv : space.clusterEnv)
         )].filter(Boolean).map(shortLabel).join(' · ');
-        return <article key={ev.id} className="border-t border-slate-200 dark:border-white/10 pt-3 text-sm break-words">
+        return <article key={ev.id} data-tone={outcome.tone} className="kb-audit-event text-sm break-words">
+          <span className="kb-event-icon"><Icon size={16}/></span>
           <div className="grid gap-2 lg:grid-cols-2">
             <div className="min-w-0 space-y-1">
               <p className="font-semibold break-words">{operation(ev)}</p>
@@ -308,11 +304,11 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
               <time className="text-xs text-slate-600 dark:text-zinc-300">{auditTime(ev.createdAt)}</time>
             </div>
             <div className="min-w-0 space-y-1">
-              <p className={ev.denied || ev.statusCode >= 400 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-800 dark:text-zinc-100'}>
+              <p className="kb-audit-result">
                 <span className="font-semibold">{resultLabel(ev, zh)}</span>
                 {(ev.denied || ev.source === 'console') && reason && ' · ' + reason}
               </p>
-              <details className="text-xs text-slate-600 dark:text-zinc-300 space-y-1">
+              <details open={String(ev.id)===focus} className="text-sm text-slate-600 dark:text-zinc-300 space-y-1">
                 <summary className="cursor-pointer text-indigo-700 dark:text-indigo-300">
                   {zh ? '操作详情' : 'Operation details'}
                 </summary>

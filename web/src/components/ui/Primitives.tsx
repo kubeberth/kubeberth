@@ -472,7 +472,7 @@ export const HolographicAccessCard: React.FC<{
                     <ShieldCheck className="w-4 h-4 text-cyan-300" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold tracking-wider uppercase text-cyan-200">KubeBerth Access Pass</div>
+                    <div className="text-xs font-bold tracking-wider uppercase text-cyan-200">{lang === 'zh' ? 'KubeBerth 开发工具接入授权' : 'KubeBerth Access Pass'}</div>
                     <div className="text-[11px] kb-mono text-white/65">{pack.token.clusterName || pack.token.clusterId}</div>
                   </div>
                 </div>
@@ -483,12 +483,12 @@ export const HolographicAccessCard: React.FC<{
 
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider text-white/50">Holder</div>
+                  <div className="text-[10px] uppercase tracking-wider text-white/50">{lang === 'zh' ? '授权成员' : 'Holder'}</div>
                   <div className="text-base font-semibold truncate">{pack.token.displayName || pack.token.username}</div>
                   <div className="text-xs kb-mono text-cyan-200/80">@{pack.token.username}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] uppercase tracking-wider text-white/50">Authorized Space</div>
+                  <div className="text-[10px] uppercase tracking-wider text-white/50">{lang === 'zh' ? '授权空间' : 'Authorized Space'}</div>
                   <div className="text-base font-semibold truncate">{pack.token.spaceName || pack.token.namespace}</div>
                   <div className="text-xs kb-mono text-cyan-200/80">ns/{pack.token.namespace}</div>
                 </div>

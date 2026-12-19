@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Box, History, RefreshCw, RotateCcw } from 'lucide-react';
+import { lastProductionRun, shortTime, stageStatus } from './workbench';
+import { Activity, ArrowRight, GitBranch, ShieldCheck, AlertTriangle, ArrowLeft, Box, History, RefreshCw, RotateCcw } from 'lucide-react';
 import {
   api,
   ProductionChange,
@@ -120,11 +121,13 @@ export function ProductionView(props: Props) {
               ? '按生产空间查看工作负载。实际运行情况以集群最新采集为准，业务访问需另行验证。'
               : 'Browse workloads by production space. Verify business availability separately.'}
           </p>
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="kb-production-list">
             {listed.map((sp) => (
               <SpaceCard
                 key={sp.id}
                 space={sp}
+                canExecute={props.canExecute}
+                trackError={error}
                 tracks={tracks.filter((t) => t.prodSpaceId === sp.id)}
                 refresh={refresh}
               />
@@ -159,13 +162,13 @@ function SpaceMeta({ space }: { space: Space }) {
         {space.namespace}
       </p>
       <p>
-        {zh ? '生产依据' : 'Protected by'}　{(space.productionReasons || []).map((r) => labels[r] || r).join(' / ')}
+        {zh ? '生产依据' : 'Protected by'}　{(space.productionReasons || []).map((r) => labels[r] || r).join(' / ') || (space.environment==='prod'?labels.space : labels.cluster)}
         {' · '}{zh ? '空间负责人' : 'Space owner'}　{space.ownerUsername || (zh ? '未指定' : 'Not assigned')}
       </p>
       {env === 'dev' && (
         <p className="text-amber-800 dark:text-amber-300">
           {zh
-            ? '此生产目标位于开发集群，仍按生产规则保护。'
+            ? '开发集群中的生产目标仍受保护。'
             : 'This target is protected even on a development cluster.'}
         </p>
       )}
@@ -192,9 +195,10 @@ function Status({ item }: { item: ProductionWorkload }) {
   );
 }
 
-function SpaceCard({ space, tracks, refresh }: { space: Space; tracks: ReleaseTrack[]; refresh: number }) {
+function SpaceCard({ space, tracks, refresh, canExecute, trackError }: { space: Space; tracks: ReleaseTrack[]; refresh: number; canExecute:boolean; trackError:boolean }) {
   const zh = useI18n().lang === 'zh';
   const [list, setList] = useState<ProductionWorkload[]>();
+  const [sampled,setSampled]=useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
@@ -203,7 +207,7 @@ function SpaceCard({ space, tracks, refresh }: { space: Space; tracks: ReleaseTr
     api
       .productionWorkloads(space.id)
       .then((data) => {
-        if (active) setList(data.items || []);
+        if (active) { setSampled(data.sampledAt); setList(data.items || []); }
       })
       .catch(() => {
         if (active) setFailed(true);
@@ -213,39 +217,54 @@ function SpaceCard({ space, tracks, refresh }: { space: Space; tracks: ReleaseTr
     };
   }, [space.id, refresh]);
   return (
-    <article className="kb-card space-y-3 p-5">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h2 className="text-base font-semibold break-all">{space.name}</h2>
-        <a href={'#/production/' + space.id} className="kb-btn-primary">
-          {zh ? '管理应用' : 'Manage applications'}
-        </a>
-      </div>
-      <SpaceMeta space={space} />
-      <div className="text-sm divide-y divide-slate-200 dark:divide-white/10">
-        {!list ? (
-          <p>{failed ? (zh ? '采集失败，状态未知' : 'Status unavailable') : zh ? '采集中…' : 'Loading…'}</p>
-        ) : !list.length ? (
-          <p>{zh ? '未发现 Deployment 或 StatefulSet' : 'No Deployments or StatefulSets found'}</p>
-        ) : (
-          list.map((item) => (
-            <div key={item.kind + item.name} className="py-2 flex items-center gap-2 flex-wrap justify-between">
-              <span className="break-all">
-                {item.name} <small>{item.kind}</small>
-              </span>
-              <Status item={item} />
-            </div>
-          ))
-        )}
-      </div>
-      {tracks.map((t) => (
-        <div key={t.id} className="text-xs break-words">
-          {zh ? '发布通道' : 'Release track'} · {t.name} ·{' '}
-          {(t.releases || [])
-            .filter((v) => v.prodStatus === 'deployed')
-            .sort((a, b) => (b.prodDeployedAt || '').localeCompare(a.prodDeployedAt || ''))[0]?.version ||
-            (zh ? '无已下发记录' : 'No applied version')}
+    <article className="kb-card kb-production-summary">
+      <header>
+        <div className="kb-line">
+          <span className="kb-protected-mark"><ShieldCheck size={22}/></span>
+          <div>
+            <h2>{space.name}</h2>
+            <span>{zh ? '生产保护已启用' : 'Production protection enabled'}</span>
+          </div>
         </div>
-      ))}
+        <div className="kb-line">
+          <a className="kb-btn-secondary" href={'#/audit?space='+encodeURIComponent(space.id)}>{zh?'操作审计':'Audit'}</a>
+          <a href={'#/production/' + space.id} className="kb-btn-primary">
+            {canExecute ? (zh?'管理应用':'Manage applications') : (zh?'查看与申请变更':'View and request changes')}<ArrowRight size={15}/>
+          </a>
+        </div>
+      </header>
+      <div className="kb-production-columns">
+        <section>
+          <h3><Activity size={16}/>{zh?'运行情况':'Runtime'}{list && sampled && <time dateTime={sampled}>{shortTime(sampled)}</time>}</h3>
+          {!list ? <p>{failed ? (zh ? '采集失败，状态未知' : 'Status unavailable') : zh ? '采集中…' : 'Loading…'}</p> :
+            !list.length ? <p>{zh ? '未发现 Deployment 或 StatefulSet' : 'No Deployments or StatefulSets found'}</p> :
+            list.map(item=><div className="kb-production-workload" key={item.kind+item.name}>
+              <div><strong>{item.name}</strong><span>{item.kind}</span></div>
+              <div>
+                <Status item={item}/>
+                {item.desired>0 && <span aria-hidden="true" className="kb-replicas" data-ready={item.status==='ready'}>
+                  <span style={{width: Math.min(100,100*item.ready/item.desired)+'%'}}/>
+                </span>}
+              </div>
+            </div>)}
+        </section>
+        <section>
+          <h3><GitBranch size={16}/>{zh?'最近生产记录':'Last production activity'}</h3>
+          {trackError ? <p>{zh?'发布记录暂不可用。':'Release history unavailable.'}</p> :
+            !tracks.length ? <p>{zh?'未关联发布通道':'No linked tracks'}</p> :
+            tracks.map(t=>{
+              const r=lastProductionRun(t);
+              return <div key={t.id} className="kb-production-track">
+                <a className="kb-text-link" href={'#/releases?track='+encodeURIComponent(t.id)}>{t.name}{r && ' · '+r.version}<ArrowRight size={14}/></a>
+                <p>{r ? [stageStatus('prod',t,r,zh).label,shortTime(r.prodDeployedAt || r.updatedAt)].join(' · ') : zh?'暂无生产执行记录':'No production runs yet'}</p>
+              </div>
+            })}
+        </section>
+        <section>
+          <h3><ShieldCheck size={16}/>{zh?'空间与保护范围':'Scope and protection'}</h3>
+          <SpaceMeta space={space}/>
+        </section>
+      </div>
     </article>
   );
 }
@@ -377,24 +396,16 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
         <div className="flex flex-wrap gap-3 items-center justify-between">
           <div className="space-y-1">
             {tracks.map((t) => {
-              const rel = [...(t.releases || [])]
-                .filter((v) => v.prodDeployedAt)
-                .sort((a, b) => (b.prodDeployedAt || '').localeCompare(a.prodDeployedAt || ''))[0];
+              const rel = lastProductionRun(t);
               return (
                 <p key={t.id} className="break-words">
                   {t.name} ·{' '}
                   {rel
                     ? [
                         rel.version,
-                        formatTime(rel.prodDeployedAt!),
+                        formatTime(rel.prodDeployedAt || rel.updatedAt),
                         '@' + (rel.prodDeployedBy || '—'),
-                        rel.prodStatus === 'rolled_back'
-                          ? zh
-                            ? '已恢复配置'
-                            : 'Configuration restored'
-                          : zh
-                            ? '已下发'
-                            : 'Applied',
+                        stageStatus('prod',t,rel,zh).label,
                       ].join(' · ')
                     : zh
                       ? '暂无生产发布记录'
