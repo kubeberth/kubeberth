@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -227,9 +228,9 @@ func (m *Manager) EnsureSpaceNamespace(ctx context.Context, c *store.Cluster, s 
 		return err
 	}
 	desiredLabels := map[string]string{
-		"kubeberth.io/managed-by":               "kubeberth",
-		"kubeberth.io/space":                    sanitizeLabel(s.Name),
-		"kubeberth.io/team":                     sanitizeLabel(s.TeamID),
+		"kubeberth.io/managed-by":                    "kubeberth",
+		"kubeberth.io/space":                         sanitizeLabel(s.Name),
+		"kubeberth.io/team":                          sanitizeLabel(s.TeamID),
 		"pod-security.kubernetes.io/enforce":         "baseline",
 		"pod-security.kubernetes.io/enforce-version": "latest",
 		"pod-security.kubernetes.io/warn":            "restricted",
@@ -530,6 +531,26 @@ func tokenShortID(tokenID string) string {
 	return clean
 }
 
+const grantOwnerKey = "kubeberth.io/grant-id"
+
+// Beta 1 objects carry the short grant label. A refresh also binds the
+// complete grant ID so a same-name object is never adopted or deleted.
+func grantOwnsRBAC(meta metav1.Object, tokenID string) bool {
+	labels := meta.GetLabels()
+	owner := meta.GetAnnotations()[grantOwnerKey]
+	return meta.GetDeletionTimestamp() == nil && labels["kubeberth.io/managed-by"] == "kubeberth" &&
+		labels["kubeberth.io/token"] == tokenShortID(tokenID) && (owner == "" || owner == tokenID)
+}
+
+func bindGrantOwner(meta metav1.Object, tokenID string) {
+	annotations := meta.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[grantOwnerKey] = tokenID
+	meta.SetAnnotations(annotations)
+}
+
 // EnsureTokenSpaceRBAC creates or live-updates an isolated K8s Role & RoleBinding strictly scoped
 // to a single KubeconfigToken (preventing multi-token RBAC overwrite within the same Space).
 func (m *Manager) EnsureTokenSpaceRBAC(ctx context.Context, c *store.Cluster, namespace, username, tokenID string, perms store.Permissions) error {
@@ -556,16 +577,22 @@ func (m *Manager) EnsureTokenSpaceRBAC(ctx context.Context, c *store.Cluster, na
 		},
 		Rules: rules,
 	}
-	if _, err := cc.Clientset.RbacV1().Roles(namespace).Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		if _, err := cc.Clientset.RbacV1().Roles(namespace).Create(ctx, role, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create token role %s: %w", roleName, err)
+	roles := cc.Clientset.RbacV1().Roles(namespace)
+	bindGrantOwner(role, tokenID)
+	if existing, err := roles.Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		if _, err = roles.Create(ctx, role, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("create grant role: %w", err)
 		}
-	} else if err == nil {
-		if _, err := cc.Clientset.RbacV1().Roles(namespace).Update(ctx, role, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("update token role %s: %w", roleName, err)
-		}
-	} else {
+	} else if err != nil {
 		return err
+	} else if !grantOwnsRBAC(existing, tokenID) || existing.Labels["kubeberth.io/member"] != sanitizeLabel(username) {
+		return fmt.Errorf("existing role belongs to a different identity")
+	} else if existing.Annotations[grantOwnerKey] == "" || !reflect.DeepEqual(existing.Rules, role.Rules) {
+		existing.Rules = role.Rules
+		bindGrantOwner(existing, tokenID)
+		if _, err = roles.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update grant role: %w", err)
+		}
 	}
 
 	binding := &rbacv1.RoleBinding{
@@ -591,33 +618,66 @@ func (m *Manager) EnsureTokenSpaceRBAC(ctx context.Context, c *store.Cluster, na
 			Name:     roleName,
 		},
 	}
-	if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Create(ctx, binding, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create token rolebinding %s: %w", roleName, err)
+	bindings := cc.Clientset.RbacV1().RoleBindings(namespace)
+	bindGrantOwner(binding, tokenID)
+	if existing, err := bindings.Get(ctx, roleName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		if _, err = bindings.Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("create grant binding: %w", err)
 		}
-	} else if err == nil {
-		if _, err := cc.Clientset.RbacV1().RoleBindings(namespace).Update(ctx, binding, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("update token rolebinding %s: %w", roleName, err)
-		}
-	} else {
+	} else if err != nil {
 		return err
+	} else if !grantOwnsRBAC(existing, tokenID) || existing.Labels["kubeberth.io/member"] != sanitizeLabel(username) || existing.RoleRef != binding.RoleRef {
+		return fmt.Errorf("existing role binding belongs to a different identity")
+	} else if existing.Annotations[grantOwnerKey] == "" || !reflect.DeepEqual(existing.Subjects, binding.Subjects) {
+		existing.Subjects = binding.Subjects
+		bindGrantOwner(existing, tokenID)
+		if _, err = bindings.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update grant binding: %w", err)
+		}
 	}
 	return nil
 }
 
 // DeleteTokenSpaceRBAC cleans up the isolated Role/RoleBinding when a token is revoked or offboarded.
-func (m *Manager) DeleteTokenSpaceRBAC(ctx context.Context, c *store.Cluster, namespace, tokenID string) {
+func (m *Manager) DeleteTokenSpaceRBAC(ctx context.Context, c *store.Cluster, namespace, tokenID string) error {
 	short := tokenShortID(tokenID)
-	if short == "" {
-		return
+	if short == "" || namespace == "" {
+		return fmt.Errorf("missing grant identity")
 	}
 	cc, err := m.GetClient(c)
 	if err != nil {
-		return
+		return err
 	}
-	roleName := fmt.Sprintf("kubeberth-tok-%s", short)
-	_ = cc.Clientset.RbacV1().RoleBindings(namespace).Delete(ctx, roleName, metav1.DeleteOptions{})
-	_ = cc.Clientset.RbacV1().Roles(namespace).Delete(ctx, roleName, metav1.DeleteOptions{})
+	roleName := "kubeberth-tok-" + short
+	bindings := cc.Clientset.RbacV1().RoleBindings(namespace)
+	roles := cc.Clientset.RbacV1().Roles(namespace)
+	// Check ownership before deleting and let the API reject stale reads.
+	binding, bindingErr := bindings.Get(ctx, roleName, metav1.GetOptions{})
+	role, roleErr := roles.Get(ctx, roleName, metav1.GetOptions{})
+	if bindingErr != nil && !apierrors.IsNotFound(bindingErr) {
+		return bindingErr
+	}
+	if roleErr != nil && !apierrors.IsNotFound(roleErr) {
+		return roleErr
+	}
+	if (bindingErr == nil && !grantOwnsRBAC(binding, tokenID)) || (roleErr == nil && !grantOwnsRBAC(role, tokenID)) {
+		return fmt.Errorf("grant ownership could not be verified")
+	}
+	options := func(obj metav1.Object) metav1.DeleteOptions {
+		uid, revision := obj.GetUID(), obj.GetResourceVersion()
+		return metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &revision}}
+	}
+	if bindingErr == nil {
+		if err := bindings.Delete(ctx, roleName, options(binding)); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	if roleErr == nil {
+		if err := roles.Delete(ctx, roleName, options(role)); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func rbacRulesForPermissions(p store.Permissions) []rbacv1.PolicyRule {
@@ -692,19 +752,19 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 	}
 
 	var (
-		deps  *appsv1.DeploymentList
-		sts   *appsv1.StatefulSetList
-		ds    *appsv1.DaemonSetList
-		rss   *appsv1.ReplicaSetList
-		svcs  *corev1.ServiceList
-		ings  *networkingv1.IngressList
-		pvcs  *corev1.PersistentVolumeClaimList
-		cms   *corev1.ConfigMapList
-		secs  *corev1.SecretList
-		jobs  *batchv1.JobList
-		cjs   *batchv1.CronJobList
-		pods  *corev1.PodList
-		wg    sync.WaitGroup
+		deps *appsv1.DeploymentList
+		sts  *appsv1.StatefulSetList
+		ds   *appsv1.DaemonSetList
+		rss  *appsv1.ReplicaSetList
+		svcs *corev1.ServiceList
+		ings *networkingv1.IngressList
+		pvcs *corev1.PersistentVolumeClaimList
+		cms  *corev1.ConfigMapList
+		secs *corev1.SecretList
+		jobs *batchv1.JobList
+		cjs  *batchv1.CronJobList
+		pods *corev1.PodList
+		wg   sync.WaitGroup
 	)
 
 	wg.Add(12)

@@ -76,7 +76,26 @@ func (s *Server) handleProductionWorkloads(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 502, "cannot read live production workloads")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "sampledAt": time.Now().UTC()})
+	result := map[string]any{"items": items, "sampledAt": time.Now().UTC()}
+	if r.URL.Query().Get("services") == "true" {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		services, err := s.k8sMgr.ProductionServices(ctx, cl, sp.Namespace)
+		if err != nil {
+			result["serviceStatus"] = "unknown"
+		} else {
+			result["serviceStatus"] = "observed"
+			result["services"] = services
+			history, historyErr := s.store.ListAuditEvents(ctx, store.AuditFilter{ClusterID: cl.ID, TeamID: sp.TeamID, SpaceID: sp.ID, Verb: "verify_service", Limit: 100})
+			if historyErr != nil {
+				result["verificationStatus"] = "unknown"
+			} else {
+				result["verificationStatus"] = "observed"
+				result["verifications"] = matchingServiceChecks(services, history)
+			}
+		}
+	}
+	writeJSON(w, 200, result)
 }
 
 // This is an optimistic concurrency check, not a credential. Every write separately

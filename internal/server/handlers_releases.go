@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -482,6 +483,23 @@ func (s *Server) handlePromoteReleaseToTest(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("apply test overlay: %v", err))
 		return
 	}
+	unlock, err := store.LockResourceOperations(r.Context(), s.store, "test-space:"+testSp.ID)
+	if err != nil {
+		writeErr(w, 409, "another test operation is in progress")
+		return
+	}
+	defer unlock()
+	if !s.unchangedTestTarget(r.Context(), rel, tr, testSp) {
+		writeErr(w, 409, "test target changed; refresh and retry")
+		return
+	}
+	if rel.ProdStatus == "approval_pending" {
+		writeErr(w, 409, "resolve the pending production review before redeploying test")
+		return
+	}
+	rel.TestDeploymentRevision = ""
+	rel.TestVerifiedBy = ""
+	rel.TestVerifiedAt = nil
 	applied, appliedRes, err := s.k8sMgr.DeployReleaseToSpace(r.Context(), testCluster, testSp.Namespace, rendered)
 	if err != nil {
 		rel.TestStatus = "failed"
@@ -489,10 +507,19 @@ func (s *Server) handlePromoteReleaseToTest(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("deploy to test space: %v", err))
 		return
 	}
+	revision, err := s.k8sMgr.ObserveTestRelease(r.Context(), testCluster, testSp.Namespace, rendered, false)
+	if err != nil {
+		rel.TestStatus = "failed"
+		if saveErr := s.store.UpdateAppRelease(r.Context(), rel); saveErr != nil {
+			writeErr(w, 500, "could not save test deployment outcome")
+			return
+		}
+		writeErr(w, 502, "test manifests applied but workload identity is unavailable; inspect the test space before retrying")
+		return
+	}
+	rel.TestDeploymentRevision = revision
 	rel.CurrentStage = "test"
 	rel.TestStatus = "deployed"
-	rel.TestVerifiedBy = ""
-	rel.TestVerifiedAt = nil
 	if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -515,6 +542,25 @@ func (s *Server) handlePromoteReleaseToTest(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// Ignore unrelated service status updates, but reject a different test target,
+// artifact or release state after we have waited for the test operation lock.
+func (s *Server) unchangedTestTarget(ctx context.Context, rel *store.AppRelease, tr *store.ReleaseTrack, target *store.Space) bool {
+	fresh, err := s.store.GetAppRelease(ctx, rel.ID)
+	if err != nil || !fresh.UpdatedAt.Equal(rel.UpdatedAt) || fresh.TrackID != tr.ID || fresh.TeamID != tr.TeamID {
+		return false
+	}
+	updated, err := s.store.GetReleaseTrack(ctx, tr.ID)
+	if err != nil || updated.TestSpaceID != target.ID || updated.TeamID != tr.TeamID || !updated.UpdatedAt.Equal(tr.UpdatedAt) {
+		return false
+	}
+	sp, err := s.store.GetSpace(ctx, target.ID)
+	if err != nil || sp.TeamID != tr.TeamID || sp.ClusterID != target.ClusterID || sp.Namespace != target.Namespace || sp.Frozen || sp.Sleeping {
+		return false
+	}
+	protected, err := s.protected(ctx, sp)
+	return err == nil && !protected
+}
+
 func (s *Server) handleVerifyReleaseTest(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
 	if !isAdminOrOps(me) {
@@ -532,6 +578,63 @@ func (s *Server) handleVerifyReleaseTest(w http.ResponseWriter, r *http.Request)
 	}
 	if rel.TestStatus != "deployed" && rel.TestStatus != "verified" {
 		writeErr(w, http.StatusBadRequest, "release must be deployed to Test before QA sign-off")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), rel.TrackID)
+	if err != nil || tr.TeamID != rel.TeamID || !canViewTeam(me, tr.TeamID) || tr.TestSpaceID == "" {
+		writeErr(w, 404, "test target unavailable")
+		return
+	}
+	sp, err := s.store.GetSpace(r.Context(), tr.TestSpaceID)
+	if err != nil || sp.TeamID != tr.TeamID || sp.ID != tr.TestSpaceID || sp.ID == tr.ProdSpaceID || sp.ID == tr.DevSpaceID {
+		writeErr(w, 409, "test target changed; refresh and retry")
+		return
+	}
+	unlock, err := store.LockResourceOperations(r.Context(), s.store, "test-space:"+sp.ID)
+	if err != nil {
+		writeErr(w, 409, "another test operation is in progress")
+		return
+	}
+	defer unlock()
+	if !s.unchangedTestTarget(r.Context(), rel, tr, sp) {
+		writeErr(w, 409, "test target changed; refresh and retry")
+		return
+	}
+	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if err != nil {
+		writeErr(w, 503, "cannot check test deployment")
+		return
+	}
+	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.TestOverlay, sp.Namespace)
+	if err != nil {
+		writeErr(w, 409, "test configuration unavailable; redeploy to test")
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	revision, err := s.k8sMgr.ObserveTestRelease(checkCtx, c, sp.Namespace, rendered, true)
+	if errors.Is(err, k8s.ErrReleaseNotReady) {
+		writeErr(w, 409, "test workloads or service backends are not ready")
+		return
+	}
+	if errors.Is(err, k8s.ErrReleaseChanged) {
+		writeErr(w, 409, "test target changed; redeploy this version to test")
+		return
+	}
+	if err != nil {
+		writeErr(w, 503, "cannot check test deployment")
+		return
+	}
+	if rel.TestDeploymentRevision == "" || revision != rel.TestDeploymentRevision {
+		writeErr(w, 409, "test identity missing or changed; redeploy this version to test")
+		return
+	}
+	if !s.unchangedTestTarget(r.Context(), rel, tr, sp) {
+		writeErr(w, 409, "test target changed; refresh and retry")
+		return
+	}
+	if rel.TestStatus == "verified" {
+		writeJSON(w, 200, rel)
 		return
 	}
 	now := time.Now().UTC()

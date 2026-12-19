@@ -1103,7 +1103,7 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 	// Auto-issue AI Access Pack (kubeconfig + SKILL.md + MCP config) with isolated per-token RBAC!
 	perms := store.PermissionsFromPreset(tpl.DefaultPreset)
 
-	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, perms, "self-"+sp.Name, tpl.DefaultTokenDays)
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, perms, "self-"+sp.Name, tpl.DefaultTokenDays, nil)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1134,8 +1134,8 @@ func (s *Server) handlePortalRenewToken(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "space not found")
 		return
 	}
-	if oldTok.Revoked || oldTok.TeamID != sp.TeamID || oldTok.ClusterID != sp.ClusterID || oldTok.Namespace != sp.Namespace {
-		writeErr(w, 403, "cannot renew a revoked or moved grant")
+	if oldTok.Revoked || !store.GrantMatchesSpace(oldTok, sp) || oldTok.ExpiredAt(time.Now()) {
+		writeErr(w, 403, "grant expired, revoked or moved; ask an administrator for a fresh grant")
 		return
 	}
 	if !s.checkGrant(w, r, sp, member, oldTok.Permissions) {
@@ -1148,13 +1148,27 @@ func (s *Server) handlePortalRenewToken(w http.ResponseWriter, r *http.Request) 
 	}
 	team, _ := s.store.GetTeam(r.Context(), sp.TeamID)
 
-	_ = s.store.RevokeKubeconfigToken(r.Context(), oldTok.ID)
-	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, oldTok.Permissions, oldTok.Name+"-renewed", 30)
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, oldTok.Permissions, oldTok.Name+"-renewed", 30, oldTok)
+	writeAccessPack(w, pack, err)
+}
+
+func writeAccessPack(w http.ResponseWriter, pack map[string]any, err error) {
+	if err == store.ErrConflict {
+		writeErr(w, 409, "the original grant changed; reload before issuing another pack")
+		return
+	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, 503, "access pack not confirmed; review grants and namespace permissions before retrying")
 		return
 	}
 	writeJSON(w, http.StatusCreated, pack)
+}
+
+func (s *Server) cleanupGrantRBAC(parent context.Context, token *store.KubeconfigToken) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer cancel()
+	cl, err := s.store.GetCluster(ctx, token.ClusterID)
+	return err == nil && cl != nil && s.k8sMgr.DeleteTokenSpaceRBAC(ctx, cl, token.Namespace, token.ID) == nil
 }
 
 // issueAccessPackForMember is a shared helper creating a fresh KubeconfigToken + SKILL.md + ZIP Access Pack.
@@ -1167,6 +1181,7 @@ func (s *Server) issueAccessPackForMember(
 	perms store.Permissions,
 	name string,
 	expiresInDays int,
+	replaces *store.KubeconfigToken,
 ) (map[string]any, error) {
 	teamName := ""
 	if team != nil {
@@ -1196,12 +1211,6 @@ func (s *Server) issueAccessPackForMember(
 		TokenPrefix: rawToken[:14] + "...",
 		ExpiresAt:   exp,
 	}
-	if err := s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, tok.ID, perms); err != nil {
-		return nil, fmt.Errorf("sync K8s per-token RBAC: %w", err)
-	}
-	if err := s.store.CreateKubeconfigToken(r.Context(), tok); err != nil {
-		return nil, fmt.Errorf("save token: %w", err)
-	}
 	publicURL := s.resolvePublicURL(r)
 	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
 	if err != nil {
@@ -1227,17 +1236,43 @@ func (s *Server) issueAccessPackForMember(
 	}
 	skillZH := openapi.RenderSkillMarkdown(skillCtx, "zh")
 	skillEN := openapi.RenderSkillMarkdown(skillCtx, "en")
-	zipBytes, _ := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
-
+	zipBytes, err := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
+	if err != nil {
+		return nil, fmt.Errorf("could not assemble access pack")
+	}
+	if !store.GrantMemberActive(r.Context(), s.store, tok) {
+		return nil, store.ErrConflict
+	}
+	if replaces != nil && k8s.ImpersonateTokenPrincipal(member.Username, replaces.ID) == k8s.ImpersonateTokenPrincipal(member.Username, tok.ID) {
+		return nil, store.ErrConflict
+	}
+	if err = s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, tok.ID, perms); err != nil {
+		s.cleanupGrantRBAC(r.Context(), tok)
+		return nil, fmt.Errorf("could not configure namespace access")
+	}
+	if replaces != nil {
+		err = s.store.ReplaceKubeconfigToken(r.Context(), replaces, tok)
+	} else {
+		err = s.store.CreateKubeconfigToken(r.Context(), tok)
+	}
+	if err != nil {
+		s.cleanupGrantRBAC(r.Context(), tok)
+		if err == store.ErrConflict {
+			return nil, err
+		}
+		return nil, fmt.Errorf("could not persist grant")
+	}
+	cleanupPending := replaces != nil && !s.cleanupGrantRBAC(r.Context(), replaces)
 	return map[string]any{
-		"token":           tok,
-		"rawToken":        rawToken,
-		"kubeconfigYaml":  kubeconfigYAML,
-		"skillMd":         skillZH,
-		"skillMdEn":       skillEN,
-		"aiAccessPackB64": base64.StdEncoding.EncodeToString(zipBytes),
-		"openApiUrl":      publicURL + "/openapi/v1",
-		"mcpUrl":          publicURL + "/mcp",
+		"rbacCleanupPending": cleanupPending,
+		"token":              tok,
+		"rawToken":           rawToken,
+		"kubeconfigYaml":     kubeconfigYAML,
+		"skillMd":            skillZH,
+		"skillMdEn":          skillEN,
+		"aiAccessPackB64":    base64.StdEncoding.EncodeToString(zipBytes),
+		"openApiUrl":         publicURL + "/openapi/v1",
+		"mcpUrl":             publicURL + "/mcp",
 	}, nil
 }
 
@@ -1364,26 +1399,27 @@ func (s *Server) handleOffboardMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.store.DeleteSessionsByMemberID(r.Context(), m.ID)
-
-	revoked := 0
-	if toks, err := s.store.ListKubeconfigTokens(r.Context(), m.ID, ""); err == nil {
-		for _, tk := range toks {
-			if !tk.Revoked {
-				if err := s.store.RevokeKubeconfigToken(r.Context(), tk.ID); err == nil {
-					revoked++
-					if cl, err := s.store.GetCluster(r.Context(), tk.ClusterID); err == nil {
-						s.k8sMgr.DeleteTokenSpaceRBAC(r.Context(), cl, tk.Namespace, tk.ID)
-					}
-				}
+	incomplete := s.store.DeleteSessionsByMemberID(r.Context(), m.ID) != nil
+	revoked, cleanupPending := 0, 0
+	grants, listErr := s.store.ListKubeconfigTokens(r.Context(), m.ID, "")
+	if listErr != nil {
+		incomplete = true
+	}
+	for _, tk := range grants {
+		if !tk.Revoked {
+			if err := s.store.RevokeKubeconfigToken(r.Context(), tk.ID); err != nil {
+				incomplete = true
+				continue
 			}
+			revoked++
+		}
+		if !s.cleanupGrantRBAC(r.Context(), tk) {
+			cleanupPending++
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"memberId":      m.ID,
-		"username":      m.Username,
-		"disabled":      true,
-		"revokedTokens": revoked,
+		"memberId": m.ID, "username": m.Username, "disabled": true, "revokedTokens": revoked,
+		"cleanupPending": incomplete || cleanupPending > 0, "rbacCleanupPending": cleanupPending,
 	})
 }
 

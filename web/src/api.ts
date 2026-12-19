@@ -249,6 +249,7 @@ export interface KubeconfigToken {
 }
 
 export interface IssueTokenResponse {
+  rbacCleanupPending?: boolean;
   token: KubeconfigToken;
   rawToken: string;
   kubeconfigYaml: string;
@@ -257,6 +258,26 @@ export interface IssueTokenResponse {
   aiAccessPackB64: string;
   openApiUrl: string;
   mcpUrl: string;
+}
+
+export interface ProductionService {
+  name: string;
+  ready: number;
+  status: 'ready' | 'no_backends' | 'unknown';
+  revision?: string;
+}
+export interface ServiceVerification {
+  result:'passed'|'failed';
+  by:string;
+  checkedAt:string;
+}
+export interface ProductionStatus {
+  items:ProductionWorkload[];
+  sampledAt: string;
+  services?:ProductionService[];
+  serviceStatus?:'observed'|'unknown';
+  verifications?:Record<string,ServiceVerification>;
+  verificationStatus?:'observed'|'unknown';
 }
 
 export interface ProductionWorkload {
@@ -930,7 +951,9 @@ export const api = {
   ) => req<Space>(`/spaces/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSpace: (id: string) => req(`/spaces/${id}`, { method: 'DELETE' }),
   productionWorkloads: (id: string) =>
-    req<{items: ProductionWorkload[]; sampledAt: string}>(`/spaces/${id}/production`),
+    req<ProductionStatus>(`/spaces/${id}/production?services=true`),
+  recordServiceCheck: (id:string, input:{service:string;revision:string;result:ServiceVerification['result']}) =>
+    req<ServiceVerification>(`/spaces/${id}/production/verifications`, {method:'POST',body:JSON.stringify(input)}),
   previewProduction: (id: string, change: ProductionChange) =>
     req<ProductionPlan>(`/spaces/${id}/production/preview`, { method: 'POST', body: JSON.stringify({ change }) }),
   executeProduction: (id: string, body: ProductionInput) =>
@@ -985,7 +1008,7 @@ export const api = {
     req(`/tokens/${id}/permissions`, { method: 'PUT', body: JSON.stringify(perms) }),
   rotateToken: (id: string, expiresInDays = 30) =>
     req<IssueTokenResponse>(`/tokens/${id}/rotate`, { method: 'POST', body: JSON.stringify({ expiresInDays }) }),
-  revokeToken: (id: string) => req(`/tokens/${id}/revoke`, { method: 'POST' }),
+  revokeToken: (id: string) => req<{ revoked: boolean; rbacCleanupPending?: boolean }>(`/tokens/${id}/revoke`, { method: 'POST' }),
 
   getAuditTask: (spaceId: string, tokenId: string, taskId: string) => req<AuditTaskDetail>(`/audit/task?${new URLSearchParams({ spaceId, tokenId, taskId })}`),
   listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; username?: string; verb?: string; onlyExec?: boolean; limit?: number }) => {
@@ -1210,7 +1233,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   offboardMember: (id: string) =>
-    req<{ memberId: string; username: string; disabled: boolean; revokedTokens: number }>(`/members/${id}/offboard`, {
+    req<{ memberId: string; username: string; disabled: boolean; revokedTokens: number; cleanupPending?: boolean; rbacCleanupPending?: number }>(`/members/${id}/offboard`, {
       method: 'POST',
     }),
 

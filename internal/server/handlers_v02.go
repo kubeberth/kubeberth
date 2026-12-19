@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,9 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/events"
-	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
-	"github.com/kubeberth/kubeberth/internal/openapi"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
 )
@@ -715,72 +712,12 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	team, _ := s.store.GetTeam(r.Context(), space.TeamID)
 
-	// Revoke old token & mint a fresh token with identical RBAC permissions
-	_ = s.store.RevokeKubeconfigToken(r.Context(), oldTok.ID)
-
-	rawToken := "kbtok_" + ext.RandomHex(24)
-	exp := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 	baseName := strings.TrimSuffix(oldTok.Name, "-rot")
 	if baseName == "" {
 		baseName = oldTok.Username
 	}
-	newTok := &store.KubeconfigToken{
-		ID:          uuid.NewString(),
-		Name:        baseName + "-rot",
-		MemberID:    member.ID,
-		Username:    member.Username,
-		DisplayName: member.DisplayName,
-		TeamID:      member.TeamID,
-		TeamName:    oldTok.TeamName,
-		ClusterID:   cluster.ID,
-		ClusterName: cluster.Name,
-		SpaceID:     space.ID,
-		SpaceName:   space.Name,
-		Namespace:   space.Namespace,
-		Permissions: oldTok.Permissions,
-		TokenHash:   ext.HashToken(rawToken),
-		TokenPrefix: rawToken[:14] + "...",
-		ExpiresAt:   &exp,
-	}
-	if err := s.store.CreateKubeconfigToken(r.Context(), newTok); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	publicURL := s.resolvePublicURL(r)
-	kubeconfigYAML, _ := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
-	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
-	var pluginTools []store.PluginAITool
-	if plugins, err := s.store.ListPlugins(r.Context(), ""); err == nil {
-		for _, p := range plugins {
-			if p.Enabled && len(p.AITools) > 0 {
-				pluginTools = append(pluginTools, p.AITools...)
-			}
-		}
-	}
-	skillCtx := openapi.SkillContext{
-		Cluster:      cluster,
-		Team:         team,
-		Space:        space,
-		Member:       member,
-		Permissions:  newTok.Permissions,
-		VaultSecrets: vaultSecrets,
-		PluginTools:  pluginTools,
-	}
-	skillZH := openapi.RenderSkillMarkdown(skillCtx, "zh")
-	skillEN := openapi.RenderSkillMarkdown(skillCtx, "en")
-	zipBytes, _ := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":           newTok,
-		"rawToken":        rawToken,
-		"kubeconfigYaml":  kubeconfigYAML,
-		"skillMd":         skillZH,
-		"skillMdEn":       skillEN,
-		"aiAccessPackB64": base64.StdEncoding.EncodeToString(zipBytes),
-		"openApiUrl":      publicURL + "/openapi/v1",
-		"mcpUrl":          publicURL + "/mcp",
-	})
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, space, oldTok.Permissions, baseName+"-rot", req.ExpiresInDays, oldTok)
+	writeAccessPack(w, pack, err)
 }
 
 // --- Real Metrics Time-Series Sampler (Zero Fake Sparklines) ---

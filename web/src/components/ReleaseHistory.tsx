@@ -85,6 +85,7 @@ export function ReleaseHistory({
               {rel.images.length > 2 && ' +' + (rel.images.length - 2)}
             </p>
           )}
+          {rel.images?.some(image=>!/@sha256:[a-f0-9]{64}$/.test(image)) && <p className="kb-version-warning">{text('镜像未全部固定摘要。请核实目标节点的镜像，或在开发清单中指定仓库摘要。','Some images use tags. Verify the target image or pin a registry digest in development.')}</p>}
           <button
             disabled={busy}
             className="kb-text-link"
@@ -112,7 +113,7 @@ export function ReleaseHistory({
                 </p>
               )}
               {rel.testStatus === 'deployed' && (
-                <p>{text('核对测试结果后再确认验收。', 'Verify test results before sign-off.')}</p>
+                <p>{text('先验证业务。确认时平台将复核版本、副本与服务后端。', 'Test the application first. Sign-off also checks workload identity, replicas and backends.')}</p>
               )}
               <div className="kb-version-actions">
                 <button className="kb-text-link" disabled={busy} onClick={() => onDiff(rel, 'test')}>
@@ -127,7 +128,8 @@ export function ReleaseHistory({
                 )}
                 <button
                   className={testRun ? 'kb-btn-secondary' : 'kb-btn-primary'}
-                  disabled={busy}
+                  disabled={busy||activeReview}
+                  title={activeReview?text('生产审批进行中，请先处理当前申请。','Resolve the pending production review first.'):undefined}
                   onClick={() => onDeploy(rel)}
                 >
                   {testRun ? text('重新部署到测试', 'Redeploy to test') : t.releases.promoteTest}

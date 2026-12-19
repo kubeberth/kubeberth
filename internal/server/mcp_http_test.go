@@ -25,6 +25,7 @@ func TestMCPFollowApprovedRequest(t *testing.T) {
 	}
 	must(repo.CreateCluster(t.Context(), &store.Cluster{ID: "c", Env: "dev"}))
 	must(repo.CreateSpace(t.Context(), &store.Space{ID: "s", TeamID: "a", ClusterID: "c", Namespace: "sandbox"}))
+	must(repo.CreateMember(t.Context(), &store.Member{ID: "m", Username: "tester", TeamID: "a"}))
 	must(repo.CreateKubeconfigToken(t.Context(), &store.KubeconfigToken{ID: "grant", MemberID: "m", TeamID: "a", ClusterID: "c", SpaceID: "s", Namespace: "sandbox", TokenHash: ext.HashToken(t.Name()), Permissions: store.PermissionsFromPreset("deploy")}))
 	must(repo.CreateResourceRequest(t.Context(), &store.ResourceRequest{ID: "req-a", Status: "approved", Type: "storage", ClusterID: "c", TeamID: "a", SpaceID: "s", Namespace: "sandbox", ClaimName: "data", MemberID: "m"}))
 	srv := New(Config{}, repo, k8s.NewManager(), ext.NewRegistry(ext.NewLocalAuthProvider(repo)))

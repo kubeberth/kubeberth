@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/kubeberth/kubeberth/cmd/kubeberth/version"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -57,7 +58,7 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 	referencedPVCs := map[string]struct{}{}
 	hasMigration := false
 
-	// Build image -> pinned repo@sha256:... map from currently running Pods so Cut Release locks immutable digests!
+	// Only pin pullable references supplied by the runtime. Local image IDs are not manifest digests.
 	imageDigests := resolveRunningImageDigests(ctx, cc, namespace)
 
 	// 1. ConfigMaps (excluding system kube-root-ca.crt)
@@ -879,48 +880,73 @@ func stripNamespaceForHelm(doc string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// releasedImageReference accepts only an explicit, repository-qualified pull
+// reference. CRI also reports local image/config IDs in ImageID, even when
+// the same image was originally loaded as a tag in an offline cluster.
+func releasedImageReference(specImage, imageID string) string {
+	if specImage == "" || strings.Contains(specImage, "@") {
+		return ""
+	}
+	imageID = strings.TrimPrefix(strings.TrimSpace(imageID), "docker-pullable://")
+	repo, d, ok := strings.Cut(imageID, "@sha256:")
+	if !ok || repo == "" || len(d) != 64 || strings.Trim(d, "0123456789abcdef") != "" {
+		return ""
+	}
+	src, err := name.ParseReference(specImage)
+	if err != nil {
+		return ""
+	}
+	pinned, err := name.NewDigest(imageID)
+	if err != nil || pinned.Context().Name() != src.Context().Name() {
+		return ""
+	}
+	return stripImageTag(specImage) + "@sha256:" + d
+}
+
 func resolveRunningImageDigests(ctx context.Context, cc *ClusterClient, namespace string) map[string]string {
-	out := map[string]string{}
 	pods, err := cc.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return out
+		return nil
 	}
-	record := func(specImage, statusImage, imageID string) {
-		if specImage == "" || strings.Contains(specImage, "@sha256:") {
-			return
+	return unambiguousImages(pods.Items)
+}
+
+func unambiguousImages(pods []corev1.Pod) map[string]string {
+	result := map[string]string{}
+	ambiguous := map[string]bool{}
+	for i := range pods {
+		p := &pods[i]
+		if p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning {
+			continue
 		}
-		idx := strings.Index(imageID, "sha256:")
-		if idx < 0 {
-			return
-		}
-		digest := strings.TrimSpace(imageID[idx:])
-		if len(digest) < 20 {
-			return
-		}
-		repo := stripImageTag(specImage)
-		if repo == "" && statusImage != "" {
-			repo = stripImageTag(statusImage)
-		}
-		if repo != "" {
-			out[specImage] = repo + "@" + digest
-		}
-	}
-	for _, p := range pods.Items {
-		specByName := map[string]string{}
+		specs := map[string]string{}
 		for _, c := range p.Spec.Containers {
-			specByName[c.Name] = c.Image
+			specs[c.Name] = c.Image
 		}
 		for _, c := range p.Spec.InitContainers {
-			specByName[c.Name] = c.Image
+			specs[c.Name] = c.Image
+		}
+		record := func(cs corev1.ContainerStatus) {
+			spec := specs[cs.Name]
+			if spec == "" || ambiguous[spec] {
+				return
+			}
+			pinned := releasedImageReference(spec, cs.ImageID)
+			if previous, ok := result[spec]; pinned == "" || (ok && previous != pinned) {
+				ambiguous[spec] = true
+				delete(result, spec)
+				return
+			}
+			result[spec] = pinned
 		}
 		for _, cs := range p.Status.ContainerStatuses {
-			record(specByName[cs.Name], cs.Image, cs.ImageID)
+			record(cs)
 		}
 		for _, cs := range p.Status.InitContainerStatuses {
-			record(specByName[cs.Name], cs.Image, cs.ImageID)
+			record(cs)
 		}
 	}
-	return out
+	return result
 }
 
 func stripImageTag(image string) string {

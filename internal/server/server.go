@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -206,6 +205,7 @@ func (s *Server) setupRoutes() {
 			authed.With(s.requireSpaceAccess).Put("/spaces/{id}", s.handleUpdateSpace)
 			authed.With(s.requireSpaceAccess).Delete("/spaces/{id}", s.handleDeleteSpace)
 			authed.Get("/spaces/{id}/production", s.handleProductionWorkloads)
+			authed.Post("/spaces/{id}/production/verifications", s.handleServiceVerification)
 			authed.Post("/spaces/{id}/production/preview", s.handleProductionPreview)
 			authed.Post("/spaces/{id}/production/execute", s.handleProductionExecute)
 			authed.Post("/spaces/{id}/production/requests", s.handleProductionRequest)
@@ -1368,90 +1368,12 @@ func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	team, _ := s.store.GetTeam(r.Context(), space.TeamID)
-	teamName := ""
-	if team != nil {
-		teamName = team.Name
-	}
-
 	if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, space); err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("ensure space namespace: %v", err))
+		writeErr(w, http.StatusBadGateway, "could not prepare the target namespace")
 		return
 	}
-
-	rawToken := "kbtok_" + ext.RandomHex(24)
-	var exp *time.Time
-	if req.ExpiresInDays > 0 {
-		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
-		exp = &t
-	}
-
-	tok := &store.KubeconfigToken{
-		ID:          uuid.NewString(),
-		Name:        req.Name,
-		MemberID:    member.ID,
-		Username:    member.Username,
-		DisplayName: member.DisplayName,
-		TeamID:      member.TeamID,
-		TeamName:    teamName,
-		ClusterID:   cluster.ID,
-		ClusterName: cluster.Name,
-		SpaceID:     space.ID,
-		SpaceName:   space.Name,
-		Namespace:   space.Namespace,
-		Permissions: perms,
-		TokenHash:   ext.HashToken(rawToken),
-		TokenPrefix: rawToken[:14] + "...",
-		ExpiresAt:   exp,
-	}
-	if err := s.k8sMgr.EnsureTokenSpaceRBAC(r.Context(), cluster, space.Namespace, member.Username, tok.ID, perms); err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync K8s per-token RBAC: %v", err))
-		return
-	}
-	if err := s.store.CreateKubeconfigToken(r.Context(), tok); err != nil {
-		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("save token: %v", err))
-		return
-	}
-
-	publicURL := s.resolvePublicURL(r)
-	kubeconfigYAML, err := k8s.RenderUserKubeconfig(publicURL, cluster.ID, cluster.Name, space.Namespace, member.Username, rawToken, s.cfg.AccessPackCA)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	var pluginTools []store.PluginAITool
-	if plugins, err := s.store.ListPlugins(r.Context(), ""); err == nil {
-		for _, p := range plugins {
-			if p.Enabled && len(p.AITools) > 0 {
-				pluginTools = append(pluginTools, p.AITools...)
-			}
-		}
-	}
-
-	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
-	skillCtx := openapi.SkillContext{
-		Cluster:      cluster,
-		Team:         team,
-		Space:        space,
-		Member:       member,
-		Permissions:  perms,
-		VaultSecrets: vaultSecrets,
-		PluginTools:  pluginTools,
-	}
-	skillZH := openapi.RenderSkillMarkdown(skillCtx, "zh")
-	skillEN := openapi.RenderSkillMarkdown(skillCtx, "en")
-	zipBytes, _ := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"token":           tok,
-		"rawToken":        rawToken,
-		"kubeconfigYaml":  kubeconfigYAML,
-		"skillMd":         skillZH,
-		"skillMdEn":       skillEN,
-		"aiAccessPackB64": base64.StdEncoding.EncodeToString(zipBytes),
-		"openApiUrl":      publicURL + "/openapi/v1",
-		"mcpUrl":          publicURL + "/mcp",
-	})
+	pack, err := s.issueAccessPackForMember(r, member, team, cluster, space, perms, req.Name, req.ExpiresInDays, nil)
+	writeAccessPack(w, pack, err)
 }
 
 func (s *Server) handleUpdateTokenPermissions(w http.ResponseWriter, r *http.Request) {
@@ -1472,7 +1394,7 @@ func (s *Server) handleUpdateTokenPermissions(w http.ResponseWriter, r *http.Req
 	}
 	sp, spaceErr := s.store.GetSpace(r.Context(), tok.SpaceID)
 	member, memberErr := s.store.GetMemberByID(r.Context(), tok.MemberID)
-	if spaceErr != nil || memberErr != nil || tok.Revoked || tok.ClusterID != sp.ClusterID || tok.Namespace != sp.Namespace || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(time.Now())) {
+	if spaceErr != nil || memberErr != nil || tok == nil || tok.Revoked || !store.GrantMatchesSpace(tok, sp) || tok.ExpiredAt(time.Now()) {
 		writeErr(w, 409, "authorization is inactive or no longer matches the target")
 		return
 	}
@@ -1507,15 +1429,10 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.RevokeKubeconfigToken(r.Context(), id); err != nil {
-		writeErr(w, http.StatusNotFound, "token not found")
+		writeErr(w, http.StatusServiceUnavailable, "revocation not confirmed; refresh grants and retry")
 		return
 	}
-	if tok != nil {
-		if cl, err := s.store.GetCluster(r.Context(), tok.ClusterID); err == nil {
-			s.k8sMgr.DeleteTokenSpaceRBAC(r.Context(), cl, tok.Namespace, tok.ID)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "rbacCleanupPending": !s.cleanupGrantRBAC(r.Context(), tok)})
 }
 
 // --- Audit ---
@@ -1837,11 +1754,25 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 				strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:") {
 				allowed = true
 			}
+			if r.URL.Path == "/mcp" {
+				expected := allowedPublic
+				if expected == "" {
+					expected = "http://" + r.Host
+					if r.TLS != nil {
+						expected = "https://" + r.Host
+					}
+				}
+				if !strings.EqualFold(origin, expected) || len(r.Header.Values("Origin")) != 1 {
+					writeErr(w, http.StatusForbidden, "MCP origin not allowed")
+					return
+				}
+				allowed = true
+			}
 			if allowed {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			}
 		}

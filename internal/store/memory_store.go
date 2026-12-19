@@ -602,6 +602,9 @@ func (m *MemoryStore) UpdateKubeconfigTokenPermissions(ctx context.Context, id s
 	if !ok {
 		return ErrNotFound
 	}
+	if t.Revoked || t.ExpiredAt(time.Now()) {
+		return ErrConflict
+	}
 	t.Permissions = perms
 	return nil
 }
@@ -625,6 +628,9 @@ func (m *MemoryStore) TouchKubeconfigToken(ctx context.Context, id string) error
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
+	if t.Revoked || t.ExpiredAt(now) {
+		return ErrConflict
+	}
 	t.LastUsedAt = &now
 	return nil
 }

@@ -75,11 +75,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeK8sError(w, http.StatusUnauthorized, "invalid KubeBerth kubeconfig token")
 		return
 	}
-	if tok.Revoked {
+	if tok == nil || tok.Revoked || !store.GrantMemberActive(r.Context(), h.store, tok) {
 		writeK8sError(w, http.StatusUnauthorized, "this KubeBerth kubeconfig has been revoked")
 		return
 	}
-	if tok.ExpiresAt != nil && time.Now().UTC().After(*tok.ExpiresAt) {
+	if tok.ExpiredAt(time.Now()) {
 		writeK8sError(w, http.StatusUnauthorized, "this KubeBerth kubeconfig has expired")
 		return
 	}
@@ -540,6 +540,7 @@ func (h *Handler) recordSideChannel(pctx *ext.ProxyRequestContext, parsed Parsed
 			resName = "api"
 		}
 		ev := &store.AuditEvent{
+			Source:      "proxy",
 			TaskID:      pctx.TaskID,
 			ClusterID:   pctx.ClusterID,
 			TeamID:      pctx.Identity.TeamID,

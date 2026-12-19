@@ -3,6 +3,7 @@ import type {
   AuditEvent,
   Cluster,
   ProductionWorkload,
+  ProductionStatus,
   ReleaseTrack,
   ResourceRequest,
   Space,
@@ -113,7 +114,19 @@ export function scopeHealth(items: ProductionWorkload[] | undefined | null, zh: 
   return (zh ? '空间就绪副本 ' : 'Ready replicas in space ') + ready + '/' + total;
 }
 
+export function grantActive(grant: { revoked?: boolean; expiresAt?: string }, now = Date.now()) {
+  return !grant.revoked && (!grant.expiresAt || Date.parse(grant.expiresAt) > now);
+}
+
 export function auditOutcome(ev: AuditEvent, zh: boolean): { tone: Tone; label: string } {
+  if (ev.verb === 'verify_service' && ev.source === 'console') {
+    if (ev.denied || ev.statusCode >= 400)
+      return { tone: 'danger', label: zh ? '验证结果未登记' : 'Check not recorded' };
+    if (ev.statusCode !== 201 || !['passed','failed'].includes(ev.subresource || ''))
+      return { tone: 'neutral', label: zh ? '验证结果未知' : 'Check result unknown' };
+    if(ev.subresource==='failed') return {tone:'danger',label:zh?'人工验证异常':'Reported issue'};
+    if(ev.subresource==='passed') return {tone:'good',label:zh?'人工验证通过':'Operator verified'};
+  }
   if (ev.denied) {
     if (/production lock|production space|生产锁/i.test(ev.detail || ''))
       return { tone: 'attention', label: zh ? '拦截生产写入' : 'Production write blocked' };
@@ -129,10 +142,26 @@ export function auditOutcome(ev: AuditEvent, zh: boolean): { tone: Tone; label: 
       return { tone: 'attention', label: zh ? '需先申请存储' : 'Request storage first' };
     return { tone: 'attention', label: zh ? '已拦截' : 'Blocked' };
   }
+  if(ev.source==='mcp'&&ev.statusCode===102)return {tone:'info',label:zh?'开始调用':'Started'};
+  if(ev.source==='mcp'&&ev.statusCode===200)return {tone:'good',label:zh?'调用完成':'Tool returned'};
   if (ev.statusCode === 202) return { tone: 'info', label: zh ? '已受理' : 'Accepted' };
   if (ev.statusCode >= 400) return { tone: 'danger', label: zh ? '执行失败' : 'Failed' };
   if (ev.statusCode >= 200 && ev.statusCode < 300) return { tone: 'good', label: zh ? '已完成' : 'Completed' };
   return { tone: 'neutral', label: ev.statusCode ? 'HTTP ' + ev.statusCode : zh ? '结果未知' : 'Unknown' };
+}
+
+export function serviceSummary(report:ProductionStatus|undefined,zh:boolean) {
+ if(!report || report.serviceStatus!=='observed') return zh?'服务后端待核实':'Check service backends';
+ const services=report.services||[];
+ if(!services.length)return zh?'当前空间暂无服务':'No Services in this space';
+ const disconnected=services.filter(s=>s.status==='no_backends');
+ if(disconnected.length)return zh?disconnected.length+' 个服务无可用后端':disconnected.length+(disconnected.length===1?' service without ready backends':' services without ready backends');
+ if(report.verificationStatus!=='observed')return zh?'人工验证记录不可用':'Verification history unavailable';
+ const reports=report.verifications||{};
+ if(services.some(s=>reports[s.name]?.result==='failed')) return zh?'人工验证发现异常':'Operator reported an issue';
+ const confirmed=services.filter(s=>s.status==='ready' && reports[s.name]?.result==='passed').length;
+ if(confirmed>0)return (zh?'本次配置已人工验证 ':'Operator verified ')+confirmed+'/'+services.length;
+ return zh?'业务访问需另行验证':'Verify app access separately';
 }
 
 export function buildReminders(
@@ -142,11 +171,22 @@ export function buildReminders(
   clusters: Cluster[],
   gatewayChecks: Record<string, 'missing' | 'unavailable' | 'ok'>,
   zh: boolean,
-  admin: boolean
+  admin: boolean,
+  reports:Record<string,ProductionStatus|undefined>={}
 ) {
   const issues: Reminder[] = [];
   const text = (a: string, b: string) => (zh ? a : b);
   for (const sp of protectedSpaces) {
+    const report=reports[sp.id]
+    const services=report?.services||[]
+    const affectedServices=services.filter(s=>s.status==='no_backends'||report?.verifications?.[s.name]?.result==='failed')
+    if(report && (report.serviceStatus==='unknown'||(services.length>0&&report.verificationStatus==='unknown')||affectedServices.length)){
+      const failed=affectedServices.length>0;
+      issues.push({key:'services-'+sp.id,tone:failed?'danger':'attention',
+        heading:failed?serviceSummary(report,zh):text('服务检查未完成','Service checks unavailable'),
+        context:[sp.name,...affectedServices.map(s=>s.name)].join(' · '),
+        href:'#/production/'+encodeURIComponent(sp.id), action:text('检查服务','Review services')})
+    }
     const list = live[sp.id];
     const affected = list?.filter((w) => w.status !== 'ready');
     if (list === null || affected?.length || sp.sleeping)

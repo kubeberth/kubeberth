@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/proxy"
 	"github.com/kubeberth/kubeberth/internal/store"
-	"github.com/go-chi/chi/v5"
 	"k8s.io/client-go/rest"
 )
 
@@ -23,7 +23,9 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 
 	var gotImpUser, gotAuth, gotPath, gotBody string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveTestRBAC(w,r){return}
+		if serveTestRBAC(w, r) {
+			return
+		}
 		gotImpUser = r.Header.Get("Impersonate-User")
 		gotAuth = r.Header.Get("Authorization")
 		gotPath = r.URL.Path
@@ -51,6 +53,9 @@ func TestProxyImpersonationGuardsAndAttribution(t *testing.T) {
 	})
 
 	rawToken := "kbtok_test_secret"
+	if err := repo.CreateMember(ctx, &store.Member{ID: "m1", Username: "zhangsan", TeamID: "default"}); err != nil {
+		t.Fatal(err)
+	}
 	_ = repo.CreateKubeconfigToken(ctx, &store.KubeconfigToken{
 		ID:        "tok1",
 		Name:      "zhangsan-ai",

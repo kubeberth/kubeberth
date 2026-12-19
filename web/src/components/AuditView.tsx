@@ -12,7 +12,7 @@ interface Props {
   initialDenied?: boolean;
 }
 
-const filterVerbs = ['create', 'update', 'patch', 'delete', 'exec', 'portforward', 'reuse', 'restart', 'scale', 'restore'];
+const filterVerbs = ['create', 'update', 'patch', 'delete', 'exec', 'portforward', 'reuse', 'restart', 'scale', 'restore', 'call', 'verify_service'];
 const environmentLabels: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
 
 // Command text and arbitrary proxy diagnostics may include private addresses or credentials.
@@ -61,6 +61,7 @@ const safeReason = (event: AuditEvent, zh: boolean) => {
 
 const resultLabel = (event: AuditEvent, zh: boolean) => {
   if (event.denied) return zh ? '已拦截' : 'Denied';
+  if (event.source==='mcp'||event.verb==='verify_service')return auditOutcome(event,zh).label;
   if (event.source === 'console') {
     if (event.statusCode === 202) return zh ? '已受理' : 'Accepted';
     if (event.statusCode === 200) return zh ? '请求已下发，业务状态待验证' : 'Request sent, service health unverified';
@@ -148,7 +149,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
     hourCycle: 'h23', timeZoneName: 'short',
   });
   const auditTime = (iso: string) => Number.isFinite(Date.parse(iso)) ? formatDate.format(new Date(iso)) : '—';
-  const verbLabel = (v: string) => zh ? verbLabels[v] || shortLabel(v) : shortLabel(v);
+  const verbLabel = (v: string) => zh ? verbLabels[v] || shortLabel(v) : v==='verify_service'?'Verify Service':shortLabel(v);
   const operation = (event: AuditEvent) => {
     const resource = zh ? resourceLabels[event.resource?.toLowerCase()] || shortLabel(event.resource) : shortLabel(event.resource);
     return [verbLabel(event.verb), resource, event.name && shortLabel(event.name)].filter(Boolean).join(' · ');
@@ -286,7 +287,8 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
       {events.filter(ev=>!focus || String(ev.id)===focus).map(ev => {
         const space = spaceById.get(ev.spaceId);
         const source = ev.source === 'console'
-          ? (zh ? '管理员操作' : 'Administrator action')
+          ? (zh ? '控制台操作' : 'Console operation')
+          :ev.source==='mcp'?'MCP'
           : ev.source === 'proxy' ? (zh ? '代理操作' : 'Proxy operation')
           : zh ? '来源未识别' : 'Unidentified source';
         const reason = safeReason(ev, zh);
@@ -313,8 +315,8 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
                   {zh ? '操作详情' : 'Operation details'}
                 </summary>
                 <p>{ev.source === 'console' ? (zh ? '操作原因' : 'Reason') : (zh ? '说明' : 'Details')} · {reason || (zh ? '未记录' : 'Not recorded')}</p>
-                <p>HTTP {ev.statusCode} · {ev.durationMs} {zh ? '毫秒' : 'ms'}</p>
-                {ev.requestId && <p>{zh ? '请求编号' : 'Request ID'} · {shortLabel(ev.requestId)}</p>}
+                <p>{ev.source==='mcp'?(zh?'调用状态':'Tool status'):'HTTP'} {ev.statusCode} · {ev.durationMs} {zh ? '毫秒' : 'ms'}</p>
+                {ev.requestId && ev.verb!=='verify_service' && <p>{zh ? '请求编号' : 'Request ID'} · {shortLabel(ev.requestId)}</p>}
                 {ev.namespace && <p>{zh ? '命名空间' : 'Namespace'} · {shortLabel(ev.namespace)}</p>}
                 {ev.tokenName && <p>{zh ? '接入凭据' : 'Credential'} · {shortLabel(ev.tokenName)}</p>}
               </details>

@@ -441,7 +441,7 @@ export const ApprovalsView: React.FC<Props> = ({
                   <div className="kb-request-actions">
                     <button onClick={() => r.type==='production_change' ? setReview(r) : openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : t.approvals.approveBtn}
+                      {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : r.type==='release_prod' ? (zh?'审核发布':'Review release') : t.approvals.approveBtn}
                     </button>
                     <button
                       onClick={() => {
@@ -578,7 +578,7 @@ export const ApprovalsView: React.FC<Props> = ({
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleConfirmApprove} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{t.approvals.approveTitle}</h3>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{approveTarget.type === 'release_prod' ? (zh ? '确认生产发布' : 'Confirm production release') : t.approvals.approveTitle}</h3>
               <button aria-label={t.common.close} type="button" onClick={() => setApproveTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -597,7 +597,7 @@ export const ApprovalsView: React.FC<Props> = ({
             {approveTarget.type === 'storage' && (
               <div className="space-y-3">
                 <div>
-                  <label className="kb-label">StorageClass</label>
+                  <label className="kb-label">{zh ? '存储类型（StorageClass）' : 'Storage class'}</label>
                   <select
                     value={approveForm.storageClass}
                     onChange={(e) => setApproveForm({ ...approveForm, storageClass: e.target.value, staticPvName: '' })}

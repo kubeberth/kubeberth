@@ -214,7 +214,19 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     }
   };
 
+  const [reviewError,setReviewError]=useState('');
+  const reviewMessage=(error:unknown)=>{
+    const raw=error instanceof Error?error.message:'';
+    if(!zh)return raw || 'Unable to confirm the release. Check the test space.';
+    if(/not ready/.test(raw))return '工作负载或服务后端尚未就绪。请在测试空间查看镜像、事件与服务状态，再确认验收。';
+    if(/target changed|identity missing|configuration unavailable|identity is unavailable/.test(raw))return '测试目标已变化或缺少部署记录，请核对差异后重新部署到测试环境。';
+    if(/production review/.test(raw))return '请先处理进行中的生产审批，再部署到测试环境。';
+    if(/another test operation/.test(raw))return '该空间正在处理另一项测试操作，请稍后刷新。';
+    return '测试操作未完成，请检查集群连接、空间状态与操作权限。';
+  };
+
   const handlePromoteTest = async (rel: AppRelease) => {
+    setReviewError('');
     setBusyId(`test-${rel.id}`);
     try {
       const res = await api.promoteReleaseToTest(rel.id);
@@ -223,20 +235,21 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
         ? `已将版本 ${rel.version} 的 ${res.applied} 项资源配置下发到测试环境，请检查运行情况并验收。`
         : `Applied ${res.applied} resources for ${rel.version} in Test. Verify the deployment before sign-off.`);
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(reviewMessage(e));
     } finally {
       setBusyId('');
     }
   };
 
   const handleVerifyTest = async (rel: AppRelease) => {
+    setReviewError('');
     setBusyId(`verify-${rel.id}`);
     try {
       await api.verifyReleaseTest(rel.id);
       await load();
       showToast(zh ? `版本 ${rel.version} 已通过测试验收。` : `QA Verified ${rel.version}`);
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(reviewMessage(e));
     } finally {
       setBusyId('');
     }
@@ -315,6 +328,10 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
         </div>
       </div>
 
+      {reviewError && <div role="alert" className="kb-card p-4 text-sm flex items-center justify-between gap-2 flex-wrap">
+        <p className="text-amber-800 dark:text-amber-200">{reviewError}</p>
+        <button className="kb-text-link" onClick={()=>setReviewError('')}>{t.common.close}</button>
+      </div>}
       {toast && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/30 text-xs font-medium text-emerald-800 dark:text-emerald-200">
           {toast}

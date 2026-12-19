@@ -382,7 +382,12 @@ export const HolographicAccessCard: React.FC<{
     }
   };
 
-  const aiPrompt = `请先阅读 SKILL.md，并通过管理员已配置的客户端部署到 KubeBerth 项目空间 ${pack.token.spaceName || pack.token.namespace}（命名空间: ${pack.token.namespace}）。禁止读取、打印或上传 kubeconfig.yaml、mcp.json 及环境变量实际值，勿把接入包加入 AI 上下文。管理员应在 AI 可读文件之外安全配置 KUBECONFIG、KB_API 和 KB_TOKEN。需要存储或路由请调用 $KB_API/requests；需要密钥请调 $KB_API/secrets 用 secretKeyRef 盲引用；排障请调 $KB_API/space/diagnose。`;
+  const zh = lang === 'zh';
+  const space = pack.token.spaceName || pack.token.namespace;
+  const skill = zh ? pack.skillMd : pack.skillMdEn;
+  const aiPrompt = zh
+    ? `请先阅读经过核对的 SKILL.md，通过已配置的客户端查看 KubeBerth 空间 ${space}（命名空间 ${pack.token.namespace}）的授权范围。只在允许的范围内执行任务。不要读取、输出或上传接入包、kubeconfig、MCP 配置和凭据。需要存储或路由时先查已有申请，按策略提单。审批后查询原申请并继续，最后核实业务结果并报告异常。`
+    : `Read the reviewed SKILL.en.md instructions. Use the configured client to check your grant for KubeBerth space ${space} (namespace ${pack.token.namespace}). Stay within the grant. Do not read, print or upload the access pack, kubeconfig, MCP configuration or credentials. Check existing storage or route requests before submitting a new one. Follow the original request after approval, verify the application and report any issues.`;
 
   const mcpJson = JSON.stringify(
     {
@@ -399,11 +404,11 @@ export const HolographicAccessCard: React.FC<{
 
   const perms = pack.token.permissions;
   const leds = [
-    { label: 'WRITE', on: perms.allowWrite },
-    { label: 'DELETE', on: perms.allowDelete },
-    { label: 'PORT-FWD', on: perms.allowPortForward },
-    { label: 'EXEC', on: perms.allowExec },
-    { label: 'RAW-SECRET', on: perms.allowSecrets },
+    { label: zh ? '写入' : 'Write', on: perms.allowWrite },
+    { label: zh ? '删除' : 'Delete', on: perms.allowDelete },
+    { label: zh ? '端口转发' : 'Port forward', on: perms.allowPortForward },
+    { label: zh ? '容器命令' : 'Exec', on: perms.allowExec },
+    { label: zh ? '访问密钥明文' : 'Plaintext secret access', on: perms.allowSecrets },
   ];
 
   return (
@@ -424,15 +429,18 @@ export const HolographicAccessCard: React.FC<{
             <Sparkles className="w-5 h-5" />
             {t.teams.packReadyTitle}
           </div>
-          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+          <button aria-label={zh ? '关闭接入包' : 'Close access pack'} onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-xs rounded-xl p-3 bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300">
+        {pack.rbacCleanupPending && <p role="alert" className="text-sm text-red-600 dark:text-red-300">
+          {zh ? '旧授权已停止使用。请管理员核对该空间中尚未清理的角色和角色绑定。' : 'The old grant is revoked. Ask an administrator to review remaining Roles and RoleBindings in this namespace.'}
+        </p>}
+        <p className="text-xs rounded-xl p-3 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200">
           {pack.openApiUrl.startsWith('https://')
-            ? (lang === 'zh' ? 'HTTPS 接入包默认校验证书。内置 CA 仅用于 kubectl；AI/MCP 客户端需单独信任公开 CA。证书或域名变化后请重新签发，勿关闭校验。' : 'HTTPS packs verify certificates. Embedded CA trust applies to kubectl; configure your AI/MCP client to trust the public CA separately. Reissue after certificate or hostname changes; keep verification enabled.')
-            : (lang === 'zh' ? 'HTTP 兼容模式：凭据及代理 URL 会明文传输，仅限可信隔离网络；请配置 HTTPS 后重新签发。' : 'HTTP compatibility mode: credentials and proxy URLs travel in clear text. Use only on a trusted isolated network; configure HTTPS and reissue.')}
+            ? (zh ? '请保持 HTTPS 证书校验。接入包内的证书只供 kubectl 使用，MCP 客户端需另行配置信任。服务地址或受信任的证书链变化后请重新核对。' : 'Keep HTTPS verification enabled. The embedded certificate applies to kubectl. Configure MCP trust separately and review it when the service URL or certificate chain changes.')
+            : (zh ? '当前使用明文 HTTP，凭据和代理地址仅可在可信隔离网络内使用。切换 HTTPS 后请重新签发。' : 'HTTP sends credentials and proxy URLs in clear text. Use only in an isolated network. Reissue access after switching to HTTPS.')}
         </p>
 
         {/* 3D Holographic Metallic Pass */}
@@ -477,7 +485,7 @@ export const HolographicAccessCard: React.FC<{
                   </div>
                 </div>
                 <span className="px-2 py-0.5 text-[10px] kb-mono rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-300/30">
-                  {pack.token.expiresAt ? `EXP ${formatTime(pack.token.expiresAt)}` : 'ACTIVE'}
+                  {pack.token.expiresAt ? (zh ? '到期 ' : 'Expires ') + formatTime(pack.token.expiresAt) : zh ? '长期有效' : 'No expiry'}
                 </span>
               </div>
 
@@ -502,11 +510,11 @@ export const HolographicAccessCard: React.FC<{
                     className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] kb-mono border ${
                       l.on
                         ? 'bg-emerald-400/15 text-emerald-200 border-emerald-400/35'
-                        : 'bg-white/5 text-white/40 border-white/10'
+                        : 'bg-white/5 text-white/80 border-white/20'
                     }`}
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${l.on ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-white/25'}`} />
-                    {l.label}
+                    {l.label} · {l.on ? (zh ? '允许' : 'On') : (zh ? '关闭' : 'Off')}
                   </span>
                 ))}
               </div>
@@ -515,7 +523,7 @@ export const HolographicAccessCard: React.FC<{
                 <span className="flex items-center gap-1">
                   <KeyRound className="w-3 h-3" /> {pack.token.tokenPrefix}
                 </span>
-                <span>SKILL.md + MCP + OpenAPI</span>
+                <span>{zh ? 'SKILL.md' : 'SKILL.en.md'} + MCP + OpenAPI</span>
               </div>
             </div>
           </motion.div>
@@ -538,7 +546,7 @@ export const HolographicAccessCard: React.FC<{
             {copiedKey === 'prompt' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
             {copiedKey === 'prompt' ? t.common.copied : t.teams.copyPrompt}
           </button>
-          <button onClick={() => doCopy('mcp', mcpJson)} className="kb-btn-secondary">
+          <button onClick={() => confirm(zh ? 'MCP 配置包含访问凭据。请仅粘贴到受信任的本地配置中。继续复制？' : 'The configuration contains credentials. Copy it only into a trusted local client. Continue?') && doCopy('mcp', mcpJson)} className="kb-btn-secondary">
             {copiedKey === 'mcp' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
             {copiedKey === 'mcp' ? t.common.copied : t.teams.copyMcp}
           </button>
@@ -553,13 +561,13 @@ export const HolographicAccessCard: React.FC<{
 
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">SKILL.md Preview</span>
-            <button onClick={() => doCopy('skill', pack.skillMd)} className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+            <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">{zh ? 'SKILL.md 预览' : 'SKILL.en.md preview'}</span>
+            <button onClick={() => doCopy('skill', skill)} className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
               {copiedKey === 'skill' ? t.common.copied : t.teams.copySkillZh}
             </button>
           </div>
           <pre className="p-3 bg-slate-950 text-zinc-200 rounded-xl text-[11px] kb-mono max-h-48 overflow-auto whitespace-pre-wrap border border-white/10">
-            {pack.skillMd}
+            {skill}
           </pre>
         </div>
       </motion.div>

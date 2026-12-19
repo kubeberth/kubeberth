@@ -45,8 +45,36 @@ type rpcRequest struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+// Keep the legacy handshake for older clients and accept the stateless
+// streamable HTTP revisions used by current CLI clients.
+func supportedProtocol(version string) bool {
+	switch version {
+	case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+		return true
+	}
+	return false
+}
+func protocolVersion(raw json.RawMessage) string {
+	var p struct {
+		Protocol string `json:"protocolVersion"`
+	}
+	if json.Unmarshal(raw, &p) == nil && supportedProtocol(p.Protocol) {
+		return p.Protocol
+	}
+	return "2024-11-05"
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !supportedProtocol(v) {
+		http.Error(w, "unsupported MCP protocol version", http.StatusBadRequest)
+		return
+	}
 	if r.Method != http.MethodPost {
+		if r.Method != http.MethodGet || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			w.Header().Set("Allow", "POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"name":     "kubeberth-mcp",
@@ -69,11 +97,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, err := h.repo.GetKubeconfigTokenByHash(r.Context(), ext.HashToken(rawToken))
-	if err != nil || tok.Revoked {
+	if err != nil || tok == nil || tok.Revoked || !store.GrantMemberActive(r.Context(), h.repo, tok) {
 		writeRPCError(w, nil, -32001, "invalid or revoked KubeBerth token")
 		return
 	}
-	if tok.ExpiresAt != nil && time.Now().UTC().After(*tok.ExpiresAt) {
+	if tok.ExpiredAt(time.Now()) {
 		writeRPCError(w, nil, -32001, "expired KubeBerth token; ask your administrator to rotate it")
 		return
 	}
@@ -87,11 +115,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch req.Method {
 	case "initialize":
 		writeRPCResult(w, req.ID, map[string]any{
-			"protocolVersion": "2024-11-05",
+			"protocolVersion": protocolVersion(req.Params),
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "kubeberth-mcp", "version": version.Version},
 		})
-	case "notifications/initialized":
+	case "ping":
+		writeRPCResult(w, req.ID, map[string]any{})
+	case "notifications/initialized", "notifications/cancelled":
 		w.WriteHeader(http.StatusAccepted)
 	case "tools/list":
 		tools := []map[string]any{
@@ -192,6 +222,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 		}
 		for _, tool := range tools {
+			_, readOnly := toolMode(tool["name"].(string))
+			tool["annotations"] = map[string]bool{"readOnlyHint": readOnly}
+
 			schema := tool["inputSchema"].(map[string]any)
 			props := schema["properties"].(map[string]any)
 			props["taskId"] = map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "maxLength": 64, "description": "Optional non-sensitive task identifier, scoped to this Space. Never include prompts or credentials."}
@@ -206,7 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32602, "invalid tools/call params")
 			return
 		}
-		text, err := h.executeTool(r, tok, rawToken, params.Name, params.Arguments)
+		text, err := h.auditedCall(r, tok, rawToken, params.Name, params.Arguments)
 		if err != nil {
 			writeRPCResult(w, req.ID, map[string]any{
 				"isError": true,
@@ -218,36 +251,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"content": []map[string]any{{"type": "text", "text": text}},
 		})
 	default:
-		writeRPCError(w, req.ID, -32601, fmt.Sprintf("unknown method %q", req.Method))
+		writeRPCError(w, req.ID, -32601, "unknown method")
 	}
 }
 
 func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawToken, name string, args map[string]any) (string, error) {
-	taskID, err := store.TaskIDFromRequest(r)
+	taskID, err := taskLabel(r, args)
 	if err != nil {
 		return "", err
-	}
-	if value, present := args["taskId"]; present {
-		id, ok := value.(string)
-		if !ok || !store.ValidTaskID(id) || (taskID != "" && taskID != id) {
-			return "", fmt.Errorf("invalid or conflicting task identifier")
-		}
-		taskID = id
 	}
 	r = r.Clone(r.Context())
 	r.Header.Set(store.TaskIDHeader, taskID)
 	ctx := r.Context()
 	cluster, err := h.repo.GetCluster(ctx, tok.ClusterID)
 	if err != nil {
-		return "", fmt.Errorf("cluster not found: %w", err)
+		return "", fmt.Errorf("cluster unavailable; check your assignment or retry later")
 	}
 	space, err := h.repo.GetSpace(ctx, tok.SpaceID)
 	if err != nil {
-		return "", fmt.Errorf("space not found: %w", err)
+		return "", fmt.Errorf("space unavailable; ask the team owner to review your grant")
 	}
 
 	if !store.GrantMatchesSpace(tok, space) {
-		return "", fmt.Errorf("space assignment changed; ask the team owner to review your grant")
+		return "", errScope
 	}
 	switch name {
 	case "get_space_context", "get_berth_context":
@@ -292,7 +318,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		attrs, _ := h.repo.ListResourceAttributions(ctx, cluster.ID, space.Namespace, "")
 		items, err := h.k8sMgr.ListResources(ctx, cluster, space.Namespace, attrs)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(map[string]any{
 			"namespace": space.Namespace,
@@ -304,7 +330,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 	case "diagnose_space":
 		diag, err := h.k8sMgr.DiagnoseSpace(ctx, cluster, space.Namespace)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(diag, "", "  ")
 		return string(out), nil
@@ -312,7 +338,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 	case "list_vault_secrets":
 		vault, err := h.k8sMgr.ListVaultSecrets(ctx, cluster, space.Namespace)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(map[string]any{
 			"note":    "Plaintext values are intentionally hidden. Reference these keys via env[].valueFrom.secretKeyRef.",
@@ -323,7 +349,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 	case "list_resource_requests":
 		reqs, err := h.repo.ListResourceRequests(ctx, cluster.ID, space.ID, "")
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(map[string]any{
 			"space":    space.Name,
@@ -335,7 +361,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 	case "list_space_builds":
 		builds, err := h.repo.ListBuilds(ctx, space.ID)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(map[string]any{"items": builds}, "", "  ")
 		return string(out), nil
@@ -345,7 +371,7 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		audits, _ := h.repo.ListAuditEvents(ctx, store.AuditFilter{ClusterID: cluster.ID, Namespace: space.Namespace, OnlyExec: true, Limit: 50})
 		plan, err := h.capture.InspectSpace(ctx, cluster, space.Namespace, attrs, audits)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("could not read the requested data; check the grant and cluster status")
 		}
 		out, _ := json.MarshalIndent(map[string]any{
 			"namespace":          space.Namespace,
@@ -439,7 +465,7 @@ func (h *Handler) callOpenAPI(origReq *http.Request, rawToken, method, path stri
 	h.openAPIH.ServeHTTP(rec, subReq)
 	respText := strings.TrimSpace(rec.Body.String())
 	if rec.Code >= 400 {
-		return "", fmt.Errorf("HTTP %d: %s", rec.Code, respText)
+		return "", &bridgeError{status: rec.Code}
 	}
 	return respText, nil
 }

@@ -1,5 +1,6 @@
 import { StageArt } from './StageArt';
 import { guideURL } from './SetupGuide';
+import { grantActive } from './workbench';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -143,6 +144,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   };
 
   const handleRenew = async (tokenId: string) => {
+    if (!confirm(zh ? '续期后旧接入包立即失效，请手动更新客户端。确认续期？' : 'Renew this grant? Update the client with the new pack. The old pack will stop working.')) return;
     try {
       const pack = await api.portalRenewToken(tokenId);
       setIssuedPack(pack);
@@ -164,6 +166,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
 
   const canCreateTemplate = portalData && ['admin', 'ops', 'lead'].includes(portalData.user.role);
   const myGrants = portalData?.myTokens.filter((tk) => !tk.revoked) || [];
+  const now = Date.now();
+  const hasActiveGrant = myGrants.some(grant => grantActive(grant, now));
+  const needsGrant = myGrants.length > 0 || !!portalData?.mySpaces.length;
   const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<INVITE_CODE>'} --username ${portalData?.user?.username || 'alice'} --space my-app`;
 
   return (
@@ -208,11 +213,12 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         <div className="kb-portal-intro">
           <div>
             <h1>{t.portal.title}</h1>
-            <p>{!portalData?t.portal.subtitle:myGrants.length?
+            <p>{!portalData?t.portal.subtitle:hasActiveGrant?
               (zh?'查看已授权的空间和有效期，按需连接开发工具。':'Review active grants and connect your tools.'):
+              needsGrant ? (zh ? '当前没有生效的接入授权，请联系管理员为已有空间重新授权。' : 'No active grants. Ask an administrator for a new grant to your existing space.') :
               (zh?'先领取开发空间，再用接入包配置开发工具。':'Claim a development space, then use its access pack to configure your tools.')}</p>
-            <a href={guideURL(zh,myGrants.length?'first-deployment#verify':'first-deployment#claim')} className="kb-text-link" target="_blank" rel="noopener noreferrer">
-              {zh?'查看接入和部署示例':'Access and deployment guide'} →
+            <a href={guideURL(zh,hasActiveGrant?'first-deployment#verify':needsGrant?'admin-handbook':'first-deployment#claim')} className="kb-text-link" target="_blank" rel="noopener noreferrer">
+              {!hasActiveGrant&&needsGrant?(zh?'查看授权说明':'Access grant guidance'):(zh?'查看接入和部署示例':'Access and deployment guide')} →
             </a>
           </div>
           <StageArt stage="dev"/>
@@ -395,7 +401,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                                 : zh ? '长期有效' : 'No expiry'}
                             </div>
                           </div>
-                          {tk.expiresAt && (
+                          {tk.expiresAt && (!grantActive(tk,now) ? (
+                            <span className="text-xs text-amber-700 dark:text-amber-300">{zh ? '已过期，请联系管理员重新授权' : 'Expired. Request a new grant from your administrator.'}</span>
+                          ) : (
                             <button
                               onClick={() => handleRenew(tk.id)}
                               className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
@@ -403,7 +411,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                               <RotateCw className="w-3 h-3" />
                               {t.portal.renewToken}
                             </button>
-                          )}
+                          ))}
                         </div>
                       ))}
                     </div>

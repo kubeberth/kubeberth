@@ -11,16 +11,18 @@ import {
 } from 'lucide-react';
 import type { ReleaseTrack, Space } from '../api';
 import { StageArt } from './StageArt';
-import { lastProductionRun, LiveStatus, scopeHealth, shortTime, Stage, stageStatus } from './workbench';
+import type { ProductionStatus } from '../api';
+import { lastProductionRun, LiveStatus, scopeHealth, serviceSummary, shortTime, Stage, stageStatus } from './workbench';
 
 interface Props {
   tracks: ReleaseTrack[];
   spaces: Space[];
   live: LiveStatus;
+  serviceReports: Record<string,ProductionStatus|undefined>;
   zh: boolean;
 }
 
-export function DeliveryFlow({ tracks, spaces, live, zh }: Props) {
+export function DeliveryFlow({ tracks, spaces, live, serviceReports, zh }: Props) {
   const [trackId, setTrackId] = useState('');
   const [versionId, setVersionId] = useState('');
   const [picked, setPicked] = useState<Stage>();
@@ -137,7 +139,7 @@ export function DeliveryFlow({ tracks, spaces, live, zh }: Props) {
           : rel.prodDeployedAt
             ? shortTime(rel.prodDeployedAt) + text(' 下发', ' applied')
             : null,
-        text('业务访问需另行验证', 'Verify app access separately'),
+        serviceSummary(space?serviceReports[space.id]:undefined,zh),
       ]
         .filter(Boolean)
         .join(' · '),

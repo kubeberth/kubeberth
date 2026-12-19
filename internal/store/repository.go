@@ -74,6 +74,7 @@ type Repository interface {
 	GetKubeconfigTokenByHash(ctx context.Context, tokenHash string) (*KubeconfigToken, error)
 	ListKubeconfigTokens(ctx context.Context, memberID, spaceID string) ([]*KubeconfigToken, error)
 	UpdateKubeconfigTokenPermissions(ctx context.Context, id string, perms Permissions) error
+	ReplaceKubeconfigToken(ctx context.Context, previous, next *KubeconfigToken) error
 	RevokeKubeconfigToken(ctx context.Context, id string) error
 	TouchKubeconfigToken(ctx context.Context, id string) error
 

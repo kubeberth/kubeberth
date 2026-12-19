@@ -25,10 +25,10 @@ const CurrentSchemaVersion = 1
 // SQLStore implements Repository over pure-Go embedded SQLite (default, CGO_ENABLED=0)
 // or external PostgreSQL / MySQL for enterprise production scale.
 type SQLStore struct {
-	db         *sql.DB
-	driver     string // sqlite | postgres | mysql
+	db           *sql.DB
+	driver       string // sqlite | postgres | mysql
 	operationDSN string // Original SQLite DSN for file URI and memory lock scope.
-	sqlitePath string // non-empty for on-disk SQLite files (used for automatic pre-upgrade backups)
+	sqlitePath   string // non-empty for on-disk SQLite files (used for automatic pre-upgrade backups)
 }
 
 func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
@@ -992,25 +992,18 @@ func (s *SQLStore) ListBuilds(ctx context.Context, spaceID string) ([]*BuildReco
 
 // --- Kubeconfig Tokens ---
 
+const insertGrant = `INSERT INTO kb_tokens (id, token_hash, member_id, space_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+
 func (s *SQLStore) CreateKubeconfigToken(ctx context.Context, t *KubeconfigToken) error {
 	t.CreatedAt = time.Now().UTC()
-	_, err := s.exec(ctx, `INSERT INTO kb_tokens (id, token_hash, member_id, space_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+	_, err := s.exec(ctx, insertGrant,
 		t.ID, t.TokenHash, t.MemberID, t.SpaceID, mustJSON(t), t.CreatedAt.Format(time.RFC3339Nano))
 	return err
 }
 
 func (s *SQLStore) GetKubeconfigToken(ctx context.Context, id string) (*KubeconfigToken, error) {
-	var raw, hash string
-	if err := s.queryRow(ctx, `SELECT payload, token_hash FROM kb_tokens WHERE id=?`, id).Scan(&raw, &hash); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-	var t KubeconfigToken
-	_ = json.Unmarshal([]byte(raw), &t)
-	t.TokenHash = hash
-	return &t, nil
+	t, _, err := s.grantSnapshot(ctx, id)
+	return t, err
 }
 
 func (s *SQLStore) GetKubeconfigTokenByHash(ctx context.Context, tokenHash string) (*KubeconfigToken, error) {
@@ -1061,34 +1054,26 @@ func (s *SQLStore) ListKubeconfigTokens(ctx context.Context, memberID, spaceID s
 }
 
 func (s *SQLStore) UpdateKubeconfigTokenPermissions(ctx context.Context, id string, perms Permissions) error {
-	t, err := s.GetKubeconfigToken(ctx, id)
-	if err != nil {
-		return err
-	}
-	t.Permissions = perms
-	_, err = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
-	return err
-}
-
-func (s *SQLStore) RevokeKubeconfigToken(ctx context.Context, id string) error {
-	t, err := s.GetKubeconfigToken(ctx, id)
-	if err != nil {
-		return err
-	}
-	t.Revoked = true
-	_, err = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
-	return err
-}
-
-func (s *SQLStore) TouchKubeconfigToken(ctx context.Context, id string) error {
-	t, err := s.GetKubeconfigToken(ctx, id)
-	if err != nil {
+	return s.updateGrant(ctx, id, func(g *KubeconfigToken) error {
+		if g.Revoked || g.ExpiredAt(time.Now()) {
+			return ErrConflict
+		}
+		g.Permissions = perms
 		return nil
-	}
-	now := time.Now().UTC()
-	t.LastUsedAt = &now
-	_, _ = s.exec(ctx, `UPDATE kb_tokens SET payload=? WHERE id=?`, mustJSON(t), id)
-	return nil
+	})
+}
+func (s *SQLStore) RevokeKubeconfigToken(ctx context.Context, id string) error {
+	return s.updateGrant(ctx, id, func(g *KubeconfigToken) error { g.Revoked = true; return nil })
+}
+func (s *SQLStore) TouchKubeconfigToken(ctx context.Context, id string) error {
+	return s.updateGrant(ctx, id, func(g *KubeconfigToken) error {
+		if g.Revoked || g.ExpiredAt(time.Now()) {
+			return ErrConflict
+		}
+		now := time.Now().UTC()
+		g.LastUsedAt = &now
+		return nil
+	})
 }
 
 // --- Resource Requests ---

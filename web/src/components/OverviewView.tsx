@@ -220,8 +220,8 @@ function Activity({
         <div className="kb-event-list">
           {(onlyBlocked ? blocked : entries).map((ev) => {
             const outcome = auditOutcome(ev, zh);
-            const verb = zh ? verbLabels[ev.verb] || shortLabel(ev.verb) : shortLabel(ev.verb);
-            const resource = zh ? resourceLabels[ev.resource] || shortLabel(ev.resource) : shortLabel(ev.resource);
+            const verb = zh ? verbLabels[ev.verb] || shortLabel(ev.verb) : ev.verb==='verify_service'?'Verify':shortLabel(ev.verb);
+            const resource = zh ? resourceLabels[ev.resource?.toLowerCase()] || shortLabel(ev.resource) : shortLabel(ev.resource);
             const target = ev.name ? shortLabel(ev.name) : '';
             const params = new URLSearchParams();
             if (ev.spaceId) params.set('space', ev.spaceId);
@@ -312,7 +312,7 @@ export function OverviewView({
   );
   const tracks = tracksForScope(data.tracks || [], scoped, Boolean(selectedClusterId));
   const pending = pendingForScope(pendingRequests, selectedClusterId);
-  const issues = buildReminders(production, tracks, data.live, selected, data.gateways, zh, admin);
+  const issues = buildReminders(production, tracks, data.live, selected, data.gateways, zh, admin, data.serviceReports);
   const summary = (n: number, cn: string, en: string) =>
     zh ? n + ' 个' + cn : n + ' ' + en + (n === 1 ? '' : 's');
   return (
@@ -368,7 +368,7 @@ export function OverviewView({
             </a>
           </div>
         ) : tracks.length ? (
-          <DeliveryFlow key={data.key} tracks={tracks} spaces={spaces} live={data.live} zh={zh} />
+          <DeliveryFlow key={data.key} tracks={tracks} spaces={spaces} live={data.live} serviceReports={data.serviceReports} zh={zh} />
         ) : (
           <SpacesWithoutTracks zh={zh} spaces={scoped} onGuide={onGuide} admin={admin} />
         )}

@@ -238,6 +238,10 @@ type BuildRecord struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
+func (grant *KubeconfigToken) ExpiredAt(at time.Time) bool {
+	return grant == nil || (grant.ExpiresAt != nil && !at.Before(*grant.ExpiresAt))
+}
+
 type KubeconfigToken struct {
 	ID          string      `json:"id"`
 	Name        string      `json:"name"`
@@ -480,28 +484,29 @@ type ReleaseTrack struct {
 
 // AppRelease is an immutable, image-locked application version cut from a Dev Space and promoted across Test & Prod.
 type AppRelease struct {
-	ID                    string     `json:"id"`
-	TrackID               string     `json:"trackId"`
-	TrackName             string     `json:"trackName,omitempty"`
-	TeamID                string     `json:"teamId,omitempty"`
-	Version               string     `json:"version"` // e.g. v1.0.0
-	Notes                 string     `json:"notes,omitempty"`
-	ManifestYAML          string     `json:"manifestYaml,omitempty"`
-	Images                []string   `json:"images,omitempty"`
-	Resources             []string   `json:"resources,omitempty"` // e.g. ["Deployment/order-web", "Service/order-web"]
-	HasMigration          bool       `json:"hasMigration"`
-	CurrentStage          string     `json:"currentStage"` // dev | test | prod
-	TestStatus            string     `json:"testStatus"`   // pending | deployed | verified | failed
-	TestVerifiedBy        string     `json:"testVerifiedBy,omitempty"`
-	TestVerifiedAt        *time.Time `json:"testVerifiedAt,omitempty"`
-	ProdStatus            string     `json:"prodStatus"` // pending | approval_pending | deployed | rolled_back | failed
-	ProdApprovalRequestID string     `json:"prodApprovalRequestId,omitempty"`
-	ProdPreSnapshotID     string     `json:"prodPreSnapshotId,omitempty"`
-	ProdDeployedBy        string     `json:"prodDeployedBy,omitempty"`
-	ProdDeployedAt        *time.Time `json:"prodDeployedAt,omitempty"`
-	CreatedBy             string     `json:"createdBy"`
-	CreatedAt             time.Time  `json:"createdAt"`
-	UpdatedAt             time.Time  `json:"updatedAt"`
+	ID                     string     `json:"id"`
+	TrackID                string     `json:"trackId"`
+	TrackName              string     `json:"trackName,omitempty"`
+	TeamID                 string     `json:"teamId,omitempty"`
+	Version                string     `json:"version"` // e.g. v1.0.0
+	Notes                  string     `json:"notes,omitempty"`
+	ManifestYAML           string     `json:"manifestYaml,omitempty"`
+	Images                 []string   `json:"images,omitempty"`
+	Resources              []string   `json:"resources,omitempty"` // e.g. ["Deployment/order-web", "Service/order-web"]
+	HasMigration           bool       `json:"hasMigration"`
+	CurrentStage           string     `json:"currentStage"` // dev | test | prod
+	TestStatus             string     `json:"testStatus"`   // pending | deployed | verified | failed
+	TestDeploymentRevision string     `json:"testDeploymentRevision,omitempty"`
+	TestVerifiedBy         string     `json:"testVerifiedBy,omitempty"`
+	TestVerifiedAt         *time.Time `json:"testVerifiedAt,omitempty"`
+	ProdStatus             string     `json:"prodStatus"` // pending | approval_pending | deployed | rolled_back | failed
+	ProdApprovalRequestID  string     `json:"prodApprovalRequestId,omitempty"`
+	ProdPreSnapshotID      string     `json:"prodPreSnapshotId,omitempty"`
+	ProdDeployedBy         string     `json:"prodDeployedBy,omitempty"`
+	ProdDeployedAt         *time.Time `json:"prodDeployedAt,omitempty"`
+	CreatedBy              string     `json:"createdBy"`
+	CreatedAt              time.Time  `json:"createdAt"`
+	UpdatedAt              time.Time  `json:"updatedAt"`
 }
 
 // --- v0.3.0 Module B: 100-Person Scale Cold Start (Space Templates, Team Invites, Self-Service Portal & SSO) ---

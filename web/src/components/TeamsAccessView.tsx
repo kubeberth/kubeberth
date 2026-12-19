@@ -357,6 +357,7 @@ export const TeamsAccessView: React.FC<Props> = ({
   };
 
   const handleRotate = async (id: string) => {
+    if (!confirm(zh ? '轮换后旧接入包将失效。请保存新接入包并更新客户端配置。确认轮换？' : 'Rotate access? This invalidates the previous pack. Save the new pack and update your client.')) return;
     setRotatingId(id);
     try {
       const res = await api.rotateToken(id, 30);
@@ -386,15 +387,27 @@ export const TeamsAccessView: React.FC<Props> = ({
 
   const handleRevoke = async (id: string) => {
     if (!confirm(zh ? '确认撤销这项接入授权？该成员的账号和其他授权不受影响。' : 'Revoke this access grant? The account and other grants will be unaffected.')) return;
-    await api.revokeToken(id);
-    await load();
+    try {
+      const result = await api.revokeToken(id);
+      if (result.rbacCleanupPending) alert(zh
+        ? '平台授权已撤销。集群权限清理未完成，请管理员核对该空间的角色和角色绑定。'
+        : 'Access revoked. An administrator should check remaining Roles and RoleBindings in the namespace.');
+    } catch {
+      alert(zh ? '未能确认撤销结果，请刷新并核对授权状态。' : 'Revocation was not confirmed. Refresh and check the grant.');
+    } finally {
+      await load();
+    }
   };
 
   const handleOffboard = async (m: Member) => {
-    if (!confirm(`@${m.username} · ${t.scale.offboardConfirm}`)) return;
+    const question = m.disabled ? (zh ? '重新清理该账号遗留的会话和授权？' : 'Retry cleanup of remaining sessions and grants?') : t.scale.offboardConfirm;
+    if (!confirm(`@${m.username} · ${question}`)) return;
     try {
       const res = await api.offboardMember(m.id);
-      alert(zh
+      if (res.cleanupPending) alert(zh
+        ? '账号已停用。部分会话、授权或集群权限尚未完成清理，请管理员复查后重试清理。'
+        : 'Account disabled. Check remaining sessions, access grants and cluster roles, then retry cleanup.');
+      else alert(zh
         ? `已停用 @${res.username} 的账号，撤销了 ${res.revokedTokens} 项接入授权。`
         : `Disabled @${res.username} and revoked ${res.revokedTokens} access grant(s).`);
       await load();
@@ -743,7 +756,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                             )}
                             {tk.permissions.allowSecrets ? (
                               <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 kb-mono text-[10px] whitespace-nowrap">
-                                {zh ? '明文读写 Secret' : 'RAW-SECRET'}
+                                {zh ? '访问密钥明文' : 'Plaintext secret access'}
                               </span>
                             ) : (
                               <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 kb-mono text-[10px] whitespace-nowrap">
@@ -778,7 +791,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                         <td data-label={t.common.actions} className="py-3 text-right whitespace-nowrap">
                           {!tk.revoked && (
                             <div className="inline-flex items-center gap-1">
-                              {target && (!production || (hasExtraPermissions && !isExpired(tk))) && (
+                              {target && !isExpired(tk) && (!production || hasExtraPermissions) && (
                                 <button
                                   onClick={() => {
                                     setEditingToken(tk);
@@ -871,7 +884,9 @@ export const TeamsAccessView: React.FC<Props> = ({
                     <td data-label={t.common.actions} className="py-3 text-right whitespace-nowrap">
                       {m.username !== 'admin' && (
                         <div className="inline-flex items-center gap-1">
-                          {!m.disabled && (
+                          {m.disabled ? (
+                            <button className="kb-btn-secondary text-xs" onClick={() => handleOffboard(m)}>{zh ? '重试清理' : 'Retry cleanup'}</button>
+                          ) : (
                             <button
                               onClick={() => handleOffboard(m)}
                               title={t.scale.offboard}

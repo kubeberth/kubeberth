@@ -76,11 +76,11 @@ func (h *Handler) authMiddleware(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid KubeBerth token"})
 			return
 		}
-		if tok.Revoked {
+		if tok == nil || tok.Revoked || !store.GrantMemberActive(r.Context(), h.store, tok) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "this KubeBerth token has been revoked"})
 			return
 		}
-		if tok.ExpiresAt != nil && time.Now().UTC().After(*tok.ExpiresAt) {
+		if tok.ExpiredAt(time.Now()) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "this KubeBerth token has expired"})
 			return
 		}

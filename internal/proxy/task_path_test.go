@@ -27,7 +27,9 @@ func TestKubectlTaskServerPath(t *testing.T) {
 	mgr := k8s.NewManager()
 	gotPath := ""
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveTestRBAC(w,r){return}
+		if serveTestRBAC(w, r) {
+			return
+		}
 		if r.Method == "GET" {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
@@ -50,6 +52,9 @@ func TestKubectlTaskServerPath(t *testing.T) {
 	defer upstream.Close()
 	_ = repo.CreateCluster(ctx, &store.Cluster{ID: "c", Status: "connected"})
 	_ = repo.CreateSpace(ctx, &store.Space{ID: "s", ClusterID: "c", TeamID: "a", Namespace: "ns-a"})
+	if err := repo.CreateMember(ctx, &store.Member{ID: "m", Username: "tester", TeamID: "a"}); err != nil {
+		t.Fatal(err)
+	}
 	_ = repo.CreateKubeconfigToken(ctx, &store.KubeconfigToken{ID: "cred", ClusterID: "c", SpaceID: "s", Namespace: "ns-a", TeamID: "a", MemberID: "m", Permissions: store.Permissions{AllowWrite: true}, TokenHash: ext.HashToken(t.Name())})
 	_ = mgr.RegisterRestConfig("c", &rest.Config{Host: upstream.URL})
 	router := chi.NewRouter()

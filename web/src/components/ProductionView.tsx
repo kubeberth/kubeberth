@@ -1,9 +1,11 @@
+import {ServiceChecks} from './ServiceChecks';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { lastProductionRun, shortTime, stageStatus } from './workbench';
 import { Activity, ArrowRight, GitBranch, ShieldCheck, AlertTriangle, ArrowLeft, Box, History, RefreshCw, RotateCcw } from 'lucide-react';
 import {
   api,
   ProductionChange,
+  ProductionStatus,
   ProductionWorkload,
   ReleaseTrack,
   ResourceItem,
@@ -280,6 +282,7 @@ interface DetailProps {
 function ProductionSpace({ space, tracks, initialView, canExecute, refresh, update }: DetailProps) {
   const zh = useI18n().lang === 'zh';
   const [items, setItems] = useState<ProductionWorkload[]>([]);
+  const [report,setReport]=useState<ProductionStatus>();
   const [sample, setSample] = useState('');
   const [err, setErr] = useState('');
   const [tab, setTab] = useState(
@@ -299,6 +302,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
       const res = await api.productionWorkloads(space.id);
       if (n !== seq.current) return;
       setItems(res.items || []);
+      setReport(res);
       setSample(res.sampledAt);
       setErr('');
       return res.items;
@@ -306,6 +310,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
       if (n === seq.current) {
         setErr(productionMessage(e, zh));
         setItems([]);
+        setReport(undefined);
         setSample('');
       }
     }
@@ -421,7 +426,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
               </p>
             )}
             <p className="text-slate-600 dark:text-zinc-300">
-              {zh ? '业务访问未验证' : 'Business availability unverified'} ·{' '}
+              {zh ? '按服务查看业务验证记录' : 'Review verification per service'} ·{' '}
               {topology
                 ? (zh ? '访问入口 ' : 'Routes ') + entries.length
                 : zh
@@ -484,6 +489,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
       )}
       {tab === 'runtime' && (
         <>
+          {report && <ServiceChecks report={report} space={space} tracks={tracks} canExecute={canExecute} update={update} diagnose={()=>setTab('diagnosis')}/> }
           <div className="flex justify-between gap-2 items-center flex-wrap">
             <h2 className="font-semibold">{zh ? '生产工作负载' : 'Production workloads'}</h2>
             <span className="text-xs text-slate-600 dark:text-zinc-300">
