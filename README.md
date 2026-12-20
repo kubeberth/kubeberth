@@ -1,10 +1,10 @@
 # KubeBerth
 
-[0.1 测试版 · v0.1.0-beta.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1)　建议先在独立开发环境试用。当前没有正式版。
+[0.1 测试版 2 · v0.1.0-beta.2](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2)　建议先在独立开发环境试用。当前没有正式版。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
-无需授予集群管理员权限，Codex、Claude Code 等编程智能体就能在指定的 Kubernetes 空间内部署应用、申请资源和检查结果。团队可审批生产发布，追溯经 KubeBerth 执行的变更。
+开发者可以让 Codex 等 AI Agent 在指定空间部署应用、申请资源和检查结果，无需交出集群管理员权限。团队可审批生产发布，追溯经 KubeBerth 执行的变更。
 
 [官网](https://kubeberth.github.io/) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [国内安装](https://kubeberth.github.io/guide/china-install) · [生产应用](https://kubeberth.github.io/guide/production) · [English](#english)
 
@@ -23,7 +23,7 @@
 
 [观看中文演练 · 2:55](https://kubeberth.github.io/experience#demo-film) · [示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [路线图](./ROADMAP.md#路线图)
 
-视频回放了隔离环境中的 Codex 工具调用与团队审批操作，包含开发版的就绪复核和业务验证记录。当前下载版本的覆盖范围见 [Beta 1 实机记录](https://kubeberth.github.io/guide/field-test)。
+视频使用 Beta 2 的开发构建，回放 Codex 申请存储、部署订单服务和团队恢复配置的过程。Beta 2 增加了 MCP 调用审计、授权轮换保护、测试就绪复核和生产服务验证记录。[版本说明](https://kubeberth.github.io/guide/changelog#beta-2) · [实机验证](https://kubeberth.github.io/guide/field-test)
 
 [模拟审批流程](https://kubeberth.github.io/#demo) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy)
 
@@ -44,19 +44,19 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机试用
 
-下载 [CNB 国内测试版](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.1) 或 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载 [CNB 国内测试版](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.2) 或 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 
 ```bash
-curl -fsSL https://kubeberth.github.io/install.sh -o install.sh
-(printf '%s  install.sh\n' 7e51943d20290f48226dab950bfc009a142eb05e2508aedbe13ea222f4dbca2b | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.2/install.sh -o install.sh &&
+(printf '%s  install.sh\n' 20b5f4d2cfd09c68613c6fcb5124f3eb6b32eecef3204cee23b418fd6ddaa403 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.1 sh ./install.sh
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.2 sh ./install.sh &&
+"$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
-kubeberth version
 ```
 
-示例固定安装 v0.1.0-beta.1。请先按[安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 PATH 中。
+示例固定安装 v0.1.0-beta.2。请先按[安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 PATH 中。
 
 先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
 
@@ -93,20 +93,20 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 **Kubernetes governance and application delivery for AI agents**
 
-Our first public beta is v0.1.0-beta.1. We recommend using a dedicated development environment. There is no stable release yet.
+The current public beta is v0.1.0-beta.2. We recommend using a dedicated development environment. There is no stable release yet.
 
 Give developers a scoped way to deploy in development, request resources and resume work after approval. Coding agents can check scope with MCP and deploy via authorized kubectl without cluster administrator credentials. The management console lets people review releases, inspect runtime state and manage production changes.
 
 - If direct storage creation is blocked, request a managed volume. Poll the request, mount the approved claim, then verify binding and application health.
-- In v0.1.0-beta.1, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
+- In v0.1.0-beta.2, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
 - Test with an isolated cluster and review permissions before handling sensitive workloads. Configuration restores exclude persistent data, databases, secrets and routes.
 - Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space. They cannot prove who authored a prompt.
 
 [Watch the English demo · 2:29](https://kubeberth.github.io/en/experience#demo-film) · [Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Roadmap](./ROADMAP.md)
 
-The film replays Codex calls and human approvals from an isolated trial. It includes development-build checks for readiness and operator verification. See [Beta 1 field test results](https://kubeberth.github.io/en/guide/field-test) for the current download.
+The film uses a development build of Beta 2. It shows how Codex requested storage and deployed Order Desk, and how operators restored service. Beta 2 adds MCP call auditing, safer grant rotation, test readiness checks and production service verification records. [Release notes](https://kubeberth.github.io/en/guide/changelog#beta-2) · [Field tests](https://kubeberth.github.io/en/guide/field-test)
 
-[First deployment](https://kubeberth.github.io/en/guide/first-deployment) · [Installation](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Deployment checks](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v0.1.0-beta.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.1) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.1)
+[First deployment](https://kubeberth.github.io/en/guide/first-deployment) · [Installation](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Deployment checks](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v0.1.0-beta.2](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.2)
 
 ## License
 

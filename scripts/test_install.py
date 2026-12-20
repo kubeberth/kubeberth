@@ -92,8 +92,40 @@ class InstallerTests(unittest.TestCase):
         if not success: self.assertEqual((self.install/'kubeberth').read_bytes(),b'old installation')
         return result
 
+    def test_first_install_creates_missing_user_directories(self):
+        refused = self.bin / 'sudo'
+        refused.write_text('#!/bin/sh\nexit 70\n')
+        refused.chmod(0o755)
+        for n, script in enumerate(INSTALLERS):
+            with self.subTest(script=script):
+                destination = self.base / ('personal path ' + str(n)) / '.local' / 'bin'
+                self.run_script(script, KUBEBERTH_INSTALL_DIR=str(destination))
+                binary = destination / 'kubeberth'
+                self.assertTrue(binary.read_bytes().startswith(b'\x7fELF'))
+                self.assertTrue(os.access(binary, os.X_OK))
+                self.assertEqual(list(destination.iterdir()), [binary])
+
+    def test_invalid_install_path_is_rejected_without_sudo(self):
+        marker = self.base / 'elevated'
+        refused = self.bin / 'sudo'
+        refused.write_text('#!/bin/sh\ntouch "$SUDO_MARKER"\nexit 70\n')
+        refused.chmod(0o755)
+        self.env['SUDO_MARKER'] = str(marker)
+        file_path = self.base / 'ordinary-file'
+        file_path.write_text('retain')
+        parent = self.base / 'parent'
+        child = parent / 'kubeberth'
+        child.mkdir(parents=True)
+        for script in INSTALLERS:
+            for dest in (file_path, parent):
+                with self.subTest(script=script, target=dest):
+                    self.run_script(script, success=False, KUBEBERTH_INSTALL_DIR=str(dest))
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(file_path.read_text(), 'retain')
+                    self.assertEqual(list(child.iterdir()), [])
+
     def test_beta_default_uses_the_published_tag(self):
-        tag = 'v0.1.0-beta.1'
+        tag = 'v0.1.0-beta.2'
         self.env.pop('KUBEBERTH_VERSION', None)
         for script in INSTALLERS:
             for scenario, settings, expected in (

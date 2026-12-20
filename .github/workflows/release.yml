@@ -37,6 +37,12 @@ jobs:
           mkdir -p internal/server/ui/dist
           cp -R web/dist/* internal/server/ui/dist/
 
+      - name: Check workbench behavior
+        run: node --experimental-strip-types --test web/tests/workbench.test.mjs
+
+      - name: Verify installer and offline bundle
+        run: python3 -B scripts/test_install.py
+
       - name: Build Go Packages (CGO_ENABLED=0)
         run: CGO_ENABLED=0 go build ./...
 

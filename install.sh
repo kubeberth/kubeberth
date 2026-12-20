@@ -5,7 +5,7 @@ set -eu
 
 REPO="${KUBEBERTH_REPO:-kubeberth/kubeberth}"
 # The beta is deliberately pinned. An explicit "latest" still means a stable release.
-VERSION="${KUBEBERTH_VERSION:-v0.1.0-beta.1}"
+VERSION="${KUBEBERTH_VERSION:-v0.1.0-beta.2}"
 INSTALL_DIR="${KUBEBERTH_INSTALL_DIR:-/usr/local/bin}"
 RELEASE_BASE="${KUBEBERTH_RELEASE_BASE:-}"
 GH_PROXY="${GH_PROXY:-}"
@@ -212,6 +212,15 @@ if [ -n "$DOWNLOAD_DIR" ]; then
   echo 'Verified release files downloaded. No host installation performed.'
   exit 0
 fi
+# Create a missing user-writable destination without prompting for elevation.
+case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
+if [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; then
+  fail 'Install path exists and is not a directory'
+fi
+if [ ! -d "$INSTALL_DIR" ]; then
+  mkdir -p "$INSTALL_DIR" 2>/dev/null || :
+fi
+[ ! -d "$INSTALL_DIR/kubeberth" ] || fail 'A directory occupies the target binary path'
 # Stage on the destination filesystem, then atomically rename over the old binary.
 if [ -d "$INSTALL_DIR" ] && [ -w "$INSTALL_DIR" ]; then
   STAGED="$(mktemp "$INSTALL_DIR/.kubeberth.XXXXXX")"
@@ -224,6 +233,7 @@ else
   sudo sh -c '
     set -eu
     mkdir -p "$1"
+    [ ! -d "$1/kubeberth" ] || exit 1
     stage=$(mktemp "$1/.kubeberth.XXXXXX")
     trap '\''rm -f "$stage"'\'' 0
     cp "$2" "$stage"
