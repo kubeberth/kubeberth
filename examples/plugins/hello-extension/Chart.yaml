@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hello-extension
+description: Standalone third-party KubeBerth UI extension starter (Space Tab + Sidebar)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

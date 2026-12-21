@@ -49,6 +49,8 @@ import { ArrowRight, Search } from 'lucide-react';
 import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
+import type { MarketInstall } from '../market';
+import { MarketExtensionFrame } from './MarketExtensionFrame';
 
 interface Props {
   canExecute: boolean;
@@ -56,6 +58,7 @@ interface Props {
   clusters: Cluster[];
   teams: Team[];
   plugins: Plugin[];
+  marketInstalls?: MarketInstall[];
   registries: RegistryConfig[];
   initialSpaceId?: string;
   routeSpaceId?: string;
@@ -70,6 +73,7 @@ export const SpacesView: React.FC<Props> = ({
   clusters,
   teams,
   plugins,
+  marketInstalls = [],
   registries,
   initialSpaceId,
   routeSpaceId,
@@ -704,6 +708,35 @@ export const SpacesView: React.FC<Props> = ({
               </button>
             );
           })}
+          {marketInstalls
+            .filter((inst) => inst.extensionEnabled && inst.spaceId === activeSpace.id)
+            .flatMap((inst) =>
+              (inst.pages || [])
+                .map((p, idx) => ({ inst, p, idx }))
+                .filter(({ p }) => p.slot === 'space-tab')
+            )
+            .map(({ inst, p, idx }) => {
+              const tid = `market-ext:${inst.id}:${idx}`;
+              const active = spaceTab === tid;
+              return (
+                <button
+                  key={tid}
+                  onClick={() => setSpaceTab(tid)}
+                  className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                    active ? 'text-indigo-700 dark:text-white' : 'text-slate-600 dark:text-zinc-400'
+                  }`}
+                >
+                  {active && (
+                    <motion.div
+                      layoutId="space-wb-tab"
+                      className="absolute inset-0 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/70 dark:border-indigo-400/30"
+                    />
+                  )}
+                  <Puzzle className="w-3.5 h-3.5 relative z-10 text-indigo-500" />
+                  <span className="relative z-10">{p.title || inst.displayName}</span>
+                </button>
+              );
+            })}
         </div>
 
         {/* Tab 1: React Flow Animated Particle Topology + Live Resources */}
@@ -1159,6 +1192,15 @@ export const SpacesView: React.FC<Props> = ({
               />
             </div>
           );
+        })()}
+
+        {/* Installed Market Extension Space Tab (Sandboxed K8s Service Reverse Proxy) */}
+        {spaceTab.startsWith('market-ext:') && (() => {
+          const [, instId, rawIdx] = spaceTab.split(':');
+          const idx = Number(rawIdx);
+          const inst = marketInstalls.find((m) => m.id === instId && m.spaceId === activeSpace.id && m.extensionEnabled);
+          if (!inst || Number.isNaN(idx)) return null;
+          return <MarketExtensionFrame install={inst} pageIdx={idx} heightClass="h-[560px]" />;
         })()}
 
         {/* One-Click Diagnostics Modal */}

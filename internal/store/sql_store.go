@@ -20,7 +20,7 @@ import (
 // CurrentSchemaVersion is the monotonically increasing database schema version supported
 // by this KubeBerth binary. Opening a database created by a newer schema version fails fast
 // to prevent silent data corruption on accidental binary downgrade.
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // SQLStore implements Repository over pure-Go embedded SQLite (default, CGO_ENABLED=0)
 // or external PostgreSQL / MySQL for enterprise production scale.
@@ -225,6 +225,7 @@ func (s *SQLStore) migrate() error {
 	textType := "TEXT"
 	blobType := "BLOB"
 	autoInc := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	marketCollation := ""
 	if s.driver == "postgres" {
 		blobType = "BYTEA"
 		autoInc = "BIGSERIAL PRIMARY KEY"
@@ -232,6 +233,8 @@ func (s *SQLStore) migrate() error {
 		textType = "LONGTEXT"
 		blobType = "LONGBLOB"
 		autoInc = "BIGINT PRIMARY KEY AUTO_INCREMENT"
+		// Version identifiers, including SemVer prerelease labels, are case-sensitive.
+		marketCollation = " DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
 	}
 
 	stmts := []string{
@@ -322,6 +325,27 @@ func (s *SQLStore) migrate() error {
 			archive_bytes %s,
 			created_at VARCHAR(64) NOT NULL
 		)`, textType, blobType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_market_versions (
+			id VARCHAR(128) PRIMARY KEY,
+			team_id VARCHAR(128) NOT NULL,
+			name VARCHAR(255) NOT NULL,
+			version VARCHAR(255) NOT NULL,
+			revision BIGINT NOT NULL,
+			payload %s NOT NULL,
+			archive_bytes %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			UNIQUE (team_id, name, version)
+		)%s`, textType, blobType, marketCollation),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_market_installs (
+			id VARCHAR(128) PRIMARY KEY,
+			space_id VARCHAR(128) NOT NULL,
+			cluster_id VARCHAR(128) NOT NULL,
+			release_name VARCHAR(255) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL,
+			UNIQUE (space_id, release_name)
+		)%s`, textType, marketCollation),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_attributions (
 			attr_key VARCHAR(512) PRIMARY KEY,
 			cluster_id VARCHAR(128) NOT NULL,
@@ -416,6 +440,15 @@ func (s *SQLStore) migrate() error {
 			1, "v1.0.1-baseline-schema", time.Now().UTC().Format(time.RFC3339),
 		); err != nil && !isUniqueErr(err) {
 			return fmt.Errorf("record schema migration v1: %w", err)
+		}
+	}
+	if curVer < 2 {
+		// Existing Charts have no market owner or review. Keep them out of the market.
+		if _, err := s.exec(context.Background(),
+			`INSERT INTO kb_schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+			2, "private-market-versions", time.Now().UTC().Format(time.RFC3339),
+		); err != nil && !isUniqueErr(err) {
+			return fmt.Errorf("record schema migration v2: %w", err)
 		}
 	}
 	return nil

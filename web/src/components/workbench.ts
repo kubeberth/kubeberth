@@ -241,7 +241,7 @@ export function buildReminders(
             c.name +
             (failed || check === 'unavailable' ? '' : text(' · 未发现网关或网关类', ' · Gateway or class missing')),
           action: failed ? text('检查连接', 'Check connection') : text('检查网关', 'Check gateway'),
-          href: failed ? '#/clusters' : '#/plugins?cluster=' + encodeURIComponent(c.id),
+          href: failed ? '#/clusters' : '#/clusters/components?cluster=' + encodeURIComponent(c.id),
         });
     }
   return issues.sort((a, b) => Number(b.tone === 'danger') - Number(a.tone === 'danger'));

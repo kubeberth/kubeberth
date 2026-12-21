@@ -749,7 +749,10 @@ export interface PluginCatalogEntry {
   targetNamespace?: string;
   configSchema?: PluginConfigField[];
   packageUrl?: string;
+  sha256?: string;
   sizeBytes?: number;
+  builtin?: boolean;
+  source?: string;
 }
 
 export interface PluginCatalogSource {
@@ -769,7 +772,7 @@ export interface PortalMeResponse {
   mcpUrl: string;
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('kb_token');
   const headers: Record<string, string> = {
     ...(init?.headers as Record<string, string>),
@@ -801,6 +804,21 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     throw Object.assign(new Error(data?.error || `HTTP ${resp.status}`), { status: resp.status });
   }
   return data as T;
+}
+
+export async function downloadMarketVersion(id: string, fileName: string): Promise<void> {
+  const token = localStorage.getItem('kb_token');
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`/api/v1/market/versions/${encodeURIComponent(id)}/download`, {
+    headers, credentials: 'include', cache: 'no-store',
+  });
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 export interface GovernanceResources {
@@ -1251,14 +1269,15 @@ export const api = {
     }>('/plugins/catalog'),
   updatePluginCatalogSource: (body: { indexUrl?: string; authToken?: string; useChinaMirror?: boolean }) =>
     req<PluginCatalogSource>('/plugins/catalog/source', { method: 'PUT', body: JSON.stringify(body) }),
-  installCatalogPlugin: (body: { pluginId: string; clusterId?: string; config?: Record<string, string>; useChinaMirror?: boolean }) =>
+  installCatalogPlugin: (body: { targetScope: 'cluster' | 'platform'; pluginId: string; source?: string; clusterId?: string; config?: Record<string, string>; useChinaMirror?: boolean }) =>
     req<{ plugin: Plugin; installMode: string; version: string; appliedResources: string[]; autoRegisteredRegistry?: string }>(
       '/plugins/install-catalog',
       { method: 'POST', body: JSON.stringify(body) }
     ),
-  installPluginTGZ: async (file: File, opts: { clusterId?: string; useChinaMirror?: boolean; config?: Record<string, string> }) => {
+  installPluginTGZ: async (file: File, opts: { targetScope: 'cluster' | 'platform'; clusterId?: string; useChinaMirror?: boolean; config?: Record<string, string> }) => {
     const fd = new FormData();
     fd.append('file', file);
+    fd.append('targetScope', opts.targetScope);
     if (opts.clusterId) fd.append('clusterId', opts.clusterId);
     fd.append('useChinaMirror', opts.useChinaMirror === false ? 'false' : 'true');
     if (opts.config) fd.append('config', JSON.stringify(opts.config));

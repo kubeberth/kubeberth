@@ -385,13 +385,13 @@ export const ResourcePoolsView: React.FC<Props> = ({
       {/* Gateway API routes */}
       {current?.tab === 'routes' && !current.failed && (
         <div className="space-y-4">
-          {activeCluster && !activeCluster.poolConfig?.gatewayPlugin && (
+          {activeCluster && (!activeCluster.poolConfig?.gatewayPlugin || activeCluster.poolConfig.gatewayPlugin === 'none') && (
             <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 {t.approvals.gatewayWarning}
               </div>
-              <button onClick={() => onNavigate('plugins')} className="kb-btn-primary py-1.5 px-3 text-xs">
+              <button onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))} className="kb-btn-primary py-1.5 px-3 text-xs">
                 {t.approvals.goEnableGateway}
               </button>
             </div>

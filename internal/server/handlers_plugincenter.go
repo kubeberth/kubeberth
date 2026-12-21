@@ -56,15 +56,12 @@ func (s *Server) handlePluginCatalog(w http.ResponseWriter, r *http.Request) {
 	errStr := ""
 	if fetchErr != nil {
 		errStr = fetchErr.Error()
-		idx = &plugincenter.PluginIndex{
-			APIVersion: "kubeberth.io/v1alpha1",
-			Repository: "https://github.com/kubeberth/plugins",
-			Plugins:    []plugincenter.PluginCatalogEntry{},
-		}
+		idx = nil
 	}
+	merged := plugincenter.MergeCatalogWithBuiltins(idx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source":          src,
-		"index":           idx,
+		"index":           merged,
 		"fetchError":      errStr,
 		"installedByName": installedByName,
 	})
@@ -109,6 +106,8 @@ func (s *Server) handleInstallCatalogPlugin(w http.ResponseWriter, r *http.Reque
 	}
 	var req struct {
 		PluginID       string            `json:"pluginId"`
+		Source         string            `json:"source"`
+		TargetScope    string            `json:"targetScope"`
 		ClusterID      string            `json:"clusterId"`
 		Config         map[string]string `json:"config"`
 		UseChinaMirror *bool             `json:"useChinaMirror"`
@@ -118,22 +117,6 @@ func (s *Server) handleInstallCatalogPlugin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	src := s.loadCatalogSource(r.Context())
-	idx, err := plugincenter.FetchIndex(r.Context(), src.IndexURL, src.AuthToken)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("fetch plugin catalog failed: %v", err))
-		return
-	}
-	var entry *plugincenter.PluginCatalogEntry
-	for i := range idx.Plugins {
-		if idx.Plugins[i].ID == req.PluginID || idx.Plugins[i].Name == req.PluginID {
-			entry = &idx.Plugins[i]
-			break
-		}
-	}
-	if entry == nil {
-		writeErr(w, http.StatusNotFound, fmt.Sprintf("plugin %q not found in catalog", req.PluginID))
-		return
-	}
 	useMirror := src.UseChinaMirror
 	if req.UseChinaMirror != nil {
 		useMirror = *req.UseChinaMirror
@@ -143,22 +126,62 @@ func (s *Server) handleInstallCatalogPlugin(w http.ResponseWriter, r *http.Reque
 	}
 
 	var parsed *plugincenter.ParsedPackage
-	if entry.PackageURL != "" {
-		tgzBytes, err := plugincenter.DownloadPackage(r.Context(), entry.PackageURL, src.AuthToken, entry.SHA256)
+	if req.Source == "builtin" {
+		pkg, ok, err := plugincenter.LoadBuiltinPackage(req.PluginID)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, fmt.Sprintf("download plugin package: %v", err))
+			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("load built-in plugin: %v", err))
 			return
 		}
-		parsed, err = plugincenter.ParseTGZ(tgzBytes)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("parse plugin package: %v", err))
+		if !ok {
+			writeErr(w, http.StatusNotFound, fmt.Sprintf("built-in plugin %q not found", req.PluginID))
 			return
 		}
+		parsed = pkg
 	} else {
-		parsed = &plugincenter.ParsedPackage{Entry: *entry, ManifestFiles: map[string]string{}}
+		remoteIdx, fetchErr := plugincenter.FetchIndex(r.Context(), src.IndexURL, src.AuthToken)
+		merged := plugincenter.MergeCatalogWithBuiltins(remoteIdx)
+		var entry *plugincenter.PluginCatalogEntry
+		for i := range merged.Plugins {
+			if merged.Plugins[i].ID == req.PluginID || merged.Plugins[i].Name == req.PluginID {
+				entry = &merged.Plugins[i]
+				break
+			}
+		}
+		if entry == nil {
+			if fetchErr != nil {
+				writeErr(w, http.StatusBadGateway, fmt.Sprintf("fetch plugin catalog failed: %v", fetchErr))
+				return
+			}
+			writeErr(w, http.StatusNotFound, fmt.Sprintf("plugin %q not found in catalog", req.PluginID))
+			return
+		}
+		if entry.Builtin {
+			pkg, _, err := plugincenter.LoadBuiltinPackage(entry.ID)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("load built-in plugin: %v", err))
+				return
+			}
+			parsed = pkg
+		} else if entry.PackageURL != "" {
+			tgzBytes, err := plugincenter.DownloadPackage(r.Context(), entry.PackageURL, src.AuthToken, entry.SHA256)
+			if err != nil {
+				writeErr(w, http.StatusBadGateway, fmt.Sprintf("download plugin package: %v", err))
+				return
+			}
+			parsed, err = plugincenter.ParseTGZ(tgzBytes)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("parse plugin package: %v", err))
+				return
+			}
+		} else {
+			parsed = &plugincenter.ParsedPackage{Entry: *entry, ManifestFiles: map[string]string{}}
+		}
+		if parsed.Entry.ID != entry.ID || parsed.Entry.Version != entry.Version || parsed.Entry.InstallMode != entry.InstallMode {
+			writeErr(w, http.StatusBadRequest, "package and selected catalog entry do not match")
+			return
+		}
 	}
-
-	res, err := s.installParsedPlugin(r.Context(), parsed, req.ClusterID, req.Config, useMirror)
+	res, err := s.installParsedPlugin(r.Context(), parsed, req.TargetScope, req.ClusterID, req.Config, useMirror)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -174,6 +197,7 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 	}
 	var (
 		tgzBytes       []byte
+		targetScope    string
 		clusterID      string
 		configMap      = map[string]string{}
 		useChinaMirror = true
@@ -197,6 +221,7 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		clusterID = strings.TrimSpace(r.FormValue("clusterId"))
+		targetScope = r.FormValue("targetScope")
 		if rawCfg := strings.TrimSpace(r.FormValue("config")); rawCfg != "" {
 			_ = json.Unmarshal([]byte(rawCfg), &configMap)
 		}
@@ -211,6 +236,7 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		clusterID = strings.TrimSpace(r.URL.Query().Get("clusterId"))
+		targetScope = r.URL.Query().Get("targetScope")
 		if r.URL.Query().Get("useChinaMirror") == "false" {
 			useChinaMirror = false
 		}
@@ -221,7 +247,7 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.installParsedPlugin(r.Context(), parsed, clusterID, configMap, useChinaMirror)
+	res, err := s.installParsedPlugin(r.Context(), parsed, targetScope, clusterID, configMap, useChinaMirror)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -232,6 +258,7 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 func (s *Server) installParsedPlugin(
 	ctx context.Context,
 	pkg *plugincenter.ParsedPackage,
+	targetScope string,
 	clusterID string,
 	cfg map[string]string,
 	useChinaMirror bool,
@@ -240,16 +267,48 @@ func (s *Server) installParsedPlugin(
 		cfg = map[string]string{}
 	}
 	entry := pkg.Entry
+	clusterID = strings.TrimSpace(clusterID)
+	switch entry.InstallMode {
+	case "k8s-manifest":
+		if clusterID == "" || (targetScope != "" && targetScope != "cluster") {
+			return nil, fmt.Errorf("install this component from an explicitly selected cluster")
+		}
+	case "webhook-config", "builtin-capability":
+		if targetScope != "" && targetScope != "platform" {
+			return nil, fmt.Errorf("install this package from extensions and integrations")
+		}
+		clusterID = ""
+		delete(cfg, "clusterId")
+	default:
+		return nil, fmt.Errorf("unsupported plugin install mode")
+	}
+	// Legacy installations have one record per name. Detect collisions before
+	// any writes to the cluster, even when two consoles submit at once.
+	release, err := store.LockResourceOperations(ctx, s.store, "legacy-plugin:"+entry.ID)
+	if err != nil {
+		return nil, fmt.Errorf("plugin installation in progress or lock unavailable")
+	}
+	defer release()
+	existing, err := s.store.ListPlugins(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("cannot verify current plugin registration")
+	}
+	var found *store.Plugin
+	for _, p := range existing {
+		if p.Name != entry.ID && p.Name != entry.Name {
+			continue
+		}
+		if found != nil || p.Config["installMode"] != entry.InstallMode ||
+			(entry.InstallMode == "k8s-manifest" && p.Config["clusterId"] != clusterID) {
+			return nil, fmt.Errorf("existing plugin has another or unknown target; check its registration first")
+		}
+		found = p
+	}
 	appliedResources := []string{}
 	autoRegisteredRegistry := ""
 
 	switch entry.InstallMode {
 	case "k8s-manifest":
-		if clusterID == "" {
-			if cls, err := s.store.ListClusters(ctx); err == nil && len(cls) > 0 {
-				clusterID = cls[0].ID
-			}
-		}
 		cl, err := s.store.GetCluster(ctx, clusterID)
 		if err != nil {
 			return nil, fmt.Errorf("target cluster %q not found for k8s-manifest plugin", clusterID)
@@ -376,15 +435,6 @@ func (s *Server) installParsedPlugin(
 	cfg["installMode"] = entry.InstallMode
 	if clusterID != "" {
 		cfg["clusterId"] = clusterID
-	}
-
-	existing, _ := s.store.ListPlugins(ctx, "")
-	var found *store.Plugin
-	for _, p := range existing {
-		if p.Name == entry.Name || p.Name == entry.ID {
-			found = p
-			break
-		}
 	}
 
 	displayName := entry.DisplayNameZh

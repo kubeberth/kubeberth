@@ -12,19 +12,22 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, BootstrapJobStatus, Cluster, ClusterPoolConfig } from '../api';
+import { api, BootstrapJobStatus, Cluster, ClusterPoolConfig, Plugin } from '../api';
 import { useI18n } from '../i18n';
 import { copyToClipboard } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
 
 interface Props {
   clusters: Cluster[];
+  plugins: Plugin[];
   onRefreshGlobal: () => void;
 }
 
-export const ClustersView: React.FC<Props> = ({ clusters, onRefreshGlobal }) => {
+export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlobal }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
+  const unmatched = plugins.filter(p => p.config?.installMode === 'k8s-manifest' &&
+    !clusters.some(c => c.id === p.config?.clusterId));
   const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
   const envLabel = (env: string) => (zh ? environments[env] || env : env) || (zh ? '未指定' : 'Unspecified');
   const statusLabels: Record<string, string> = { connected: '已连接', disconnected: '已断开', error: '连接异常', pending: '连接中' };
@@ -215,8 +218,8 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     <p>{c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin!=='none'
                       ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${gatewayLabels.get(c.poolConfig.gatewayPlugin) ?? c.poolConfig.gatewayPlugin}`
                       : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
-                    <a href={'#/plugins?cluster='+encodeURIComponent(c.id)} className="kb-text-link">
-                      {zh?'查看网关探测结果':'View gateway detection results'} →
+                    <a href={'#/clusters/components?cluster='+encodeURIComponent(c.id)} className="kb-text-link">
+                      {zh?'管理网关与集群组件':'Manage gateway and cluster components'} →
                     </a>
                   </div>
                   <div className="space-y-1">
@@ -290,6 +293,15 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
           );
         })}
       </div>
+
+      {unmatched.length > 0 && (
+        <details className="kb-card p-4 text-sm">
+          <summary className="cursor-pointer">{zh ? '未关联到可用集群的组件记录' : 'Component records without an available cluster'} ({unmatched.length})</summary>
+          {unmatched.map(p => <p className="mt-2 break-all" key={p.id}>
+            {p.displayName} · {p.config?.clusterId || (zh ? '未知集群' : 'Unknown cluster')} · {zh ? '只读' : 'Read only'}
+          </p>)}
+        </details>
+      )}
 
       {/* Pool, Gateway API & Tri-Color Approval Policy Modal */}
       {editingCluster && poolForm && (

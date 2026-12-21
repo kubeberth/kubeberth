@@ -22,6 +22,7 @@ import (
 	"github.com/kubeberth/kubeberth/internal/bundle"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/helm"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/server"
@@ -32,6 +33,9 @@ import (
 )
 
 func main() {
+	if helm.RunMarketWorker() {
+		return
+	}
 	rootCmd := &cobra.Command{
 		Use:   "kubeberth",
 		Short: "Kubernetes Governance for Coding Agents",

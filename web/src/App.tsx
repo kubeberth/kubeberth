@@ -18,11 +18,14 @@ import {
   Puzzle,
   Rocket,
   Server,
+  Store,
   Sun,
   Users,
   X,
 } from 'lucide-react';
 import { api, Cluster, Identity, Plugin, RegistryConfig, ResourceRequest, Space, Team } from './api';
+import { market, MarketInstall } from './market';
+import { MarketExtensionFrame } from './components/MarketExtensionFrame';
 import { I18nProvider, useI18n } from './i18n';
 import { ThemeProvider, useTheme } from './theme';
 import { LoginScreen } from './components/LoginScreen';
@@ -50,6 +53,7 @@ const TeamsAccessView = React.lazy(() =>
   import('./components/TeamsAccessView').then((m) => ({ default: m.TeamsAccessView }))
 );
 const PluginsView = React.lazy(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
+const MarketView = React.lazy(() => import('./components/MarketView').then((m) => ({ default: m.MarketView })));
 const HelmDeliveryView = React.lazy(() =>
   import('./components/HelmDeliveryView').then((m) => ({ default: m.HelmDeliveryView }))
 );
@@ -87,6 +91,7 @@ const VALID_TABS = new Set([
   'clusters',
   'teams',
   'plugins',
+  'market',
   'audit',
   'portal',
 ]);
@@ -109,7 +114,11 @@ function parseHashRoute(): {
   if (parts[0] === 'spaces' && parts[1]) {
     return { tab: 'spaces', spaceId: parts[1] };
   }
-  if (VALID_TABS.has(parts[0]) || parts[0]?.startsWith('plugin:')) {
+  // Historical dashboard links carried a cluster on the plugins route.
+  if (parts[0] === 'plugins' && params.has('cluster')) {
+    return { tab: 'clusters', panel: 'components', query: params };
+  }
+  if (VALID_TABS.has(parts[0]) || parts[0]?.startsWith('plugin:') || parts[0]?.startsWith('market-ext:')) {
     return { tab: parts[0], panel: parts[1], query: params };
   }
   return { tab: 'overview' };
@@ -128,6 +137,7 @@ function Shell() {
   const [user, setUser] = useState<Identity | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [serverVersion, setServerVersion] = useState('');
+  const [mode, setMode] = useState('control');
 
   const initRoute = useMemo(() => parseHashRoute(), []);
   const [route, setRoute] = useState(initRoute);
@@ -150,6 +160,7 @@ function Shell() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
+  const [marketInstalls, setMarketInstalls] = useState<MarketInstall[]>([]);
   const [registries, setRegistries] = useState<RegistryConfig[]>([]);
   const [pendingRequests, setPendingRequests] = useState<ResourceRequest[]>([]);
 
@@ -188,7 +199,10 @@ function Shell() {
     api
       .health()
       .then((res) => {
-        if (!cancelled) setServerVersion(res.version);
+        if (!cancelled) {
+          setServerVersion(res.version);
+          setMode(res.mode);
+        }
       })
       .catch(() => {
         // Keep the title unversioned while the service is unavailable.
@@ -204,18 +218,20 @@ function Shell() {
 
   const loadGlobal = React.useCallback(async () => {
     try {
-      const [cl, tm, sp, pl, rg, rq] = await Promise.all([
+      const [cl, tm, sp, pl, rg, rq, mi] = await Promise.all([
         api.listClusters(),
         api.listTeams(),
         api.listSpaces(),
         api.listPlugins(),
         api.listRegistries(),
         api.listRequests({ status: 'pending' }),
+        market.listInstalls({ enabledOnly: true }).catch(() => ({ items: [] })),
       ]);
       setClusters(cl.items || []);
       setTeams(tm.items || []);
       setSpaces(sp.items || []);
       setPlugins(pl.items || []);
+      setMarketInstalls(mi.items || []);
       setRegistries(rg.items || []);
       setPendingRequests(rq.items || []);
       setGlobalError(false);
@@ -228,6 +244,7 @@ function Shell() {
     (async () => {
       try {
         const res = await api.me();
+        setMode(res.mode);
         setUser(res.user);
         setServerVersion(res.version);
         if (['admin', 'ops', 'lead'].includes(res.user.role)) await loadGlobal();
@@ -274,6 +291,23 @@ function Shell() {
     () => plugins.filter((p) => p.enabled && (p.displayTier === 'global' || p.uiSlots?.includes('sidebar'))),
     [plugins]
   );
+  const sidebarMarketExtensions = useMemo(() => {
+    const out: { key: string; label: string; install: MarketInstall; pageIdx: number }[] = [];
+    for (const inst of marketInstalls) {
+      if (!inst.extensionEnabled || !inst.pages) continue;
+      inst.pages.forEach((p, idx) => {
+        if (p.slot === 'sidebar') {
+          out.push({
+            key: `market-ext:${inst.id}:${idx}`,
+            label: p.title || inst.displayName,
+            install: inst,
+            pageIdx: idx,
+          });
+        }
+      });
+    }
+    return out;
+  }, [marketInstalls]);
   const pinnedGlobalPlugins = globalPlugins.slice(0, 4);
   const overflowGlobalPlugins = globalPlugins.slice(4);
 
@@ -320,6 +354,7 @@ function Shell() {
     { id: 'production', label: lang === 'zh' ? '生产应用' : 'Production', icon: Box },
     { id: 'spaces', label: t.nav.spaces, icon: Layers },
     { id: 'releases', label: t.nav.releases, icon: Rocket },
+    ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
     { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length },
   ];
 
@@ -338,6 +373,9 @@ function Shell() {
 
   const activeGlobalPlugin = activeTab.startsWith('plugin:')
     ? globalPlugins.find((p) => `plugin:${p.id}` === activeTab)
+    : null;
+  const activeMarketExtension = activeTab.startsWith('market-ext:')
+    ? sidebarMarketExtensions.find((item) => item.key === activeTab)
     : null;
 
   const navGroup = (title: string, items: { id: string; label: string; icon: typeof Box; badge?: number }[]) => (
@@ -358,22 +396,30 @@ function Shell() {
     </section>
   );
   const zh = lang === 'zh';
-  const acrossClusters = ['teams', 'clusters', 'releases'].includes(activeTab);
-  const linkedCluster = route.tab === 'plugins' ? route.query?.get('cluster') : null;
-  const pluginClusterId = linkedCluster || selectedClusterId || clusters[0]?.id || '';
-  const pluginTargetMissing =
-    activeTab === 'plugins' && !!pluginClusterId && !clusters.some((c) => c.id === pluginClusterId);
+  const componentPage = activeTab === 'clusters' && route.tab === 'clusters' && route.panel === 'components';
+  const componentIds = componentPage ? route.query?.getAll('cluster') : undefined;
+  const componentId = componentIds?.length === 1 ? componentIds[0] : '';
+  const componentCluster = componentId ? clusters.find(c => c.id === componentId) : undefined;
+  const componentMissing = componentPage && !componentCluster;
+  const acrossClusters = !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins'].includes(activeTab);
   const roleLabel = zh
     ? ({ admin: '管理员', ops: '运维', lead: '团队负责人' } as Record<string, string>)[user.role]
     : user.role;
-  const extensions = (morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
-    id: 'plugin:' + p.id,
-    label: p.displayName,
-    icon: Puzzle,
-  }));
+  const extensions = [
+    ...(morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
+      id: 'plugin:' + p.id,
+      label: p.displayName,
+      icon: Puzzle,
+    })),
+    ...sidebarMarketExtensions.map((m) => ({
+      id: m.key,
+      label: m.label,
+      icon: Puzzle,
+    })),
+  ];
   const displayName =
     !zh && user.displayName === '平台管理员' ? 'Platform Admin' : user.displayName || user.username;
-  const currentCluster = clusters.find((c) => c.id === selectedClusterId) || clusters[0];
+  const currentCluster = componentPage ? componentCluster : clusters.find((c) => c.id === selectedClusterId) || clusters[0];
 
   return (
     <div className="kb-shell flex overflow-hidden text-slate-900 dark:text-zinc-100">
@@ -446,22 +492,22 @@ function Shell() {
               <Menu size={19} />
             </button>
             <Server size={16} className="hidden sm:block" />
-            {!acrossClusters && (clusters.length > 1 || pluginTargetMissing) ? (
+            {!acrossClusters && (clusters.length > 1 || componentMissing) ? (
               <select
                 aria-label={t.common.cluster}
-                value={activeTab === 'plugins' ? pluginClusterId : selectedClusterId}
+                value={componentPage ? componentId : selectedClusterId}
                 onChange={(e) => {
                   setSelectedClusterId(e.target.value);
-                  setActiveTab(activeTab);
+                  setActiveTab(componentPage ? 'clusters/components?cluster=' + encodeURIComponent(e.target.value) : activeTab);
                 }}
               >
-                {activeTab !== 'plugins' && (
+                {!componentPage && (
                   <option value="">
                     {t.nav.allClusters} ({clusters.length})
                   </option>
                 )}
-                {pluginTargetMissing && (
-                  <option value={pluginClusterId} disabled>
+                {componentMissing && (
+                  <option value={componentId} disabled>
                     {zh ? '目标集群不可用' : 'Cluster unavailable'}
                   </option>
                 )}
@@ -480,7 +526,7 @@ function Shell() {
                   : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
               </span>
             )}
-            {!acrossClusters && !pluginTargetMissing && clusters.length === 1 && currentCluster?.env && (
+            {!acrossClusters && !componentMissing && clusters.length === 1 && currentCluster?.env && (
               <small>{clusterEnvironment(currentCluster.env, zh)}</small>
             )}
           </div>
@@ -557,6 +603,7 @@ function Shell() {
                     clusters={clusters}
                     teams={teams}
                     plugins={plugins}
+                    marketInstalls={marketInstalls}
                     registries={registries}
                     initialSpaceId={jumpSpaceId}
                     routeSpaceId={route.spaceId}
@@ -565,6 +612,15 @@ function Shell() {
                       setPreselectSpaceForPack(spaceId);
                       setActiveTab('teams');
                     }}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {activeTab === 'market' && mode !== 'delivery' && (
+                  <MarketView
+                    user={user}
+                    teams={teams}
+                    spaces={spaces}
+                    selectedClusterId={selectedClusterId}
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
@@ -612,7 +668,9 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {activeTab === 'clusters' && <ClustersView clusters={clusters} onRefreshGlobal={loadGlobal} />}
+                {activeTab === 'clusters' && !componentPage && isGlobalAdmin && (
+                  <ClustersView clusters={clusters} plugins={plugins} onRefreshGlobal={loadGlobal} />
+                )}
                 {activeTab === 'teams' && (
                   <TeamsAccessView
                     initialTab={
@@ -630,21 +688,23 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {pluginTargetMissing && (
+                {componentMissing && isGlobalAdmin && (
                   <p className="kb-card p-5" role="alert">
-                    {zh
-                      ? '无法查看指定集群，请核对集群和权限。'
-                      : 'The selected cluster is unavailable. Check access.'}
+                    {zh ? '未找到指定集群，请核对目标和权限。' : 'Cluster unavailable. Check the target and your permissions.'}{' '}
+                    <a className="kb-text-link" href="#/clusters">{t.nav.clusters}</a>
                   </p>
                 )}
-                {activeTab === 'plugins' && !pluginTargetMissing && (
+                {(activeTab === 'plugins' || (componentPage && componentCluster)) && isGlobalAdmin && (
                   <PluginsView
-                    key={pluginClusterId}
-                    selectedClusterId={pluginClusterId}
-                    clusters={clusters}
+                    key={componentPage ? 'cluster:' + componentId : 'platform'}
+                    cluster={componentCluster}
                     plugins={plugins}
                     onRefreshGlobal={loadGlobal}
                   />
+                )}
+                {((['plugins', 'clusters'].includes(activeTab) && !isGlobalAdmin) ||
+                  (activeTab === 'market' && mode === 'delivery')) && (
+                  <p className="kb-card p-5" role="alert">{zh ? '当前访问范围不支持此页面。' : 'This page is unavailable in your current scope.'}</p>
                 )}
                 {activeTab === 'audit' && (
                   <AuditView
@@ -653,6 +713,12 @@ function Shell() {
                     selectedClusterId={selectedClusterId}
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialDenied={route.query?.get('denied') === '1'}
+                  />
+                )}
+                {activeMarketExtension && (
+                  <MarketExtensionFrame
+                    install={activeMarketExtension.install}
+                    pageIdx={activeMarketExtension.pageIdx}
                   />
                 )}
                 {activeGlobalPlugin &&
@@ -801,6 +867,7 @@ function Shell() {
       <CommandPalette
         open={cmdOpen}
         globalAdmin={isGlobalAdmin}
+        marketEnabled={mode !== 'delivery'}
         onClose={() => setCmdOpen(false)}
         spaces={spaces}
         pendingRequests={pendingRequests}
