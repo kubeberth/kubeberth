@@ -1039,11 +1039,17 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	spaceEnv := strings.ToLower(strings.TrimSpace(cluster.Env))
+	if spaceEnv == "" || store.ProductionEnv(spaceEnv) {
+		spaceEnv = "dev"
+	}
+
 	sp := &store.Space{
 		ID:                uuid.NewString(),
 		ClusterID:         cluster.ID,
 		ClusterName:       cluster.Name,
 		ClusterEnv:        cluster.Env,
+		Environment:       spaceEnv,
 		TeamID:            me.TeamID,
 		TeamName:          teamName,
 		Name:              req.Name,

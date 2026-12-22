@@ -53,6 +53,7 @@ function formatSecretMapText(m?: Record<string, string>): string {
 export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onRefreshGlobal, canExecute }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (name || id || '—');
   const [tracks, setTracks] = useState<ReleaseTrack[]>([]);
   const [trackError,setTrackError]=useState(false);
   const [loading, setLoading] = useState(true);
@@ -373,7 +374,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                         <h2 className="text-base font-bold text-slate-900 dark:text-white">{tr.name}</h2>
                         {tr.teamName && (
                           <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                            {tr.teamName}
+                            {teamDisplayName(tr.teamName, tr.teamId)}
                           </span>
                         )}
                         {tr.prodFrozen && (
@@ -456,7 +457,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   >
                     {teams.map((tm) => (
                       <option key={tm.id} value={tm.id}>
-                        {tm.name}
+                        {teamDisplayName(tm.name, tm.id)}
                       </option>
                     ))}
                   </select>
@@ -520,7 +521,24 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   </select>
                 </div>
               </div>
-              <p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'各阶段只能选择同团队的不同空间。绑定生产目标后立即限制工具写入，并停用自动休眠。':'Each stage requires a different space in this team. Production binding restricts tool writes and disables auto-sleep.'}</p>
+              {eligibleFor('dev').length === 0 && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {zh
+                      ? '当前所选团队还没有可用的开发空间。请先去「我的开发环境」领取或到「项目空间」创建一个开发空间。'
+                      : 'This team has no eligible dev spaces yet. Claim or create a dev space first.'}
+                  </span>
+                  <div className="flex gap-2">
+                    <a href="#/portal" onClick={() => setShowTrackModal(false)} className="underline font-medium">
+                      {zh ? '去我的开发环境' : 'My Dev Spaces'}
+                    </a>
+                    <a href="#/spaces" onClick={() => setShowTrackModal(false)} className="underline font-medium">
+                      {zh ? '去新建空间' : 'New Space'}
+                    </a>
+                  </div>
+                </div>
+              )}
+              <p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'提示：开发 / 测试 / 生产需分别选择同团队的不同空间。绑定生产空间后，平台会立刻禁止 AI 直接写入该空间，并停用定时休眠。':'Each stage requires a different space in this team. Production binding restricts tool writes and disables auto-sleep.'}</p>
               {errMsg && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{errMsg}</p>}
 
 
@@ -640,7 +658,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                     checked={trackForm.autoFreezeProd}
                     onChange={(e) => setTrackForm({ ...trackForm, autoFreezeProd: e.target.checked })}
                   />
-                  {zh ? '发布后额外保留写入锁（解绑后仍生效）' : 'Retain a write lock even after the production target is unbound'}
+                  {zh ? '即使以后删除或解绑发布通道，仍继续禁止 AI 直接修改该生产空间（推荐）' : 'Keep blocking direct AI writes to the production space even after unbinding this track (recommended)'}
                 </label>
               </div>
 

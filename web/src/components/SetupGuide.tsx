@@ -24,53 +24,53 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
   }, []);
   const steps = [
     {
-      title: text('确认开发集群', 'Check the development cluster'),
+      title: text('确认开发集群已连接', 'Check the development cluster'),
       hint: admin
         ? text(
-            '在集群管理中确认目标集群已连接，环境为开发。首个应用可以只在本机访问。',
-            'Check that the development cluster is connected. You can test your first app locally.'
+            '在「集群管理」确认至少有一个标记为“开发”的集群已连接。首次体验只需要本地端口转发，不用先折腾公网域名或网关。',
+            'Check that a development cluster is connected. You can test your first app locally without setting up a public gateway.'
           )
         : text(
-            '请平台管理员确认目标开发集群已连接，并为你的团队分配可用配额。',
+            '请平台管理员先确认开发集群已连接，并为你的团队配好可用配额。',
             'Ask an administrator to confirm cluster access and team quota.'
           ),
-      action: text('检查集群', 'Check clusters'),
+      action: text('去检查集群', 'Check clusters'),
       route: admin ? 'clusters' : undefined,
     },
     {
-      title: text('准备团队和开发环境模板', 'Set up a team and a template'),
+      title: text('准备团队与开发环境模板', 'Set up a team and a template'),
       hint: text(
-        '在团队与权限中核对团队和审批人。模板选开发集群和“应用部署”权限，核对配额和可见范围。',
-        'Confirm your team and approver. Choose a development cluster and the deploy preset. Review quota and template visibility.'
+        '在「团队与权限」先填好审批联系人，再建一个开发环境模板（定好 CPU/内存上限和安全护栏，防止 AI 误操作）。',
+        'Set a team approver contact, then create a dev template with resource limits and safety guardrails.'
       ),
-      action: text('配置模板', 'Manage templates'),
+      action: text('去配置模板', 'Manage templates'),
       route: 'teams/templates',
     },
     {
-      title: text('邀请成员领取环境', 'Invite a member to claim a space'),
+      title: text('领取开发空间并下载 AI 接入包', 'Claim a dev space & get the AI Access Pack'),
       hint: text(
-        '核对团队和角色后，私下发送邀请链接。成员进入“我的开发环境”，选模板申请空间，下载接入包。',
-        'Check team and role, then share a private invitation. The member selects a template in the portal and downloads their access pack.'
+        '你可以直接进入「我的开发环境」亲自选模板领取空间，或生成邀请链接发给同事。领取后会立刻弹出专属接入包（含 MCP 配置、SKILL.md 和受限 kubeconfig）。',
+        'Open My Dev Spaces to claim a space yourself, or share a team invite link. Claiming generates an AI Access Pack (MCP config, SKILL.md and scoped kubeconfig).'
       ),
-      action: text('团队邀请', 'Team invitations'),
-      route: 'teams/invites',
+      action: text('进入我的开发环境', 'Open My Dev Spaces'),
+      route: 'portal',
     },
     {
-      title: text('让 Agent 先确认操作范围', 'Check the agent’s access'),
+      title: text('连上 Cursor / Claude Code / Codex，先自查边界', 'Connect your AI tool & check scope'),
       hint: text(
-        '在可信客户端配置 MCP。先调用 get_space_context，核对空间、命名空间和写入权限。请勿将接入文件发给 Agent。',
-        'Configure MCP privately. Use get_space_context to verify the space, namespace and write access. Keep credentials out of chat.'
+        '把复制的 MCP 配置粘贴到你常用的 AI 编程工具（Cursor、Claude Code、Codex 等）本地配置中。先让 AI 自查自己能操作哪个空间、哪些高风险操作会被拦住。注意不要把密钥文件发到对话里。',
+        'Paste the MCP config into Cursor, Claude Code or Codex privately, then ask the agent to verify its space scope and guardrails before deploying.'
       ),
-      action: text('配置接入工具', 'Configure tools'),
+      action: text('查看 AI 工具接入说明', 'AI client setup guide'),
       doc: 'ai-workflow',
     },
     {
-      title: text('部署应用，验证访问', 'Deploy and verify the application'),
+      title: text('部署首个应用，回到控制台看拓扑与审计', 'Deploy & verify in the console'),
       hint: text(
-        '在开发空间用已授权的 kubectl 创建工作负载和内部服务。确认副本就绪，通过本机端口转发访问应用，再到操作审计核对结果。',
-        'Use scoped kubectl to create a workload and ClusterIP Service. Check ready replicas, test the app via local port forwarding, and verify the audit trail.'
+        '让 AI 在开发空间部署一个示例应用，随后到「项目空间」看自动生成的应用拓扑，去「操作审计」查每一步操作与拦截记录。验证没问题再走「版本发布」上生产。',
+        'Deploy a sample app in the dev space, inspect live topology in Spaces, and trace operations or guardrail blocks in Audit Log.'
       ),
-      action: text('查看示例命令', 'Run the example'),
+      action: text('查看完整示例文档', 'Run the example'),
       doc: 'first-deployment#deploy',
     },
   ];
@@ -91,7 +91,7 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
         <header>
           <div className="kb-line">
             <BookOpen size={19} />
-            {text('首次部署指南', 'First deployment')}
+            {text('新手上手指南', 'Getting started')}
           </div>
           <button type="button" className="kb-icon-action" aria-label={t.common.close} onClick={onClose}>
             <X size={20} />

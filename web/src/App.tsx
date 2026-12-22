@@ -18,6 +18,7 @@ import {
   Puzzle,
   Rocket,
   Server,
+  Sparkles,
   Store,
   Sun,
   Users,
@@ -338,6 +339,9 @@ function Shell() {
         onSuccess={async (u) => {
           setUser(u);
           if (u.role === 'admin' || u.role === 'ops' || u.role === 'lead') {
+            if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
+              setActiveTab('overview');
+            }
             await loadGlobal();
           }
         }}
@@ -348,26 +352,27 @@ function Shell() {
 
   const isGlobalAdmin = user.role === 'admin' || user.role === 'ops';
 
-  // Orthogonal 2-section Navigation: Workspace vs Infrastructure & Governance
+  // Logical 0 -> 1 navigation: Workspace (daily delivery flow) vs Platform & Infra (setup & governance)
   const workspaceNav = [
     { id: 'overview', label: t.nav.overview, icon: LayoutDashboard },
-    { id: 'production', label: lang === 'zh' ? '生产应用' : 'Production', icon: Box },
     { id: 'spaces', label: t.nav.spaces, icon: Layers },
     { id: 'releases', label: t.nav.releases, icon: Rocket },
-    ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
+    { id: 'production', label: lang === 'zh' ? '生产应用' : 'Production', icon: Box },
     { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length },
   ];
 
   const infraNav = isGlobalAdmin
     ? [
-        { id: 'pools', label: t.nav.pools, icon: Database },
-        { id: 'clusters', label: t.nav.clusters, icon: Server },
         { id: 'teams', label: t.nav.teams, icon: Users },
+        { id: 'clusters', label: t.nav.clusters, icon: Server },
+        { id: 'pools', label: t.nav.pools, icon: Database },
+        ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
         { id: 'plugins', label: t.nav.plugins, icon: Puzzle },
         { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
       ]
     : [
         { id: 'teams', label: t.nav.teams, icon: Users },
+        ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
         { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
       ];
 
@@ -453,6 +458,18 @@ function Shell() {
             </button>
           )}
         </nav>
+        <button
+          type="button"
+          className="kb-portal-switch"
+          onClick={() => setActiveTab('portal')}
+          title={zh ? '切换到开发者视角，亲自体验领取开发空间与获取 AI 接入包' : 'Switch to Developer Portal to claim a space and get an AI Access Pack'}
+        >
+          <Sparkles size={17} className="text-cyan-300 shrink-0" />
+          <div className="min-w-0">
+            <strong>{t.nav.portal}</strong>
+            <span>{zh ? '领空间 · 拿 AI 接入包' : 'Claim space · AI pack'}</span>
+          </div>
+        </button>
         <footer>
           <span className="kb-avatar" aria-hidden="true">
             {user.username.slice(0, 1).toUpperCase()}
@@ -518,15 +535,20 @@ function Shell() {
                 ))}
               </select>
             ) : (
-              <span>
+              <span title={acrossClusters
+                ? (zh ? '此页面默认展示平台下全部集群的数据' : 'This page shows data across all clusters')
+                : currentCluster
+                  ? (zh ? `当前展示集群「${currentCluster.name}」的数据` : `Showing data for cluster ${currentCluster.name}`)
+                  : (zh ? '尚未接入任何集群，请先前往集群管理接入' : 'No clusters connected yet')}
+              >
                 {acrossClusters
-                  ? zh
-                    ? '跨集群视图'
-                    : 'Across clusters'
+                  ? (clusters.length === 1 && currentCluster
+                      ? (zh ? `${currentCluster.name}（全平台）` : `${currentCluster.name} (Platform)`)
+                      : zh ? '全部集群' : 'All clusters')
                   : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
               </span>
             )}
-            {!acrossClusters && !componentMissing && clusters.length === 1 && currentCluster?.env && (
+            {!componentMissing && clusters.length === 1 && currentCluster?.env && (
               <small>{clusterEnvironment(currentCluster.env, zh)}</small>
             )}
           </div>
@@ -538,7 +560,7 @@ function Shell() {
             </button>
             <button className="kb-help" onClick={() => setShowGuideDrawer(true)}>
               <BookOpen size={17} />
-              <span>{zh ? '首次部署指南' : 'First deployment'}</span>
+              <span>{zh ? '新手上手指南' : 'Getting started'}</span>
             </button>
             <button
               onClick={toggleTheme}

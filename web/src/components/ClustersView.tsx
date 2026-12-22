@@ -46,7 +46,7 @@ export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlob
   const [showBootstrap, setShowBootstrap] = useState(false);
   const [bootForm, setBootForm] = useState({
     mode: 'ssh' as 'local' | 'ssh',
-    clusterName: 'prod-k3s',
+    clusterName: 'dev-k3s',
     env: 'dev',
     sshHost: '',
     sshPort: 22,
@@ -316,80 +316,75 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
               </button>
             </div>
 
-            <div>
-              <label className="kb-label">{t.clusters.activeGateway}</label>
-              <select
-                value={poolForm.gatewayPlugin}
-                onChange={(e) => setPoolForm({ ...poolForm, gatewayPlugin: e.target.value, routeProvider: e.target.value })}
-                className="kb-input"
-              >
-                <option value="">{t.clusters.noGateway}</option>
-                <option value="gateway-api">Kubernetes Gateway API (HTTPRoute v1 + TCPRoute v1alpha2)</option>
-                <option value="envoy-gateway">Envoy Gateway (Gateway API)</option>
-                <option value="kong">Kong Gateway (Gateway API)</option>
-                <option value="istio">Istio Gateway (Gateway API)</option>
-                <option value="traefik">Traefik / APISIX (Gateway API)</option>
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="kb-label">{zh ? '网关名称' : 'Gateway name'}</label>
-                <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
+            <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-zinc-950/40 p-3.5 space-y-3">
+              <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                {zh ? '一、对外访问网关（选配：用于给应用分配公网域名或端口）' : '1. External Gateway (optional)'}
               </div>
               <div>
-                <label className="kb-label">{zh ? '网关命名空间' : 'Gateway namespace'}</label>
-                <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
+                <label className="kb-label">{t.clusters.activeGateway}</label>
+                <select
+                  value={poolForm.gatewayPlugin}
+                  onChange={(e) => setPoolForm({ ...poolForm, gatewayPlugin: e.target.value, routeProvider: e.target.value })}
+                  className="kb-input"
+                >
+                  <option value="">{t.clusters.noGateway}</option>
+                  <option value="gateway-api">Kubernetes Gateway API（标准）</option>
+                  <option value="envoy-gateway">Envoy Gateway（推荐）</option>
+                  <option value="kong">Kong Gateway</option>
+                  <option value="istio">Istio Gateway</option>
+                  <option value="traefik">Traefik / APISIX</option>
+                </select>
               </div>
-              <div>
-                <label className="kb-label">{zh ? '网关 HTTP 端口' : 'Gateway HTTP port'}</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={poolForm.gatewayHttpPort || 80}
-                  onChange={(e) => setPoolForm({ ...poolForm, gatewayHttpPort: Number(e.target.value) || 80 })}
-                  className="kb-input kb-mono"
-                  placeholder="80"
-                />
-              </div>
-              <div>
-                <label className="kb-label">{t.clusters.baseDomain}</label>
-                <input value={poolForm.baseDomain} onChange={(e) => setPoolForm({ ...poolForm, baseDomain: e.target.value })} className="kb-input kb-mono" placeholder="dev.local" />
-              </div>
-              <div>
-                <label className="kb-label">{t.clusters.publicHost}</label>
-                <input value={poolForm.publicHost} onChange={(e) => setPoolForm({ ...poolForm, publicHost: e.target.value })} className="kb-input kb-mono" placeholder="203.0.113.10" />
-              </div>
-              <div>
-                <label className="kb-label">{zh ? 'TCP / NodePort 起始端口' : 'TCP / NodePort range start'}</label>
-                <input
-                  type="number"
-                  min={30000}
-                  max={32767}
-                  value={poolForm.nodePortStart || 30100}
-                  onChange={(e) => setPoolForm({ ...poolForm, nodePortStart: Number(e.target.value) || 30100 })}
-                  className="kb-input kb-mono"
-                />
-              </div>
-              <div>
-                <label className="kb-label">{zh ? 'TCP / NodePort 结束端口' : 'TCP / NodePort range end'}</label>
-                <input
-                  type="number"
-                  min={30000}
-                  max={32767}
-                  value={poolForm.nodePortEnd || 30500}
-                  onChange={(e) => setPoolForm({ ...poolForm, nodePortEnd: Number(e.target.value) || 30500 })}
-                  className="kb-input kb-mono"
-                />
-              </div>
-              <div>
-                <label className="kb-label">{t.clusters.defaultCpu}</label>
-                <input value={poolForm.defaultContainerCpu} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerCpu: e.target.value })} className="kb-input kb-mono" placeholder="500m" />
-              </div>
-              <div>
-                <label className="kb-label">{t.clusters.defaultMem}</label>
-                <input value={poolForm.defaultContainerMemory} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerMemory: e.target.value })} className="kb-input kb-mono" placeholder="512Mi" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="kb-label">{t.clusters.baseDomain}</label>
+                  <input value={poolForm.baseDomain} onChange={(e) => setPoolForm({ ...poolForm, baseDomain: e.target.value })} className="kb-input kb-mono" placeholder="dev.local" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.clusters.publicHost}</label>
+                  <input value={poolForm.publicHost} onChange={(e) => setPoolForm({ ...poolForm, publicHost: e.target.value })} className="kb-input kb-mono" placeholder="203.0.113.10" />
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? '网关 HTTP 监听端口' : 'Gateway HTTP port'}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={poolForm.gatewayHttpPort || 80}
+                    onChange={(e) => setPoolForm({ ...poolForm, gatewayHttpPort: Number(e.target.value) || 80 })}
+                    className="kb-input kb-mono"
+                    placeholder="80"
+                  />
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? '网关对象名称 / 命名空间' : 'Gateway name / namespace'}</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
+                    <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
+                  </div>
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? 'TCP 端口池起始端口' : 'TCP / NodePort range start'}</label>
+                  <input
+                    type="number"
+                    min={30000}
+                    max={32767}
+                    value={poolForm.nodePortStart || 30100}
+                    onChange={(e) => setPoolForm({ ...poolForm, nodePortStart: Number(e.target.value) || 30100 })}
+                    className="kb-input kb-mono"
+                  />
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? 'TCP 端口池结束端口' : 'TCP / NodePort range end'}</label>
+                  <input
+                    type="number"
+                    min={30000}
+                    max={32767}
+                    value={poolForm.nodePortEnd || 30500}
+                    onChange={(e) => setPoolForm({ ...poolForm, nodePortEnd: Number(e.target.value) || 30500 })}
+                    className="kb-input kb-mono"
+                  />
+                </div>
               </div>
             </div>
 
@@ -397,7 +392,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
             <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-400/20 bg-indigo-50/40 dark:bg-indigo-500/5 p-3.5 space-y-3">
               <div className="text-xs font-semibold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" />
-                {t.clusters.policyTitle}
+                {zh ? `二、${t.clusters.policyTitle}` : `2. ${t.clusters.policyTitle}`}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -473,6 +468,22 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
               </label>
             </div>
 
+            <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-zinc-950/40 p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                {zh ? '三、容器默认资源上限（防止 AI 部署忘写上限占满整台服务器）' : '3. Default Container Limits'}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="kb-label">{t.clusters.defaultCpu}</label>
+                  <input value={poolForm.defaultContainerCpu} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerCpu: e.target.value })} className="kb-input kb-mono" placeholder="500m" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.clusters.defaultMem}</label>
+                  <input value={poolForm.defaultContainerMemory} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerMemory: e.target.value })} className="kb-input kb-mono" placeholder="512Mi" />
+                </div>
+              </div>
+            </div>
+
             <label className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/20 rounded-xl p-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -544,7 +555,19 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                   </div>
                   <div>
                     <label className="kb-label">{zh ? '集群环境' : 'Environment'}</label>
-                    <select value={bootForm.env} onChange={(e) => setBootForm({ ...bootForm, env: e.target.value })} className="kb-input">
+                    <select
+                      value={bootForm.env}
+                      onChange={(e) => {
+                        const nextEnv = e.target.value;
+                        const isAutoName = /^(dev|test|staging|prod)-k3s$/.test(bootForm.clusterName);
+                        setBootForm({
+                          ...bootForm,
+                          env: nextEnv,
+                          clusterName: isAutoName ? `${nextEnv}-k3s` : bootForm.clusterName,
+                        });
+                      }}
+                      className="kb-input"
+                    >
                       <option value="dev">{envLabel('dev')}</option>
                       <option value="test">{envLabel('test')}</option>
                       <option value="staging">{envLabel('staging')}</option>
@@ -558,7 +581,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     <input required value={bootForm.clusterName} onChange={(e) => setBootForm({ ...bootForm, clusterName: e.target.value })} className="kb-input" />
                   </div>
                   <div>
-                    <label className="kb-label">{zh ? '公网 IP 或域名（生成 nip.io 路由）' : 'Public IP or domain (nip.io routes)'}</label>
+                    <label className="kb-label">{zh ? '服务器公网 IP 或域名（用于自动生成访问域名）' : 'Public IP or domain (auto test routes)'}</label>
                     <input placeholder="203.0.113.10" value={bootForm.publicHost} onChange={(e) => setBootForm({ ...bootForm, publicHost: e.target.value })} className="kb-input kb-mono" />
                   </div>
                 </div>
@@ -585,15 +608,18 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                 <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={bootForm.chinaMirror} onChange={(e) => setBootForm({ ...bootForm, chinaMirror: e.target.checked })} />
-                    {lang === 'zh' ? '国内镜像与 k3s 源（不代理 GitHub 文件）' : 'China image & k3s mirrors (no GitHub file proxy)'}
+                    {lang === 'zh' ? '启用国内镜像加速（推荐国内服务器勾选）' : 'China image & k3s mirrors'}
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={bootForm.withEnvoyGateway} onChange={(e) => setBootForm({ ...bootForm, withEnvoyGateway: e.target.checked })} />
-                    {lang === 'zh' ? '安装 Gateway API CRDs 与 Envoy Gateway (eg)' : 'Install Gateway API CRDs & Envoy Gateway (eg)'}
+                    {lang === 'zh' ? '一并安装对外网关（Envoy Gateway，支持应用公网域名访问）' : 'Install Envoy Gateway (for HTTP/TCP routing)'}
                   </label>
                 </div>
-                <fieldset className="min-w-0 space-y-3 rounded-xl border border-slate-200 dark:border-white/10 p-3">
-                  <legend className="px-1 text-xs font-semibold text-slate-800 dark:text-zinc-200">{lang === 'zh' ? '可信安装文件来源（可选）' : 'Trusted manifest sources (optional)'}</legend>
+                <details className="min-w-0 rounded-xl border border-slate-200 dark:border-white/10 p-3">
+                  <summary className="cursor-pointer text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                    {lang === 'zh' ? '高级选项：内网离线 / 自定义代理安装源（选填，普通体验无需展开）' : 'Advanced: custom proxy or offline manifest sources (optional)'}
+                  </summary>
+                  <div className="space-y-3 mt-3">
                   {([
                     ['githubReleaseProxy', lang === 'zh' ? 'GitHub 发行资源代理前缀' : 'GitHub release proxy prefix', 'https://proxy.example.com'],
                     ['gatewayApiSource', lang === 'zh' ? 'Gateway API 文件来源' : 'Gateway API manifest source', '/opt/kubeberth/experimental-install.yaml'],
@@ -604,13 +630,11 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                       <input value={bootForm[key]} onChange={e => setBootForm({ ...bootForm, [key]: e.target.value })} placeholder={placeholder} className="kb-input kb-mono w-full min-w-0" autoComplete="off" spellCheck={false} />
                     </label>
                   ))}
-                  <p className="text-xs text-slate-600 dark:text-zinc-300 break-words">{lang === 'zh'
-                    ? '代理前缀后追加完整 GitHub URL；单项来源优先，可填内网 HTTP(S) URL 或目标服务器绝对路径（SSH 模式在远端读取）。留空直连 GitHub，不自动切换第三方代理。仅使用管理员信任的清单；URL 禁止凭据、查询参数和片段。'
-                    : 'The proxy prefixes the full GitHub URL. Explicit sources override it: use an internal HTTP(S) URL or absolute target-host path (remote host for SSH). Empty means direct GitHub, with no third-party fallback. Use only administrator-trusted manifests; URLs must have no credentials, query or fragment.'}</p>
-                  <p className="text-xs text-slate-600 dark:text-zinc-300">{lang === 'zh'
-                    ? '连接超时 15 秒，单次下载最多 180 秒。失败即停止；请检查可信代理，或手动复制文件到目标机后重试。国内镜像不替代文件代理，已有集群与镜像配置保持不变；不兼容的既有 Gateway CRD 须由管理员手动处理。'
-                    : 'Connect timeout: 15s; download limit: 180s. Failure stops bootstrap: check your trusted proxy or copy files to the target and retry. Image mirrors do not proxy files. Existing cluster/registry settings are preserved; incompatible existing Gateway CRDs require manual administrator action.'}</p>
-                </fieldset>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 break-words">{lang === 'zh'
+                    ? '仅在受限内网或离线部署时填写。留空则直连官方源；单项来源可填内网 HTTP(S) 地址或目标机绝对路径。'
+                    : 'Only needed in air-gapped or proxied networks. Leave blank to use default official sources.'}</p>
+                  </div>
+                </details>
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setShowBootstrap(false)} className="kb-btn-secondary">{t.common.cancel}</button>
                   <button type="submit" disabled={saving} className="kb-btn-primary">

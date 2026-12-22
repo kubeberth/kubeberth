@@ -330,7 +330,7 @@ export const PluginsView: React.FC<Props> = ({
   const tierLabel = (tier: string) => {
     if (tier === 'global') return t.clusters.tierGlobal;
     if (tier === 'space') return t.clusters.tierSpace;
-    return t.clusters.tierInfra;
+    return isClusterMode ? (zh ? '集群组件' : 'Cluster Component') : t.clusters.tierInfra;
   };
 
   const scopedPlugins = plugins.filter((pl) =>
@@ -354,11 +354,11 @@ export const PluginsView: React.FC<Props> = ({
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             {isClusterMode
               ? zh
-                ? '管理该集群的网关适配器、内置核心组件（Envoy Gateway / Zot 等）与离线组件包。'
-                : 'Manage gateway adapters, built-in offline components (Envoy Gateway / Zot), and cluster manifests for this cluster.'
+                ? '先在「第一步」安装所需的集群底层组件（如对外网关 Envoy Gateway、私有镜像仓 Zot），再在「第二步」启用默认网关。'
+                : 'Step 1: install cluster components (Envoy Gateway / Zot). Step 2: activate the default gateway adapter.'
               : zh
-                ? '管理平台级外部集成与已注册扩展。集群网关与基础设施组件请前往「集群管理」，业务应用请前往「应用市场」。'
-                : 'Manage platform integrations and registered extensions. Manage cluster gateways in Clusters and reusable apps in App Market.'}
+                ? '按需开启平台内置能力（如 Helm 导出、集群内源码构建）或接入外部 Webhook。审批通知机器人也可直接在「审批中心 → 审批通知渠道」管理；业务应用请前往「应用市场」。'
+                : 'Enable built-in platform capabilities or external webhooks. Manage approval bots directly under Approvals → Notification Channels, and reusable apps in App Market.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -401,6 +401,84 @@ export const PluginsView: React.FC<Props> = ({
         <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/20 rounded-xl p-3 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           {flashMsg}
+        </div>
+      )}
+
+      {/* Built-in / Catalog Components — shown FIRST in Cluster Mode so users install controllers before activating gateways */}
+      {isClusterMode && (
+        <div className="kb-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Package className="w-4 h-4 text-indigo-500" />
+                {zh ? '第一步 · 安装集群基础组件（含内置离线包）' : 'Step 1 · Install Cluster Components (Built-ins)'}
+                {catalogLoading ? ' · ' + t.common.loading : !catalogErr || scopedCatalog.length > 0 ? ' (' + scopedCatalog.length + ')' : ''}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                {zh
+                  ? '核心组件已内置离线安装清单，国内环境无需直连 GitHub 即可部署；集群节点仍需能拉取容器镜像。装好 Envoy Gateway 后，再到下方第二步启用网关。'
+                  : 'Core components bundle manifests offline; install Envoy Gateway here first, then activate it below.'}
+              </p>
+            </div>
+            <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
+              <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+              {t.common.refresh}
+            </button>
+          </div>
+          {catalogErr && (
+            <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
+              {zh ? `在线目录暂时离线（内置离线组件仍可直接安装）：${catalogErr}` : `Online catalog offline (built-ins remain available): ${catalogErr}`}
+            </div>
+          )}
+          {scopedCatalog.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {scopedCatalog.map((entry) => {
+                const inst = installedMap[entry.id] || installedMap[entry.name];
+                const installedHere = inst && inst.config?.clusterId === targetClusterId;
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                            <span>{zh && entry.displayNameZh ? entry.displayNameZh : entry.displayName}</span>
+                            {entry.builtin && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-400/25">
+                                {zh ? '内置离线包' : 'Built-in'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] kb-mono text-slate-400">
+                            {`${entry.id} · v${entry.version} · ${modeLabel(entry.installMode)}`}
+                          </div>
+                        </div>
+                        {installedHere && (
+                          <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/25 shrink-0">
+                            {zh ? '已安装' : 'Installed'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                        {zh && entry.descriptionZh ? entry.descriptionZh : entry.description}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 dark:border-white/10">
+                      <span className="text-[10px] kb-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                        {tierLabel(entry.displayTier)}
+                      </span>
+                      <button onClick={() => openInstallModal(entry)} className="kb-btn-primary py-1 px-3 text-xs">
+                        <Download className="w-3.5 h-3.5" />
+                        {installedHere ? (zh ? '重装 / 配置' : 'Configure') : zh ? '安装' : 'Install'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -485,10 +563,17 @@ export const PluginsView: React.FC<Props> = ({
         )}
 
         {targetCluster && !gwLoading && gateways.length > 0 && (
-          <details className="space-y-3">
+          <details className="space-y-3" open={gateways.some((g) => g.detected) && !selectedAdapter}>
             <summary className="cursor-pointer text-sm font-medium text-indigo-700 dark:text-indigo-300">
               {zh ? '查看和选择网关适配器' : 'View and select gateway adapter'} ({gateways.length})
             </summary>
+            {!gateways.some((g) => g.detected) && (
+              <p className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/25 rounded-xl p-3">
+                {zh
+                  ? '尚未检测到已安装的网关控制器，因此下方「设为默认网关」按钮暂不可点。请先在上方「第一步」安装「Envoy Gateway 网关控制器」，安装完成后点刷新即可启用。'
+                  : 'No gateway controller detected yet, so activation buttons below are disabled. Install Envoy Gateway in Step 1 above, then refresh.'}
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {gateways.map((gw) => (
                 <div
@@ -622,48 +707,54 @@ export const PluginsView: React.FC<Props> = ({
           </div>
       </div>}
 
-      {/* Official Plugin Marketplace (kubeberth/plugins v1alpha1) */}
+      {/* Official Plugin Marketplace (Platform Mode Only — Cluster Mode already rendered Step 1 above) */}
+      {!isClusterMode && (
       <div className="kb-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
               <Package className="w-4 h-4 text-indigo-500" />
-              {isClusterMode ? (zh ? '可安装集群组件（含内置离线包）' : 'Cluster Components (with Built-ins)') : (zh ? '平台集成目录' : 'Platform Integration Catalog')}
+              {zh ? '可开启的平台能力与集成' : 'Platform Capability Catalog'}
               {catalogLoading ? ' · '+t.common.loading : !catalogErr || scopedCatalog.length>0 ? ' ('+scopedCatalog.length+')' : ''}
             </h2>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              {isClusterMode
-                ? zh ? '核心组件已内置离线安装清单，国内环境无需直连 GitHub 即可部署；集群节点仍需能拉取容器镜像。' : 'Core components bundle manifests inside KubeBerth so no GitHub download is needed; cluster nodes still pull container images.'
-                : zh ? '按需启用平台级集成，业务应用与自定义页面插件请前往「应用市场」。' : 'Enable platform integrations here. Visit App Market for reusable apps and custom UI plugins.'}
+              {zh
+                ? '按需开启平台级能力（如白盒 Helm 导出、免本地 Docker 源码构建）。审批群通知也可以直接在「审批中心 → 审批通知渠道」管理。'
+                : 'Enable platform capabilities here. Approval bots can also be managed directly under Approvals → Notification Channels.'}
             </p>
           </div>
-          <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
-            <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
-            {t.common.refresh}
-          </button>
+          <div className="flex items-center gap-2">
+            <a href="#/approvals" className="kb-text-link text-xs">
+              {zh ? '前往审批通知渠道 →' : 'Approval notifications →'}
+            </a>
+            <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
+              <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+              {t.common.refresh}
+            </button>
+          </div>
         </div>
 
         {!scopedPlugins.length && !catalogLoading && !catalogErr && <p className="kb-no-extension">
-          {zh?'尚未注册扩展。可从下方选择插件，也可以注册已有服务。':'No registered extensions. Choose a plugin below or register an existing service.'}
+          {zh?'当前尚未开启任何扩展能力。你可以从下方一键启用，或点右上角「注册外部扩展」接入已有服务。':'No extensions enabled yet. Enable one below or register an external service.'}
         </p>}
         {catalogErr && (
           <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-xl p-3">
             {lang === 'zh'
-              ? `无法获取在线目录（内置离线组件仍可直接安装）：${catalogErr}`
-              : `Online catalog fetch failed (built-in offline packages remain available): ${catalogErr}`}
+              ? `在线目录暂时离线（内置离线能力仍可直接启用）：${catalogErr}`
+              : `Online catalog fetch failed (built-in packages remain available): ${catalogErr}`}
           </div>
         )}
 
         {scopedCatalog.length === 0 && !catalogErr && (
           <p className="text-sm text-slate-500 dark:text-zinc-400">
-            {catalogLoading ? t.common.loading : zh ? '当前范围没有可安装的插件。' : 'No plugins available for this scope.'}
+            {catalogLoading ? t.common.loading : zh ? '当前范围没有可安装的扩展。' : 'No extensions available for this scope.'}
           </p>
         )}
         {scopedCatalog.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {scopedCatalog.map((entry) => {
               const inst = installedMap[entry.id] || installedMap[entry.name];
-              const installedHere = inst && (!isClusterMode || inst.config?.clusterId === targetClusterId);
+              const installedHere = !!inst;
               return (
                 <div
                   key={entry.id}
@@ -681,12 +772,12 @@ export const PluginsView: React.FC<Props> = ({
                           )}
                         </div>
                         <div className="text-[11px] kb-mono text-slate-400">
-                          {entry.id} · v{entry.version} · {modeLabel(entry.installMode)}
+                          {`${entry.id} · v${entry.version} · ${modeLabel(entry.installMode)}`}
                         </div>
                       </div>
                       {installedHere && (
                         <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/25 shrink-0">
-                          {lang === 'zh' ? '已安装' : 'Installed'}
+                          {lang === 'zh' ? '已启用' : 'Enabled'}
                         </span>
                       )}
                     </div>
@@ -700,7 +791,7 @@ export const PluginsView: React.FC<Props> = ({
                     </span>
                     <button onClick={() => openInstallModal(entry)} className="kb-btn-primary py-1 px-3 text-xs">
                       <Download className="w-3.5 h-3.5" />
-                      {installedHere ? (lang === 'zh' ? '重装 / 配置' : 'Configure') : lang === 'zh' ? '安装' : 'Install'}
+                      {installedHere ? (lang === 'zh' ? '重装 / 配置' : 'Configure') : lang === 'zh' ? '启用' : 'Enable'}
                     </button>
                   </div>
                 </div>
@@ -709,6 +800,7 @@ export const PluginsView: React.FC<Props> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Dynamic ConfigSchema Install Modal (Online Catalog) */}
       {installTarget && (

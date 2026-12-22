@@ -169,7 +169,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const now = Date.now();
   const hasActiveGrant = myGrants.some(grant => grantActive(grant, now));
   const needsGrant = myGrants.length > 0 || !!portalData?.mySpaces.length;
-  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<INVITE_CODE>'} --username ${portalData?.user?.username || 'alice'} --space my-app`;
+  const sampleSpaceName = portalData?.mySpaces?.[0]?.name || 'my-app';
+  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<邀请码>'} --username ${portalData?.user?.username || 'alice'} --space ${sampleSpaceName}`;
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (name || id || '—');
 
   return (
     <div className="min-h-screen kb-portal text-slate-900 dark:text-zinc-100 flex flex-col">
@@ -300,6 +302,22 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         ) : (
           /* Step 2: Signed-in Employee Self-Service Workbench */
           <div className="space-y-6">
+            {inviteCodeFromUrl && (
+              <div role="status" className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  {zh
+                    ? `你当前已登录为 @${portalData.user.username}，链接里的邀请码（${inviteCodeFromUrl}）不会自动切换账号。如需以新成员身份测试领取，请退出当前账号或改用浏览器无痕窗口打开此链接。`
+                    : `You are already signed in as @${portalData.user.username}. The invite code (${inviteCodeFromUrl}) was not applied automatically. Sign out or open this link in an incognito window to join as a new member.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                >
+                  {zh ? '退出并接受此邀请' : 'Sign out & use invite'}
+                </button>
+              </div>
+            )}
             <div className="kb-portal-account flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
@@ -307,7 +325,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   {portalData.user.displayName && portalData.user.displayName!==portalData.user.username && <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400">
-                  {t.common.team} {portalData.team?.name || portalData.user.teamId || '—'} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
+                  {t.common.team} {teamDisplayName(portalData.team?.name, portalData.user.teamId)} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
                 </div>
               </div>
               {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
@@ -316,7 +334,13 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                     <Terminal className="inline w-3.5 h-3.5 text-indigo-500 mx-1" />
                     {t.portal.cliTip}
                   </summary>
-                  <p className="my-2">{zh ? '请将示例中的邀请码、用户名和空间名称替换为实际值。' : 'Replace the invite code, username and space name with your own values.'}</p>
+                  <p className="my-2">
+                    {zh ? '适合习惯终端的开发者，需先在本机安装 kubeberth 命令行工具（' : 'Requires the kubeberth CLI ('}
+                    <a className="kb-text-link" href={guideURL(zh, 'quickstart#install')} target="_blank" rel="noopener noreferrer">
+                      {zh ? '查看安装方式' : 'install guide'}
+                    </a>
+                    {zh ? '），并将命令中的邀请码、用户名和空间名称替换为实际值。' : '), then replace invite, username and space name.'}
+                  </p>
                   <div className="flex items-center gap-2 text-xs kb-mono bg-slate-100 dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10">
                     <span className="break-all">{cliExample}</span>
                     <button
@@ -478,7 +502,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                       <div>
-                        <label className="kb-label">{zh ? '应用名称' : 'Application name'} *</label>
+                        <label className="kb-label">{zh ? '开发空间 / 应用名称' : 'Space / Application name'} *</label>
                         <input
                           required
                           placeholder={zh ? '例如 demo-crm' : 'e.g. demo-crm'}
@@ -501,6 +525,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                         {vending ? t.common.loading : t.portal.vendBtn}
                       </button>
                     </div>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400">
+                      {zh ? '领取后会自动为你创建一个独立的「开发」项目空间，并弹出专属的 AI 接入包（支持一键复制到 Cursor / Claude Code / Codex）。' : 'Creates an isolated dev space and immediately displays your AI Access Pack (MCP + SKILL.md + kubeconfig).'}
+                    </p>
                   </form>
                 )}
               </div>

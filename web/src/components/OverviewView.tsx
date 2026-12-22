@@ -324,7 +324,7 @@ export function OverviewView({
             <div className="kb-inventory">
               {admin && <a href="#/clusters">{summary(selected.length, '集群', 'cluster')}</a>}
               <a href="#/spaces">{summary(scoped.length, '项目空间', 'space')}</a>
-              <a href="#/production">{summary(production.length, '生产空间', 'production space')}</a>
+              <a href="#/production">{summary(production.length, '受保护生产空间', 'production space')}</a>
             </div>
           )}
         </div>

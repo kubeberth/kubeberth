@@ -149,7 +149,23 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
     hourCycle: 'h23', timeZoneName: 'short',
   });
   const auditTime = (iso: string) => Number.isFinite(Date.parse(iso)) ? formatDate.format(new Date(iso)) : '—';
+  const filterVerbLabels: Record<string, string> = {
+    create: '创建资源',
+    update: '更新完整配置',
+    patch: '局部修改',
+    delete: '删除资源',
+    exec: '容器内执行命令',
+    portforward: '本地端口转发',
+    reuse: '复用已有申请',
+    restart: '滚动重启',
+    scale: '调整副本数',
+    restore: '恢复配置快照',
+    call: 'MCP 工具调用',
+    verify_service: '人工业务验收',
+  };
   const verbLabel = (v: string) => zh ? verbLabels[v] || shortLabel(v) : v==='verify_service'?'Verify Service':shortLabel(v);
+  const filterVerbLabel = (v: string) => zh ? filterVerbLabels[v] || verbLabel(v) : verbLabel(v);
+  const hasActiveFilters = Boolean(spaceId || tokenId || taskId.trim() || username.trim() || verb || onlyExec || onlyDenied);
   const operation = (event: AuditEvent) => {
     const resource = zh ? resourceLabels[event.resource?.toLowerCase()] || shortLabel(event.resource) : shortLabel(event.resource);
     return [verbLabel(event.verb), resource, event.name && shortLabel(event.name)].filter(Boolean).join(' · ');
@@ -180,7 +196,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
           {zh ? '操作审计' : 'Operation audit'}
         </h1>
         <p className="text-sm text-slate-600 dark:text-zinc-300 mt-1">
-          {zh ? '按空间、人员和操作查询记录，展开查看原因和处理结果。' : 'Filter by space, actor and action. Expand an operation to review its reason and result.'}
+          {zh ? '记录 AI 编程助手与成员对项目空间内应用、存储与路由的所有操作、护栏拦截及生产变更（建团队/建模板等后台配置不计入此处）。' : 'Trace AI agent and member operations, guardrail blocks and production changes across spaces.'}
         </p>
       </div>
       <div className="flex gap-2 flex-wrap">
@@ -202,41 +218,47 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
             {spaces.map(s => <option key={s.id} value={s.id}>{shortLabel(s.name)}{s.clusterName && ' · ' + shortLabel(s.clusterName)}</option>)}
           </select>
         </label>
-        <label>{zh ? '操作者' : 'Actor'}
-          <input className="kb-input w-full mt-1" value={username} onChange={e => setUsername(e.target.value)} />
+        <label>{zh ? '操作者（用户名）' : 'Actor'}
+          <input className="kb-input w-full mt-1" value={username} onChange={e => setUsername(e.target.value)} placeholder={zh ? '例如 alice 或 admin' : 'e.g. alice'} />
         </label>
         <label>{zh ? '操作类型' : 'Action'}
           <select className="kb-input w-full mt-1" value={verb} onChange={e => {setFocus(undefined);setVerb(e.target.value)}}>
             <option value="">{zh ? '全部操作' : 'All actions'}</option>
-            {filterVerbs.map(v => <option key={v} value={v}>{verbLabel(v)}</option>)}
+            {filterVerbs.map(v => <option key={v} value={v}>{filterVerbLabel(v)}</option>)}
           </select>
         </label>
       </div>
       <details className="text-sm">
         <summary className="cursor-pointer text-slate-600 dark:text-zinc-300">
-          {zh ? '高级筛选' : 'Advanced filters'}{advancedCount > 0 && ' (' + advancedCount + ')'}
+          {zh ? '高级筛选（按 AI 接入凭据 / 单次任务追踪）' : 'Advanced filters'}{advancedCount > 0 && ' (' + advancedCount + ')'}
         </summary>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-3">
-          <label className="min-w-0">{zh ? '接入凭据' : 'Credential'}
+          <label className="min-w-0">{zh ? 'AI 接入凭据' : 'Credential'}
             <select className="kb-input w-full mt-1" value={tokenId} onChange={e => setTokenId(e.target.value)} disabled={!spaceId}>
-              <option value="">{zh ? '所有可见凭据' : 'All visible credentials'}</option>
+              <option value="">{!spaceId ? (zh ? '请先在上方选择一个项目空间' : 'Select a space above first') : (zh ? '该空间下的全部凭据' : 'All visible credentials')}</option>
               {tokens.map(t => <option key={t.id} value={t.id}>{shortLabel(t.name)} · {shortLabel(t.username)} · {shortLabel(t.id)}</option>)}
             </select>
           </label>
-          <label>{zh ? '任务标识（非敏感）' : 'Task ID (non-sensitive)'}
-            <input className="kb-input w-full mt-1" value={taskId} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" onChange={e => { setTaskId(e.target.value); setDetail(null); }} placeholder="task-42" />
+          <label>{zh ? '任务编号（选填）' : 'Task ID (optional)'}
+            <input className="kb-input w-full mt-1" value={taskId} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" onChange={e => { setTaskId(e.target.value); setDetail(null); }} placeholder={zh ? '例如 task-42（勿填密码或正文）' : 'e.g. task-42'} />
           </label>
           <div className="flex flex-wrap gap-3 items-end">
             <label className="inline-flex gap-2 items-center py-2 cursor-pointer">
               <input type="checkbox" checked={onlyExec} onChange={e => setOnlyExec(e.target.checked)} />{zh ? '仅看容器内命令' : 'Container commands only'}
             </label>
-            <button className="kb-btn-secondary" type="button" disabled={loading || !spaceId || !tokenId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)} onClick={() => openTask(spaceId, tokenId, taskId)}>
-              {zh ? '任务详情' : 'Task details'}
+            <button
+              className="kb-btn-secondary"
+              type="button"
+              disabled={loading || !spaceId || !tokenId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)}
+              title={!spaceId || !tokenId || !taskId ? (zh ? '请同时选定项目空间、接入凭据并输入任务编号后再查看任务时间线' : 'Select space, credential and enter task ID to open task timeline') : ''}
+              onClick={() => openTask(spaceId, tokenId, taskId)}
+            >
+              {zh ? '查看任务时间线' : 'Task timeline'}
             </button>
           </div>
         </div>
-        <p className="text-xs mt-2 text-slate-600 dark:text-zinc-300">
-          {zh ? '任务详情仅关联同一空间、接入凭据和任务标识下的记录。' : 'Task details require the same space, credential and explicit task ID.'}
+        <p className="text-xs mt-2 text-slate-500 dark:text-zinc-400">
+          {zh ? '说明：当 AI 助手调用 MCP/kubectl 时附带同一个任务编号，你可以同时选定「空间 + 接入凭据 + 任务编号」，点击「查看任务时间线」把整次任务的所有步骤串起来复盘。' : 'Select a space, credential, and explicit task ID to view the correlated timeline for a single AI task.'}
         </p>
       </details>
       <div className="flex items-center flex-wrap justify-between gap-3">
@@ -277,7 +299,31 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, initialSpaceId =
             : events.length + ' matching records shown (latest 200 at most)'}
       </p>}
       {!loading && !error && events.length === 0 && (
-        <p className="text-sm py-6 text-center">{zh ? '没有匹配的操作记录，请调整或重置筛选条件。' : 'No matching operations. Adjust or reset your filters.'}</p>
+        <div className="py-8 px-4 text-center space-y-2.5">
+          <p className="text-sm font-medium text-slate-700 dark:text-zinc-200">
+            {hasActiveFilters
+              ? (zh ? '当前筛选条件下没有匹配的操作记录' : 'No operations match your current filters')
+              : (zh ? '暂无空间操作记录' : 'No space operations recorded yet')}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto leading-relaxed">
+            {hasActiveFilters
+              ? (zh ? '可以尝试放宽筛选条件，或点击下方重置全部筛选。' : 'Try broadening or resetting your filters.')
+              : (zh
+                  ? '这里记录 AI 编程助手或成员通过接入包对项目空间内应用/资源执行的操作、护栏拦截记录与生产变更。你在控制台新建团队、模板或成员等后台管理配置不会记入此处。'
+                  : 'Records AI tool and member actions inside spaces (deployments, guardrail blocks, MCP calls, production changes). Admin setup actions like creating teams or templates are not listed here.')}
+          </p>
+          <div className="pt-1">
+            {hasActiveFilters ? (
+              <button type="button" onClick={resetFilters} className="kb-btn-secondary text-xs">
+                {zh ? '重置筛选条件' : 'Reset filters'}
+              </button>
+            ) : (
+              <a href="#/portal" className="kb-text-link text-xs">
+                {zh ? '去「我的开发环境」领取空间并体验 AI 部署 →' : 'Open My Dev Spaces to try a deployment →'}
+              </a>
+            )}
+          </div>
+        </div>
       )}
       {focus && !loading && !error && <div className="kb-context-filter">
         <span>{events.some(ev=>String(ev.id)===focus) ? (zh?'已定位工作台选择的操作。':'Showing the selected operation.') :

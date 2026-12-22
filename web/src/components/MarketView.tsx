@@ -293,8 +293,8 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
       <header className="mk-bar">
         <div>
           <h1 className="font-bold">{t('应用市场', 'App Market')}</h1>
-          <p>{t('浏览并一键安装应用和扩展插件，支持第三方 Helm 仓库与本地包。',
-            'Browse and install apps and UI extensions from Helm repositories or local .tgz packages.')}</p>
+          <p>{t('给项目空间一键安装开源应用或扩展页面，支持在线 Helm 应用源与本地 .tgz 包。（集群底层网关/镜像仓在「集群管理」，平台内置能力在「能力扩展」。）',
+            'Install reusable apps and UI extensions into spaces from Helm repositories or local .tgz packages.')}</p>
         </div>
         <div className="mk-actions">
           <button className="kb-btn-secondary" onClick={() => setOverlay('sources')}>
@@ -331,14 +331,19 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
       {message && <Notice>{message}</Notice>}
 
       {section === 'store' && failedSources.length > 0 && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-zinc-900/70 px-3.5 py-2.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
           <span>
-            {t(`有 ${failedSources.length} 个应用源同步失败：${failedSources.map(s => s.name).join('、')}`,
-              `${failedSources.length} source(s) failed to sync: ${failedSources.map(s => s.name).join(', ')}`)}
+            {t(`当前网络下有 ${failedSources.length} 个在线应用源未连通（${failedSources.map(s => s.name).join('、')}）— 你仍可安装已缓存的本地应用，或点右上角「上传 / 打包」离线安装 .tgz 包。`,
+              `${failedSources.length} online source(s) unreachable (${failedSources.map(s => s.name).join(', ')}). You can retry, manage sources, or upload a local .tgz package.`)}
           </span>
-          <button className="underline font-medium cursor-pointer" onClick={() => setOverlay('sources')}>
-            {t('管理应用源', 'Manage sources')}
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <button className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium cursor-pointer" onClick={() => loadAll()}>
+              {t('重试同步', 'Retry')}
+            </button>
+            <button className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium cursor-pointer" onClick={() => setOverlay('sources')}>
+              {t('管理应用源', 'Manage sources')}
+            </button>
+          </div>
         </div>
       )}
 
