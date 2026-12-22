@@ -467,7 +467,7 @@ function Shell() {
           <Sparkles size={17} className="text-cyan-300 shrink-0" />
           <div className="min-w-0">
             <strong>{t.nav.portal}</strong>
-            <span>{zh ? '领空间 · 拿 AI 接入包' : 'Claim space · AI pack'}</span>
+            <span>{zh ? '申请空间 · 获取接入包' : 'Request space · Access pack'}</span>
           </div>
         </button>
         <footer>
@@ -560,7 +560,7 @@ function Shell() {
             </button>
             <button className="kb-help" onClick={() => setShowGuideDrawer(true)}>
               <BookOpen size={17} />
-              <span>{zh ? '新手上手指南' : 'Getting started'}</span>
+              <span>{zh ? '首次使用指南' : 'Getting started'}</span>
             </button>
             <button
               onClick={toggleTheme}
@@ -651,6 +651,7 @@ function Shell() {
                     key={route.panel + ':' + route.query?.toString()}
                     spaces={spaces}
                     canExecute={isGlobalAdmin}
+                    currentUsername={user?.username || ''}
                     initialHistory={route.panel === 'history'}
                     initialQuery={route.query?.get('q') || ''}
                     selectedClusterId={selectedClusterId}

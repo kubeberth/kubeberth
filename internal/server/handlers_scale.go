@@ -940,16 +940,112 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 	if myTokens == nil {
 		myTokens = []*store.KubeconfigToken{}
 	}
+
+	// Lightweight read-only review/preview releases for QA / PM roles (and anyone on the team).
+	type reviewReleaseView struct {
+		TrackID      string   `json:"trackId"`
+		TrackName    string   `json:"trackName"`
+		ReleaseID    string   `json:"releaseId"`
+		Version      string   `json:"version"`
+		Stage        string   `json:"stage"` // test | prod
+		SpaceID      string   `json:"spaceId"`
+		SpaceName    string   `json:"spaceName"`
+		Namespace    string   `json:"namespace"`
+		TestStatus   string   `json:"testStatus,omitempty"`
+		TestVerified bool     `json:"testVerified"`
+		ProdStatus   string   `json:"prodStatus,omitempty"`
+		Notes        string   `json:"notes,omitempty"`
+		AccessURLs   []string `json:"accessUrls"`
+		UpdatedAt    string   `json:"updatedAt"`
+	}
+	spaceByID := map[string]*store.Space{}
+	for _, sp := range allSpaces {
+		spaceByID[sp.ID] = sp
+	}
+	routeURLs := map[string][]string{}
+	if reqs, err := s.store.ListResourceRequests(r.Context(), "", "", "approved"); err == nil {
+		seenURL := map[string]map[string]bool{}
+		for _, rq := range reqs {
+			if rq.Type != "route" || rq.AccessURL == "" || rq.SpaceID == "" {
+				continue
+			}
+			if seenURL[rq.SpaceID] == nil {
+				seenURL[rq.SpaceID] = map[string]bool{}
+			}
+			if !seenURL[rq.SpaceID][rq.AccessURL] {
+				seenURL[rq.SpaceID][rq.AccessURL] = true
+				routeURLs[rq.SpaceID] = append(routeURLs[rq.SpaceID], rq.AccessURL)
+			}
+		}
+	}
+	reviewReleases := make([]reviewReleaseView, 0)
+	if tracks, err := s.store.ListReleaseTracks(r.Context(), me.TeamID); err == nil {
+		for _, tr := range tracks {
+			rels, _ := s.store.ListAppReleases(r.Context(), tr.ID)
+			for _, rel := range rels {
+				if rel.TestStatus == "deployed" || rel.TestStatus == "verified" {
+					if sp := spaceByID[tr.TestSpaceID]; sp != nil {
+						urls := routeURLs[sp.ID]
+						if urls == nil {
+							urls = []string{}
+						}
+						reviewReleases = append(reviewReleases, reviewReleaseView{
+							TrackID:      tr.ID,
+							TrackName:    tr.Name,
+							ReleaseID:    rel.ID,
+							Version:      rel.Version,
+							Stage:        "test",
+							SpaceID:      sp.ID,
+							SpaceName:    sp.Name,
+							Namespace:    sp.Namespace,
+							TestStatus:   rel.TestStatus,
+							TestVerified: rel.TestVerifiedAt != nil,
+							ProdStatus:   rel.ProdStatus,
+							Notes:        rel.Notes,
+							AccessURLs:   urls,
+							UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
+						})
+					}
+				}
+				if rel.ProdStatus == "deployed" {
+					if sp := spaceByID[tr.ProdSpaceID]; sp != nil {
+						urls := routeURLs[sp.ID]
+						if urls == nil {
+							urls = []string{}
+						}
+						reviewReleases = append(reviewReleases, reviewReleaseView{
+							TrackID:      tr.ID,
+							TrackName:    tr.Name,
+							ReleaseID:    rel.ID,
+							Version:      rel.Version,
+							Stage:        "prod",
+							SpaceID:      sp.ID,
+							SpaceName:    sp.Name,
+							Namespace:    sp.Namespace,
+							TestStatus:   rel.TestStatus,
+							TestVerified: rel.TestVerifiedAt != nil,
+							ProdStatus:   rel.ProdStatus,
+							Notes:        rel.Notes,
+							AccessURLs:   urls,
+							UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
+						})
+					}
+				}
+			}
+		}
+	}
+
 	pub := s.resolvePublicURL(r)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       me,
-		"team":       team,
-		"templates":  tpls,
-		"mySpaces":   mySpaces,
-		"myTokens":   myTokens,
-		"publicUrl":  pub,
-		"openApiUrl": pub + "/openapi/v1",
-		"mcpUrl":     pub + "/mcp",
+		"user":           me,
+		"team":           team,
+		"templates":      tpls,
+		"mySpaces":       mySpaces,
+		"myTokens":       myTokens,
+		"reviewReleases": reviewReleases,
+		"publicUrl":      pub,
+		"openApiUrl":     pub + "/openapi/v1",
+		"mcpUrl":         pub + "/mcp",
 	})
 }
 

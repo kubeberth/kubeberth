@@ -820,29 +820,91 @@ export const SpacesView: React.FC<Props> = ({
         {spaceTab === 'overview' && (
           <div className="space-y-4">
             {resources.length === 0 && !wbLoading ? (
-              <div className="kb-card p-6 space-y-4">
-                <div className="space-y-1.5">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                    {zh
-                      ? `空间「${activeSpace.name}」已就绪，等待 AI 部署第一个应用`
-                      : `Space "${activeSpace.name}" is ready for your first AI deployment`}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    {zh
-                      ? '按下面 3 步把开发工具连上这个空间；部署完成后，这里会自动显示运行中的容器、日志和依赖拓扑图。'
-                      : 'Connect your AI coding tool in 3 steps. Live containers, logs, and dependency topology appear here automatically.'}
-                  </p>
+              production ? (
+                <div className="kb-card p-6 space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/25">
+                      {zh ? '生产保护已开启 · 工具代理与 AI 禁止直接写入' : 'Production protection active · direct AI writes disabled'}
+                    </div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white pt-1">
+                      {zh
+                        ? `生产空间「${activeSpace.name}」等待首次受控发布`
+                        : `Production space "${activeSpace.name}" awaits its first controlled release`}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400">
+                      {zh
+                        ? '生产空间不接受 AI 接入包直写。请先完成测试验收与前置资源准备，再通过「版本发布」通道审批下发。'
+                        : 'Direct AI access packs are disabled for production spaces. Complete test sign-off and prerequisites first, then promote through Releases.'}
+                    </p>
+                  </div>
+                  <ol className="space-y-2 text-xs text-slate-700 dark:text-zinc-300 list-decimal pl-5">
+                    <li>{zh ? '在「版本发布」确认开发 → 测试 → 生产发布通道，并完成测试环境验收' : 'Verify the dev → test → prod track in Releases and complete test sign-off'}</li>
+                    <li>{zh ? '如需独立存储卷（PVC）或生产密钥，先在「密钥保险箱」和「资源申请」完成准备' : 'Prepare any required PVCs or production secrets under Secret Vault and Requests'}</li>
+                    <li>{zh ? '提交生产发布申请，由管理员或运维审批后下发，并在「生产应用」记录业务验证' : 'Submit a production release request for admin/ops approval and verify in Production'}</li>
+                  </ol>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a href="#/releases" className="kb-btn-primary text-xs">
+                      {zh ? '前往版本发布' : 'Open Releases'}
+                    </a>
+                    <a href={`#/production/${activeSpace.id}`} className="kb-btn-secondary text-xs">
+                      {zh ? '查看生产应用' : 'Open Production'}
+                    </a>
+                    <button type="button" onClick={() => setSpaceTab('vault')} className="kb-btn-secondary text-xs">
+                      {zh ? '配置生产密钥' : 'Secret Vault'}
+                    </button>
+                    <button type="button" onClick={() => setSpaceTab('requests')} className="kb-btn-secondary text-xs">
+                      {zh ? '资源申请记录' : 'Requests'}
+                    </button>
+                  </div>
                 </div>
-                <ol className="space-y-2 text-xs text-slate-700 dark:text-zinc-300 list-decimal pl-5">
-                  <li>{zh ? '在「我的开发环境」领取个人接入包，或点下方按钮为团队成员签发授权' : 'Claim your personal access pack in My Dev Spaces, or issue a grant for a teammate below'}</li>
-                  <li>{zh ? '把复制的 MCP 配置粘贴到 Cursor / Claude Code / Codex，让 AI 先自查空间边界再部署' : 'Paste the MCP config into Cursor / Claude Code / Codex and ask AI to inspect its boundaries first'}</li>
-                  <li>{zh ? '通过 kubectl port-forward 本机自测，再回到此页查看实时资源、拓扑与操作审计' : 'Test locally with kubectl port-forward, then return here to inspect resources, topology, and audit logs'}</li>
-                </ol>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <a href="#/portal" className="kb-btn-primary text-xs">
-                    {zh ? '去「我的开发环境」拿接入包' : 'Go to My Dev Spaces'}
-                  </a>
-                  {!production && (
+              ) : ['test', 'testing', 'staging', 'qa'].includes(
+                  (clusters.find((c) => c.id === activeSpace.clusterId)?.env || '').toLowerCase()
+                ) || /(^|[-_])(test|testing|staging|qa)([-_]|$)/i.test(activeSpace.name) ? (
+                <div className="kb-card p-6 space-y-4">
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {zh
+                        ? `测试空间「${activeSpace.name}」已就绪，等待部署待验收版本`
+                        : `Test space "${activeSpace.name}" is ready for a release candidate`}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400">
+                      {zh
+                        ? '请从「版本发布」将开发空间切出的版本部署到此测试空间；部署就绪后即可安排测试验收与反馈。'
+                        : 'Promote a release cut from development into this test space under Releases, then verify readiness and hand off to QA.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a href="#/releases" className="kb-btn-primary text-xs">
+                      {zh ? '前往版本发布' : 'Open Releases'}
+                    </a>
+                    <button type="button" onClick={() => setSpaceTab('settings')} className="kb-btn-secondary text-xs">
+                      {zh ? '查看护栏与配额' : 'Guardrails & Quota'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="kb-card p-6 space-y-4">
+                  <div className="space-y-1.5">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      {zh
+                        ? `开发空间「${activeSpace.name}」已就绪，等待首次应用部署`
+                        : `Dev space "${activeSpace.name}" is ready for your first deployment`}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400">
+                      {zh
+                        ? '完成以下 3 步将开发工具接入本空间；部署后，此处将显示运行中的容器、日志与依赖拓扑图。'
+                        : 'Connect your coding tool in 3 steps. Live containers, logs, and dependency topology appear here automatically.'}
+                    </p>
+                  </div>
+                  <ol className="space-y-2 text-xs text-slate-700 dark:text-zinc-300 list-decimal pl-5">
+                    <li>{zh ? '在「我的开发环境」获取个人接入包，或点击下方按钮为团队成员签发授权' : 'Get your personal access pack in My Dev Spaces, or issue a grant for a teammate below'}</li>
+                    <li>{zh ? '将 MCP 配置填入 Cursor / Claude Code / Codex，先确认空间边界与配额，再部署应用' : 'Configure MCP in Cursor / Claude Code / Codex, check scope and quota first, then deploy'}</li>
+                    <li>{zh ? '通过 kubectl port-forward 进行本地自测，完成后返回此页查看资源状态、拓扑与操作记录' : 'Test locally with kubectl port-forward, then return here to inspect resources, topology, and activity'}</li>
+                  </ol>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a href="#/portal" className="kb-btn-primary text-xs">
+                      {zh ? '前往「我的开发环境」获取接入包' : 'Open My Dev Spaces'}
+                    </a>
                     <button
                       type="button"
                       onClick={() => onGoIssuePack(activeSpace.id)}
@@ -851,9 +913,9 @@ export const SpacesView: React.FC<Props> = ({
                       <KeyRound className="w-3.5 h-3.5" />
                       {zh ? '为成员签发授权' : 'Issue Member Grant'}
                     </button>
-                  )}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <>
                 <div className="kb-card p-4">

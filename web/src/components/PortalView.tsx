@@ -44,6 +44,11 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
 
   const [portalData, setPortalData] = useState<PortalMeResponse | null>(null);
   const [checking, setChecking] = useState(true);
+  const isReviewerRole = Boolean(portalData && ['qa', 'pm'].includes(portalData.user.role));
+  const portalTitle = isReviewerRole
+    ? (zh ? '待验收与体验环境' : 'Review & Preview')
+    : t.portal.title;
+  const reviewReleases = portalData?.reviewReleases || [];
 
   const [inviteCode, setInviteCode] = useState(inviteCodeFromUrl || '');
   const [inviteInfo, setInviteInfo] = useState<{
@@ -186,7 +191,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
           />
           <span className="font-bold text-sm">{t.brand.name}</span>
           <span className="px-2 py-0.5 text-[10px] hidden sm:inline kb-mono font-semibold rounded-full bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-400/25">
-            {t.nav.portal}
+            {portalTitle}
           </span>
         </div>
 
@@ -215,11 +220,13 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
       <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-5 space-y-4">
         <div className="kb-portal-intro">
           <div>
-            <h1>{t.portal.title}</h1>
-            <p>{!portalData?t.portal.subtitle:hasActiveGrant?
+            <h1>{portalTitle}</h1>
+            <p>{!portalData?t.portal.subtitle:isReviewerRole?
+              (zh?'查看当前待测试验收或可体验的版本、访问地址与反馈联系人。':'Inspect releases awaiting QA sign-off or ready for preview, plus access links and feedback contacts.'):
+              hasActiveGrant?
               (zh?'查看已授权的空间和有效期，按需连接开发工具。':'Review active grants and connect your tools.'):
               needsGrant ? (zh ? '当前没有生效的接入授权，请联系管理员为已有空间重新授权。' : 'No active grants. Ask an administrator for a new grant to your existing space.') :
-              (zh?'先领取开发空间，再用接入包配置开发工具。':'Claim a development space, then use its access pack to configure your tools.')}</p>
+              (zh?'先申请开发空间，再用接入包配置开发工具。':'Request a development space, then use its access pack to configure your tools.')}</p>
             <a href={guideURL(zh,hasActiveGrant?'first-deployment#verify':needsGrant?'admin-handbook':'first-deployment#claim')} className="kb-text-link" target="_blank" rel="noopener noreferrer">
               {!hasActiveGrant&&needsGrant?(zh?'查看授权说明':'Access grant guidance'):(zh?'查看接入和部署示例':'Access and deployment guide')} →
             </a>
@@ -519,8 +526,83 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               );
             })()}
 
+            {isReviewerRole && (
+              <SpotlightCard className="p-5">
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      {zh ? `待验收与可体验版本 (${reviewReleases.length})` : `Releases for review & preview (${reviewReleases.length})`}
+                    </h2>
+                    {portalData.team?.approverName && (
+                      <span className="text-xs text-slate-500 dark:text-zinc-400">
+                        {zh ? '反馈对象：' : 'Feedback contact: '}
+                        {[portalData.team.approverName, portalData.team.approverContact].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
+                  </div>
+                  {reviewReleases.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 py-3">
+                      {zh
+                        ? '当前团队暂无已部署到测试或生产环境的待验收版本。开发完成并推送到测试环境后，这里会自动列出版本信息与访问地址。'
+                        : 'No releases are currently deployed to test or production for your team.'}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-white/10">
+                      {reviewReleases.map((rel) => {
+                        const badge = rel.stage === 'prod'
+                          ? (zh ? '线上运行' : 'Live in Prod')
+                          : rel.testVerified
+                            ? (zh ? '测试已通过' : 'Test verified')
+                            : (zh ? '待测试验收' : 'Awaiting QA');
+                        const badgeCls = rel.stage === 'prod'
+                          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : rel.testVerified
+                            ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                            : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300';
+                        const summary = `${rel.trackName} ${rel.version} (${rel.stage === 'prod' ? 'prod' : 'test'} / ${rel.spaceName}) - ${badge}${rel.accessUrls.length ? ' - ' + rel.accessUrls.join(', ') : ''}`;
+                        return (
+                          <div key={`${rel.releaseId}-${rel.stage}`} className="py-3 flex flex-wrap items-start justify-between gap-3 text-xs">
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-sm text-slate-900 dark:text-white">{rel.trackName}</span>
+                                <span className="kb-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">{rel.version}</span>
+                                <span className={`px-2 py-0.5 rounded-full font-medium ${badgeCls}`}>{badge}</span>
+                              </div>
+                              <div className="text-slate-500 dark:text-zinc-400">
+                                {rel.stage === 'prod' ? (zh ? '生产空间' : 'Prod space') : (zh ? '测试空间' : 'Test space')}: {rel.spaceName} (<span className="kb-mono">{rel.namespace}</span>)
+                              </div>
+                              {rel.notes && <div className="text-slate-700 dark:text-zinc-300">{rel.notes}</div>}
+                              {rel.accessUrls.length > 0 ? (
+                                <div className="flex flex-wrap gap-2 pt-0.5">
+                                  {rel.accessUrls.map((u) => (
+                                    <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="kb-text-link kb-mono">{u}</a>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-slate-500 dark:text-zinc-400">
+                                  {zh ? '当前为集群内访问，请联系开发或负责人提供预览路由或端口转发方式。' : 'Cluster-internal only; ask engineering for a preview route or port-forward.'}
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                              onClick={() => navigator.clipboard?.writeText(summary)}
+                            >
+                              {zh ? '复制验收信息' : 'Copy summary'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </SpotlightCard>
+            )}
+
             {/* Self-Service Sandbox Vending */}
-            <SpotlightCard className="p-5">
+            {(() => {
+              const vendingBody = (
               <div className="space-y-4">
                 <div className="flex items-center gap-2">
                   <Plus className="w-4 h-4 text-indigo-500" />
@@ -606,7 +688,18 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   </form>
                 )}
               </div>
-            </SpotlightCard>
+              );
+              return isReviewerRole ? (
+                <details className="kb-card p-4">
+                  <summary className="cursor-pointer text-sm font-semibold text-slate-700 dark:text-zinc-200">
+                    {zh ? '需要临时调试环境？展开申请独立开发空间' : 'Need a personal sandbox? Request a dev space'}
+                  </summary>
+                  <div className="pt-4">{vendingBody}</div>
+                </details>
+              ) : (
+                <SpotlightCard className="p-5">{vendingBody}</SpotlightCard>
+              );
+            })()}
           </div>
         )}
       </main>

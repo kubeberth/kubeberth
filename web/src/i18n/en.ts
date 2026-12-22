@@ -361,7 +361,7 @@ export const en = {
     mySandboxes: 'My Dev Sandboxes',
     vendBtn: 'Request a development environment',
     renewToken: 'Renew access',
-    cliTip: 'Zero-manual CLI onboarding:',
+    cliTip: 'Zero-manual CLI onboarding',
     backConsole: 'Admin Console',
   },
   scale: {

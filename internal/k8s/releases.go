@@ -38,7 +38,7 @@ type ReleaseDiffItem struct {
 	Resource   string `json:"resource"` // e.g. Deployment/order-web
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
-	Action     string `json:"action"` // create | update | unchanged
+	Action     string `json:"action"` // create | update | retain | unchanged
 	Summary    string `json:"summary"`
 	BeforeYAML string `json:"beforeYaml,omitempty"`
 	AfterYAML  string `json:"afterYaml,omitempty"`
@@ -361,9 +361,12 @@ func (m *Manager) DiffReleaseAgainstSpace(ctx context.Context, c *store.Cluster,
 	if err != nil {
 		return nil, err
 	}
+	return diffReleaseYAML(targetNS, liveCap.ManifestYAML, renderedYAML), nil
+}
 
+func diffReleaseYAML(targetNS, liveYAML, renderedYAML string) []ReleaseDiffItem {
 	liveDocs := map[string]string{}
-	for _, doc := range splitYAMLDocs(liveCap.ManifestYAML) {
+	for _, doc := range splitYAMLDocs(liveYAML) {
 		k, name := extractKindName(doc)
 		if k != "" && name != "" {
 			liveDocs[k+"/"+name] = doc
@@ -389,6 +392,19 @@ func (m *Manager) DiffReleaseAgainstSpace(ctx context.Context, c *store.Cluster,
 			})
 			continue
 		}
+		// DeployReleaseToSpace never updates an existing PVC; it preserves the existing claim and volume data.
+		if k == "PersistentVolumeClaim" {
+			diffs = append(diffs, ReleaseDiffItem{
+				Resource:   key,
+				Kind:       k,
+				Name:       name,
+				Action:     "retain",
+				Summary:    "Existing PVC will be retained unchanged (volume data preserved)",
+				BeforeYAML: prev,
+				AfterYAML:  doc,
+			})
+			continue
+		}
 		if normalizeYAMLCompare(prev) == normalizeYAMLCompare(doc) {
 			diffs = append(diffs, ReleaseDiffItem{
 				Resource:   key,
@@ -411,7 +427,7 @@ func (m *Manager) DiffReleaseAgainstSpace(ctx context.Context, c *store.Cluster,
 			})
 		}
 	}
-	return diffs, nil
+	return diffs
 }
 
 // DeployReleaseToSpace applies a rendered AppRelease to targetNS:

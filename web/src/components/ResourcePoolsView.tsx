@@ -300,7 +300,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
               {t.approvals.storageAllocated} · {activeCluster?.name || poolClusterId} ({visibleStorage.length})
             </h2>
             <p className="mb-3 text-sm text-slate-600 dark:text-zinc-300">
-              {zh ? '这里列出各空间已申请的数据存储盘（PVC）。「已绑定」表示磁盘已分配就绪，实际写入占用需在应用或监控内查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
+              {zh ? '这里列出各空间已申请的存储卷（PVC）。「已绑定」表示存储卷已分配就绪，实际写入占用需在应用或监控内查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
             </p>
             {visibleStorage.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">

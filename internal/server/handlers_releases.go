@@ -70,10 +70,43 @@ func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request)
 			for _, sn := range snapshots {
 				available[sn.ID] = sn.ResourceCount > 0
 			}
+			// Find the earliest deployed release on this track for legacy Beta 3 backward compatibility.
+			earliestProdID := ""
+			var earliestProdAt time.Time
+			for _, rel := range rels {
+				if rel.ProdStatus != "deployed" {
+					continue
+				}
+				at := rel.CreatedAt
+				if rel.ProdDeployedAt != nil && !rel.ProdDeployedAt.IsZero() {
+					at = *rel.ProdDeployedAt
+				}
+				if earliestProdID == "" || at.Before(earliestProdAt) {
+					earliestProdID = rel.ID
+					earliestProdAt = at
+				}
+			}
 			for i, rel := range rels {
 				if rel.ProdPreSnapshotID != "" && !available[rel.ProdPreSnapshotID] {
 					cp := *rel
 					cp.ProdPreSnapshotID = ""
+					cp.ProdPreSnapshotState = "missing"
+					rels[i] = &cp
+					continue
+				}
+				if rel.ProdPreSnapshotID != "" && rel.ProdPreSnapshotState == "" {
+					cp := *rel
+					cp.ProdPreSnapshotState = "captured"
+					rels[i] = &cp
+					continue
+				}
+				if rel.ProdStatus == "deployed" && rel.ProdPreSnapshotID == "" && rel.ProdPreSnapshotState == "" {
+					cp := *rel
+					if rel.ID == earliestProdID {
+						cp.ProdPreSnapshotState = "first_deploy"
+					} else {
+						cp.ProdPreSnapshotState = "missing"
+					}
 					rels[i] = &cp
 				}
 			}
@@ -837,6 +870,9 @@ func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.R
 			return fmt.Errorf("cannot save pre-deployment snapshot")
 		}
 		rel.ProdPreSnapshotID = snap.ID
+		rel.ProdPreSnapshotState = "captured"
+	} else {
+		rel.ProdPreSnapshotState = "first_deploy"
 	}
 
 	// 2. Apply deterministic ProdOverlay (replicas, limits, gateway host, VaultSecretMap!)

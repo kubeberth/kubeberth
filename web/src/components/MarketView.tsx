@@ -405,6 +405,20 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
               <>
                 <p>{t('你可以添加任意 Helm 插件源（如社区仓库或自建 GitHub Pages），或直接上传本地 .tgz 插件包安装。',
                   'Add any Helm plugin repository under Sources, or upload a local .tgz chart to install directly.')}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-left max-w-2xl mx-auto pt-1 text-xs">
+                  <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                    <div className="font-semibold text-slate-800 dark:text-white mb-1">{t('可扩展能力', 'What plugins add')}</div>
+                    <div className="text-slate-500 dark:text-zinc-400">{t('自定义控制台页面、AI MCP 工具与审批通知集成。网关与镜像仓等集群组件请前往「集群管理 → 集群组件」。', 'Custom UI tabs, AI MCP tools, and notification integrations. Manage gateway/registry under Clusters → Components.')}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                    <div className="font-semibold text-slate-800 dark:text-white mb-1">{t('权限边界', 'Permission scope')}</div>
+                    <div className="text-slate-500 dark:text-zinc-400">{t('扩展页面与工具在受控沙箱与声明接口内运行，不默认获取集群管理员凭据。', 'Extensions run within declared interfaces and sandboxed proxies without cluster-admin credentials.')}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                    <div className="font-semibold text-slate-800 dark:text-white mb-1">{t('如何开始', 'Getting started')}</div>
+                    <div className="text-slate-500 dark:text-zinc-400">{t('添加标准 Helm index.yaml 仓库订阅，或直接上传本地 .tgz 插件包安装。', 'Subscribe to any Helm index.yaml repository, or upload a local .tgz chart directly.')}</div>
+                  </div>
+                </div>
                 <div className="mk-actions justify-center pt-1">
                   <button className="kb-btn-secondary" onClick={() => setOverlay('sources')}>
                     <Globe size={16} /> {t('添加插件源', 'Add Source')}

@@ -150,7 +150,11 @@ export function ReleaseHistory({
                 </p>
               )}
               {rel.prodStatus === 'deployed' && !rel.prodPreSnapshotId && (
-                <p className="kb-version-warning">{text('缺少发布前配置快照', 'No pre-release snapshot')}</p>
+                rel.prodPreSnapshotState === 'first_deploy' ? (
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">{text('首次发布（无历史配置快照）', 'Initial release (no prior snapshot)')}</p>
+                ) : (
+                  <p className="kb-version-warning">{text('缺少发布前配置快照', 'No pre-release snapshot')}</p>
+                )
               )}
               {rel.prodStatus === 'pending' && !allowedToSubmit && (
                 <p>

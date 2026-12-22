@@ -25,6 +25,7 @@ import { formatTime } from '../utils';
 interface Props {
   spaces: Space[];
   canExecute: boolean;
+  currentUsername?: string;
   initialHistory?: boolean;
   initialQuery?: string;
   selectedClusterId: string;
@@ -35,13 +36,14 @@ interface Props {
 
 export const ApprovalsView: React.FC<Props> = ({
   selectedClusterId,
-  spaces, canExecute, initialHistory, initialQuery,
+  spaces, canExecute, currentUsername, initialHistory, initialQuery,
   clusters,
   plugins,
   onRefreshGlobal,
 }) => {
   const { t, lang } = useI18n();
   const [tab, setTab] = useState<'pending' | 'history' | 'notifiers'>(initialHistory?'history':'pending');
+  const [pendingScope, setPendingScope] = useState<'all' | 'actionable' | 'mine'>('all');
   const zh = lang === 'zh';
   const [query, setQuery] = useState(initialQuery || '');
   const [review, setReview] = useState<ResourceRequest>();
@@ -312,7 +314,31 @@ export const ApprovalsView: React.FC<Props> = ({
     return null;
   };
 
-  const matched = requests.filter(r => !query.trim() || [r.id,r.username,r.spaceName,r.namespace,r.volumeName,r.resourceName,r.trackName,r.releaseVersion,r.reason,r.serviceName,r.status,typeLabel(r)].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
+  const canActOn = (r: ResourceRequest) =>
+    r.status === 'pending' &&
+    (canExecute || (r.type !== 'release_prod' && r.type !== 'production_change' && !spaces.some((sp) => sp.id === r.spaceId && isProduction(sp))));
+  const isSubmittedByMe = (r: ResourceRequest) =>
+    Boolean(currentUsername && r.username === currentUsername);
+  const pendingActionableCount = requests.filter(canActOn).length;
+  const pendingMineCount = requests.filter((r) => r.status === 'pending' && isSubmittedByMe(r)).length;
+  const scopedCluster = selectedClusterId
+    ? clusters.find((c) => c.id === selectedClusterId)
+    : clusters.length === 1
+      ? clusters[0]
+      : undefined;
+  const scopedPol = scopedCluster?.poolConfig?.approvalPolicy;
+  const scopedNonDevManual = Boolean(scopedPol?.requireManualForNonDev && scopedCluster?.env?.toLowerCase() !== 'dev');
+  const scopedHasAutoStorage = Boolean(!scopedNonDevManual && (scopedPol?.autoApproveStorageMaxGi ?? 0) > 0);
+  const scopedHasAutoRoute = Boolean(!scopedNonDevManual && scopedPol?.autoApproveDevHttpRoute);
+
+  const searchFiltered = requests.filter(r => !query.trim() || [r.id,r.username,r.spaceName,r.namespace,r.volumeName,r.resourceName,r.trackName,r.releaseVersion,r.reason,r.serviceName,r.status,typeLabel(r)].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
+  const matched = tab === 'pending'
+    ? searchFiltered.filter((r) => {
+        if (pendingScope === 'actionable') return canActOn(r);
+        if (pendingScope === 'mine') return isSubmittedByMe(r);
+        return true;
+      })
+    : searchFiltered;
   const tabs = [
     { id: 'pending', label: t.approvals.tabPending },
     { id: 'history', label: t.approvals.tabHistory },
@@ -358,24 +384,79 @@ export const ApprovalsView: React.FC<Props> = ({
       {(tab === 'pending' || tab === 'history') && (
         <div className="space-y-3">
           {tab === 'pending' && (
-            <div className="kb-card p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-zinc-300">
-                <span className="font-semibold text-slate-800 dark:text-white">{zh ? '三色分流规则：' : 'Risk tiers:'}</span>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">
-                  {zh ? '绿灯 · 合规小额存储/健康路由自动放行' : 'Green · Auto-approve compliant dev requests'}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
-                  {zh ? '黄灯 · 临时预览自动限时开放' : 'Yellow · Timed preview lease'}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium">
-                  {zh ? '红灯 · 大额资源 / 生产发布 / 生产变更在此人工审批' : 'Red · Manual review here'}
-                </span>
+            <div className="kb-card p-3.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-zinc-300">
+                  <span className="font-semibold text-slate-800 dark:text-white">
+                    {zh
+                      ? scopedCluster ? `当前策略（${scopedCluster.name}）：` : '审批与放行规则：'
+                      : scopedCluster ? `Active policy (${scopedCluster.name}):` : 'Approval policy:'}
+                  </span>
+                  {!scopedCluster ? (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-medium">
+                      {zh ? '全部集群视图：自动放行阈值与人工审批范围以各目标集群配置为准' : 'All clusters view: thresholds and manual review follow each target cluster policy'}
+                    </span>
+                  ) : scopedNonDevManual ? (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium">
+                      {zh ? '非开发集群 · 所有存储卷、公网入口、生产发布与变更均需人工审批' : 'Non-dev cluster · manual review required for all storage, routes, and releases'}
+                    </span>
+                  ) : (
+                    <>
+                      {scopedHasAutoStorage && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">
+                          {zh ? `绿灯 · ≤ ${scopedPol?.autoApproveStorageMaxGi} GiB 存储卷自动放行` : `Green · auto-approve storage ≤ ${scopedPol?.autoApproveStorageMaxGi} GiB`}
+                        </span>
+                      )}
+                      {scopedHasAutoRoute && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                          {zh ? `黄灯 · 开发 HTTP 预览路由限时放行（${scopedPol?.defaultLeaseHours || 24}h）` : `Yellow · dev HTTP preview routes (${scopedPol?.defaultLeaseHours || 24}h TTL)`}
+                        </span>
+                      )}
+                      {!scopedHasAutoStorage && !scopedHasAutoRoute ? (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium">
+                          {zh ? '已关闭自动放行 · 所有存储卷、公网入口与生产变更均需人工审批' : 'Auto-approval disabled · manual review required for all requests'}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium">
+                          {zh ? '红灯 · 超额存储 / 生产发布 / 生产变更需人工审批' : 'Red · manual review for large storage, releases & prod changes'}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+                {canExecute && (
+                  <a href="#/clusters" className="kb-text-link">
+                    {zh ? '调整集群策略 →' : 'Configure cluster policy →'}
+                  </a>
+                )}
               </div>
-              {canExecute && (
-                <a href="#/clusters" className="kb-text-link">
-                  {zh ? '调整集群审批策略 →' : 'Configure cluster policy →'}
-                </a>
-              )}
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                {zh
+                  ? '说明：被护栏代理拦截的操作会返回 403 与申请路径，不会自动生成审批单；需由工具或成员主动提交正式申请。'
+                  : 'Note: requests blocked by the guardrail proxy return 403 with guidance and do not auto-create tickets. Submit a request explicitly.'}
+              </p>
+            </div>
+          )}
+          {tab === 'pending' && requests.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {([
+                { id: 'all', label: zh ? `全部待审批 (${requests.length})` : `All pending (${requests.length})` },
+                { id: 'actionable', label: zh ? `待我处理 (${pendingActionableCount})` : `Actionable by me (${pendingActionableCount})` },
+                { id: 'mine', label: zh ? `我提交的 (${pendingMineCount})` : `Submitted by me (${pendingMineCount})` },
+              ] as const).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPendingScope(item.id)}
+                  className={`px-3 py-1 rounded-full border font-medium transition-colors cursor-pointer ${
+                    pendingScope === item.id
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-white/10 hover:border-indigo-300'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           )}
           {(requests.length>0 || query) && <div className="flex flex-wrap gap-2 items-center">
@@ -474,23 +555,29 @@ export const ApprovalsView: React.FC<Props> = ({
                   )}
                 </div>
 
-                {r.status === 'pending' && (canExecute || (r.type!=='release_prod' && r.type!=='production_change' && !spaces.some(sp=>sp.id===r.spaceId && isProduction(sp)))) && (
-                  <div className="kb-request-actions">
-                    <button onClick={() => r.type==='production_change' ? setReview(r) : openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : r.type==='release_prod' ? (zh?'审核发布':'Review release') : t.approvals.approveBtn}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setRejectTarget(r);
-                        setRejectReason('');
-                      }}
-                      className="kb-btn-danger py-1.5 px-3 text-xs"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      {t.approvals.rejectBtn}
-                    </button>
-                  </div>
+                {r.status === 'pending' && (
+                  canActOn(r) ? (
+                    <div className="kb-request-actions">
+                      <button onClick={() => r.type==='production_change' ? setReview(r) : openApprove(r)} className="kb-btn-primary py-1.5 px-3 text-xs">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {r.type==='production_change' ? (zh?'预览并审批':'Preview and review') : r.type==='release_prod' ? (zh?'审核发布':'Review release') : t.approvals.approveBtn}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setRejectTarget(r);
+                          setRejectReason('');
+                        }}
+                        className="kb-btn-danger py-1.5 px-3 text-xs"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        {t.approvals.rejectBtn}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 whitespace-nowrap self-center">
+                      {zh ? '当前处理角色：管理员 / 运维' : 'Awaiting Admin / Ops review'}
+                    </div>
+                  )
                 )}
               </div>
             ))}

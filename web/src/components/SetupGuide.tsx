@@ -91,7 +91,7 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
         <header>
           <div className="kb-line">
             <BookOpen size={19} />
-            {text('新手上手指南', 'Getting started')}
+            {text('首次使用指南', 'Getting started')}
           </div>
           <button type="button" className="kb-icon-action" aria-label={t.common.close} onClick={onClose}>
             <X size={20} />

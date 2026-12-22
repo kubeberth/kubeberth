@@ -174,7 +174,7 @@ export const CommandPalette: React.FC<{
 
     const navs = [
       { id: 'nav-overview', group: t.nav.coreSection, title: t.nav.overview, tab: 'overview', icon: <LayoutDashboard className="w-4 h-4 text-indigo-500" /> },
-      { id: 'nav-portal', group: t.nav.coreSection, title: `${t.nav.portal} (${lang === 'zh' ? '领空间 / 拿 AI 接入包' : 'Developer Portal'})`, tab: 'portal', icon: <Sparkles className="w-4 h-4 text-cyan-500" /> },
+      { id: 'nav-portal', group: t.nav.coreSection, title: `${t.nav.portal} (${lang === 'zh' ? '申请空间 / 获取接入包' : 'Developer Portal'})`, tab: 'portal', icon: <Sparkles className="w-4 h-4 text-cyan-500" /> },
       { id: 'nav-spaces', group: t.nav.coreSection, title: t.nav.spaces, tab: 'spaces', icon: <Layers className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-releases', group: t.nav.coreSection, title: t.nav.releases, tab: 'releases', icon: <Rocket className="w-4 h-4 text-rose-500" /> },
       { id: 'nav-production', group: t.nav.coreSection, title: lang === 'zh' ? '生产应用' : 'Production', tab: 'production', icon: <ShieldCheck className="w-4 h-4 text-indigo-500" /> },

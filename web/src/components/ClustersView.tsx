@@ -220,7 +220,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                       : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
                   </div>
                   <div className="space-y-1">
-                    <h4 className="font-semibold">{zh ? 'AI 审批策略' : 'AI approval policy'}</h4>
+                    <h4 className="font-semibold">{zh ? '审批与放行规则' : 'Approval & auto-approve policy'}</h4>
                     {!pol ? (
                       <p>{zh ? '暂无规则信息' : 'No policy information available'}</p>
                     ) : manual ? (

@@ -79,7 +79,8 @@ test('a new test does not hide missing recovery evidence on a prior production a
   assert.equal(stageStatus('prod', tr, latest, true).label, '未发布');
   assert.equal(stageStatus('test', tr, latest, true).label, '待验收');
   assert.equal(reminders()[0].href, '#/production/p?view=restore');
-  assert.deepEqual(reminders(tr, {}, []), []);
+  // Without a bound production space, only the pending test verification reminder appears.
+  assert.deepEqual(reminders(tr, {}, []).map((x) => x.key), ['verify-test-r2']);
   assert.deepEqual(reminders({ ...tr, releases: [{ ...initial, prodPreSnapshotId: 'valid' }] }), []);
 });
 test('rolled back, pending review and failed are distinct states', () => {
@@ -295,4 +296,43 @@ test('activity labels disambiguate equal names and omit arbitrary address or com
   assert.equal(shortLabel('deploy-demo'), 'deploy-demo');
   assert.equal(shortLabel('https://example.test/?id=123'), '—');
   assert.equal(shortLabel('line1\nline2'), '—');
+});
+
+test('first_deploy prod release skips snapshot warning while missing snapshot warns and unverified test release reminds', () => {
+  const firstTrack = {
+    id: 'trk-1',
+    name: 'order-desk',
+    prodSpaceId: 'p',
+    testSpaceName: 'order-desk-test',
+    releases: [
+      { id: 'r1', version: '1.0.0', prodStatus: 'deployed', prodPreSnapshotState: 'first_deploy', createdAt: '2026-12-22T01:00:00Z' },
+    ],
+  };
+  assert.deepEqual(buildReminders([prod], [firstTrack], {}, [], {}, true, true), []);
+
+  const missingSnapTrack = {
+    id: 'trk-2',
+    name: 'billing',
+    prodSpaceId: 'p',
+    releases: [
+      { id: 'r2', version: '2.0.0', prodStatus: 'deployed', prodPreSnapshotState: 'missing', createdAt: '2026-12-22T02:00:00Z' },
+    ],
+  };
+  const missingIssues = buildReminders([prod], [missingSnapTrack], {}, [], {}, true, true);
+  assert.equal(missingIssues.length, 1);
+  assert.equal(missingIssues[0].heading, '缺少发布前配置快照');
+
+  const verifyTrack = {
+    id: 'trk-3',
+    name: 'crm',
+    testSpaceName: 'crm-test',
+    prodSpaceId: 'p',
+    releases: [
+      { id: 'r3', version: '1.1.0', testStatus: 'deployed', prodStatus: 'pending', updatedAt: '2026-12-22T03:00:00Z' },
+    ],
+  };
+  const verifyIssues = buildReminders([prod], [verifyTrack], {}, [], {}, true, false);
+  assert.equal(verifyIssues.length, 1);
+  assert.equal(verifyIssues[0].heading, '版本待测试验收');
+  assert.equal(verifyIssues[0].href, '#/releases?track=trk-3');
 });

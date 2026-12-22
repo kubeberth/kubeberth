@@ -62,7 +62,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
     },
     {
       icon: Files,
-      label: text('第 3 步 · 创建开发环境模板（给 AI 画安全边界）', 'Step 3 · Create a dev template'),
+      label: text('第 3 步 · 创建开发环境模板（设置 AI 操作范围与资源限制）', 'Step 3 · Create a dev template'),
       ready: usable.length > 0,
       info:
         templates === null
@@ -88,12 +88,12 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
         <div>
           <span className="kb-line">
             <Sparkles size={16} />
-            {text('3 分钟上手 · 让 AI 安全部署第一个应用', 'Quick start · First AI-governed deployment')}
+            {text('首次部署引导 · 配置受控 AI 开发环境', 'Quick start · First AI-governed deployment')}
           </span>
           <h2>{text('按顺序走完 4 步，拿到 AI 安全接入包', 'Follow 4 steps to get your AI Access Pack')}</h2>
           <p>
             {text(
-              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的开发环境」领一个独立空间，把生成的接入包配进 Cursor / Claude Code 就能安全开干。',
+              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的开发环境」申请一个独立空间，把生成的接入包配进 Cursor / Claude Code / Codex 即可在授权范围内部署应用。',
               'Never hand cluster-admin credentials to an agent. Set quota & guardrails, claim a scoped dev space, and connect Cursor or Claude Code safely.'
             )}
           </p>
@@ -246,7 +246,7 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const steps = [
     {
-      label: text('1. 在「我的开发环境」一键领空间', '1. Claim a dev space in the portal'),
+      label: text('1. 在「我的开发环境」申请开发空间', '1. Request a dev space in the portal'),
       desc: text(
         '选好模板、填个应用名，立刻拿到包含 MCP 配置、SKILL.md 和受限 kubeconfig 的安全接入包。',
         'Pick a template, name your app, and get an access pack with MCP config, SKILL.md and scoped kubeconfig.'

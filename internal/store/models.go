@@ -502,6 +502,7 @@ type AppRelease struct {
 	ProdStatus             string     `json:"prodStatus"` // pending | approval_pending | deployed | rolled_back | failed
 	ProdApprovalRequestID  string     `json:"prodApprovalRequestId,omitempty"`
 	ProdPreSnapshotID      string     `json:"prodPreSnapshotId,omitempty"`
+	ProdPreSnapshotState   string     `json:"prodPreSnapshotState,omitempty"` // captured | first_deploy | missing
 	ProdDeployedBy         string     `json:"prodDeployedBy,omitempty"`
 	ProdDeployedAt         *time.Time `json:"prodDeployedAt,omitempty"`
 	CreatedBy              string     `json:"createdBy"`

@@ -209,3 +209,70 @@ func TestReleaseDigestPinningPVCAndRouteFiltering(t *testing.T) {
 		t.Fatalf("expected 203.0.113.20 from fallbackPublicURL, got %q", got)
 	}
 }
+
+func TestDiffReleaseYAMLRetainsExistingPVC(t *testing.T) {
+	liveYAML := `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: order-data
+  namespace: kb-order-prod
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-web
+  namespace: kb-order-prod
+spec:
+  replicas: 1`
+
+	renderedYAML := `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: order-data
+  namespace: kb-order-prod
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: order-new-pvc
+  namespace: kb-order-prod
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-web
+  namespace: kb-order-prod
+spec:
+  replicas: 2`
+
+	diffs := diffReleaseYAML("kb-order-prod", liveYAML, renderedYAML)
+	byKey := map[string]ReleaseDiffItem{}
+	for _, d := range diffs {
+		byKey[d.Resource] = d
+	}
+	if byKey["PersistentVolumeClaim/order-data"].Action != "retain" {
+		t.Fatalf("expected existing PVC to be marked retain, got %+v", byKey["PersistentVolumeClaim/order-data"])
+	}
+	if byKey["PersistentVolumeClaim/order-new-pvc"].Action != "create" {
+		t.Fatalf("expected missing PVC to be marked create, got %+v", byKey["PersistentVolumeClaim/order-new-pvc"])
+	}
+	if byKey["Deployment/order-web"].Action != "update" {
+		t.Fatalf("expected modified Deployment to be marked update, got %+v", byKey["Deployment/order-web"])
+	}
+}

@@ -741,33 +741,70 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 rounded-xl px-3 py-2">
+              {(['create', 'update', 'retain', 'unchanged'] as const).map((act) => {
+                const count = diffModal.diffs.filter((item) => item.action === act).length;
+                if (count === 0) return null;
+                const cls =
+                  act === 'create'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                    : act === 'update'
+                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    : act === 'retain'
+                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
+                    : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300';
+                const lbl = zh
+                  ? { create: '新增', update: '更新', retain: '保留现有', unchanged: '不变' }[act]
+                  : act;
+                return (
+                  <span key={act} className={`px-2 py-0.5 rounded-full font-semibold ${cls}`}>
+                    {lbl} {count}
+                  </span>
+                );
+              })}
+              <span className="text-slate-500 dark:text-zinc-400">
+                {zh
+                  ? '已存在的存储卷（PVC）与卷内数据本次发布不会修改，展开详情可核对 YAML。'
+                  : 'Existing PVCs and volume data are retained unchanged during release. Expand items to inspect YAML.'}
+              </span>
+            </div>
             <div className="overflow-y-auto space-y-3 flex-1 pr-1">
               {diffModal.diffs.map((d) => (
                 <div key={d.resource} className="rounded-xl border border-slate-200 dark:border-white/10 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="kb-mono text-xs font-bold text-slate-900 dark:text-white">{d.resource}</span>
                     <span
-                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-full uppercase ${
+                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-full ${
                         d.action === 'create'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
                           : d.action === 'update'
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                          : d.action === 'retain'
+                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
                           : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
                       }`}
                     >
-                      {zh ? { create: '新增', update: '更新', unchanged: '不变' }[d.action] || d.action : d.action} ·{' '}
+                      {zh
+                        ? { create: '新增', update: '更新', retain: '保留现有 · 不修改', unchanged: '不变' }[d.action] || d.action
+                        : d.action === 'retain' ? 'RETAINED · UNCHANGED' : d.action.toUpperCase()} ·{' '}
                       {zh
                         ? d.summary
                             .replace(/^New resource will be created in (.+)$/, '将在命名空间 $1 中创建')
+                            .replace(/^Existing PVC will be retained unchanged \(volume data preserved\)$/, '目标空间已存在同名存储卷，保留原数据且不修改')
                             .replace(/^No spec changes detected$/, '未检测到配置变化')
                             .replace(/^\+(\d+) \/ -(\d+) lines modified$/, '新增 $1 行，删除 $2 行')
                         : d.summary}
                     </span>
                   </div>
                   {d.afterYaml && (
-                    <pre className="text-[11px] kb-mono bg-slate-950 text-slate-100 p-3 rounded-lg overflow-x-auto max-h-56">
-                      {d.afterYaml}
-                    </pre>
+                    <details open={d.action === 'create' || d.action === 'update'}>
+                      <summary className="text-[11px] text-slate-500 dark:text-zinc-400 cursor-pointer select-none hover:text-indigo-600">
+                        {zh ? '展开查看配置 YAML' : 'Inspect manifest YAML'}
+                      </summary>
+                      <pre className="mt-2 text-[11px] kb-mono bg-slate-950 text-slate-100 p-3 rounded-lg overflow-x-auto max-h-56">
+                        {d.afterYaml}
+                      </pre>
+                    </details>
                   )}
                 </div>
               ))}

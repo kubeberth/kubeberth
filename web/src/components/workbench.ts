@@ -208,21 +208,36 @@ export function buildReminders(
   }
   for (const tr of tracks) {
     const space = protectedSpaces.find((s) => s.id === tr.prodSpaceId);
-    if (!space) continue;
-    const r = lastProductionRun(tr);
-    if (!r) continue;
-    const failure = r.prodStatus === 'failed';
-    if (!failure && (r.prodStatus !== 'deployed' || r.prodPreSnapshotId)) continue;
-    issues.push({
-      key: 'release-' + r.id,
-      tone: failure ? 'danger' : 'attention',
-      heading: failure
-        ? text('生产发布失败', 'Production release failed')
-        : text('缺少发布前配置快照', 'No pre-release snapshot'),
-      context: [tr.name, r.version, space.name].join(' · '),
-      action: failure ? text('排查原因', 'Diagnose') : text('核对恢复范围', 'Check restore options'),
-      href: '#/production/' + space.id + '?view=' + (failure ? 'diagnosis' : 'restore'),
-    });
+    const r = space ? lastProductionRun(tr) : undefined;
+    if (space && r) {
+      const failure = r.prodStatus === 'failed';
+      if (failure || (r.prodStatus === 'deployed' && !r.prodPreSnapshotId && r.prodPreSnapshotState !== 'first_deploy')) {
+        issues.push({
+          key: 'release-' + r.id,
+          tone: failure ? 'danger' : 'attention',
+          heading: failure
+            ? text('生产发布失败', 'Production release failed')
+            : text('缺少发布前配置快照', 'No pre-release snapshot'),
+          context: [tr.name, r.version, space.name].join(' · '),
+          action: failure ? text('排查原因', 'Diagnose') : text('核对恢复范围', 'Check restore options'),
+          href: '#/production/' + space.id + '?view=' + (failure ? 'diagnosis' : 'restore'),
+        });
+      }
+    }
+    // Surface releases deployed to test that still await QA/lead verification.
+    const testCandidate = [...(tr.releases || [])]
+      .sort((a, b) => timestamp(b.updatedAt || b.createdAt) - timestamp(a.updatedAt || a.createdAt))
+      .find((rel) => rel.testStatus === 'deployed' && !rel.testVerifiedAt && rel.prodStatus !== 'deployed');
+    if (testCandidate) {
+      issues.push({
+        key: 'verify-test-' + testCandidate.id,
+        tone: 'attention',
+        heading: text('版本待测试验收', 'Release awaiting test sign-off'),
+        context: [tr.name, testCandidate.version, tr.testSpaceName || ''].filter(Boolean).join(' · '),
+        action: text('前往验收', 'Open releases'),
+        href: '#/releases?track=' + encodeURIComponent(tr.id),
+      });
+    }
   }
   if (admin)
     for (const c of clusters) {

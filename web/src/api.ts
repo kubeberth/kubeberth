@@ -607,6 +607,7 @@ export interface AppRelease {
   prodStatus: 'pending' | 'approval_pending' | 'deployed' | 'rolled_back' | 'failed' | string;
   prodApprovalRequestId?: string;
   prodPreSnapshotId?: string;
+  prodPreSnapshotState?: 'captured' | 'first_deploy' | 'missing';
   prodDeployedBy?: string;
   prodDeployedAt?: string;
   createdBy: string;
@@ -644,7 +645,7 @@ export interface ReleaseDiffItem {
   resource: string;
   kind: string;
   name: string;
-  action: 'create' | 'update' | 'unchanged';
+  action: 'create' | 'update' | 'retain' | 'unchanged';
   summary: string;
   beforeYaml?: string;
   afterYaml?: string;
@@ -761,12 +762,30 @@ export interface PluginCatalogSource {
   useChinaMirror: boolean;
 }
 
+export interface PortalReviewRelease {
+  trackId: string;
+  trackName: string;
+  releaseId: string;
+  version: string;
+  stage: 'test' | 'prod';
+  spaceId: string;
+  spaceName: string;
+  namespace: string;
+  testStatus?: string;
+  testVerified: boolean;
+  prodStatus?: string;
+  notes?: string;
+  accessUrls: string[];
+  updatedAt: string;
+}
+
 export interface PortalMeResponse {
   user: Identity;
   team?: Team;
   templates: SpaceTemplate[];
   mySpaces: Space[];
   myTokens: KubeconfigToken[];
+  reviewReleases?: PortalReviewRelease[];
   publicUrl: string;
   openApiUrl: string;
   mcpUrl: string;
