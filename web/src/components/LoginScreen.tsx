@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import { guideURL } from './SetupGuide';
-import { ArrowRight, BookOpen, Globe, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import { ArrowRight, BookOpen, Globe, Moon, ShieldCheck, Sparkles, Sun, UserPlus } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { api, Identity } from '../api';
@@ -117,31 +116,26 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
         </section>
 
         {/* Sign in or initialize the platform */}
-        <motion.div
-          initial={{ opacity: 0, y: 20, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.45, delay: 0.08 }}
-          className="lg:col-span-5"
-        >
+        <div className="lg:col-span-5">
           <div className="kb-login-panel">
-            <div className="rounded-[15px] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl p-7 space-y-5">
+            <div className="rounded-[16px] p-7 space-y-5">
               {statusUnknown && <div role="alert" className="kb-setup-error">
                 {lang==='zh'?'未能读取初始化状态。已有账号可继续登录，首次使用请先刷新。':'Setup status is unavailable. Existing users may sign in. Retry before first use.'}
                 <button type="button" className="kb-text-link" onClick={()=>window.location.reload()}>{t.common.refresh}</button>
               </div>}
               {isSetup ? (
                 <div>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 mb-2">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-400/30 mb-2">
                     <UserPlus className="w-3.5 h-3.5" />
                     {t.setup.badge}
                   </div>
-                  <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{t.setup.title}</h2>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">{t.setup.desc}</p>
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t.setup.title}</h2>
+                  <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 leading-relaxed">{t.setup.desc}</p>
                 </div>
               ) : (
                 <div>
-                  <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{t.login.title}</h2>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">{t.login.desc}</p>
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t.login.title}</h2>
+                  <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 leading-relaxed">{t.login.desc}</p>
                 </div>
               )}
 
@@ -154,19 +148,34 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="kb-label">{t.login.username}</label>
-                  <input required autoFocus value={username} onChange={(e) => setUsername(e.target.value)} className="kb-input" />
+                  <input required autoFocus value={username} onChange={(e) => setUsername(e.target.value)} className="kb-input" placeholder="admin" />
                 </div>
 
                 {isSetup && (
                   <div>
                     <label className="kb-label">{t.setup.displayName}</label>
-                    <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="kb-input" />
+                    <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="kb-input" placeholder={lang === 'zh' ? '例如：张明（平台管理员）' : 'e.g. Platform Admin'} />
                   </div>
                 )}
 
                 <div>
-                  <label className="kb-label">{t.login.password}</label>
-                  <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="kb-input" />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="kb-label">{t.login.password}</label>
+                    {isSetup && (
+                      <span className="text-xs text-slate-500 dark:text-zinc-400 mb-1.5">
+                        {lang === 'zh' ? '至少 6 位，建议字母+数字' : 'At least 6 characters'}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    required
+                    minLength={isSetup ? 6 : undefined}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={isSetup ? (lang === 'zh' ? '请输入至少 6 位登录密码' : 'Enter at least 6 characters') : (lang === 'zh' ? '请输入登录密码' : 'Enter password')}
+                    className="kb-input"
+                  />
                 </div>
 
                 {isSetup && (
@@ -174,15 +183,20 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
                     <label className="kb-label">{t.setup.confirmPassword}</label>
                     <input
                       required
+                      minLength={6}
                       type="password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder={lang === 'zh' ? '请再次输入上面的密码' : 'Re-enter your password'}
                       className="kb-input"
                     />
+                    {confirmPassword && password !== confirmPassword && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">{t.setup.errMismatch}</p>
+                    )}
                   </div>
                 )}
 
-                <button type="submit" disabled={loading || initialized === null} className="kb-btn-primary w-full py-2.5">
+                <button type="submit" disabled={loading || initialized === null} className="kb-btn-primary w-full py-2.5 text-sm font-semibold">
                   {loading ? (isSetup ? t.setup.creating : t.login.signingIn) : isSetup ? t.setup.submit : t.login.submit}
                   <ArrowRight className="w-4 h-4" />
                 </button>
@@ -203,25 +217,26 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
               )}
 
               {!isSetup && (
-                <div className="pt-3 border-t border-slate-200/70 dark:border-white/10 text-center">
+                <div className="pt-3 border-t border-slate-200/80 dark:border-white/10 space-y-2">
                   <button
                     type="button"
                     onClick={() => {
                       if (onGoPortal) onGoPortal();
                       else window.location.hash = '#/portal';
                     }}
-                    className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    className="kb-btn-secondary w-full py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300"
                   >
-                    {t.setup.portalLink}
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-500" />
+                    {lang === 'zh' ? '我是开发/测试成员：进入「我的开发环境」领空间' : t.setup.portalLink}
                   </button>
                 </div>
               )}
               <a className="kb-text-link" target="_blank" rel="noopener noreferrer" href={guideURL(lang==='zh')}>
-                <BookOpen size={16}/>{lang==='zh'?'首次部署指南':'First deployment guide'}
+                <BookOpen size={16}/>{lang==='zh'?'新手上手文档（外链）':'First deployment guide'}
               </a>
             </div>
           </div>
-        </motion.div>
+        </div>
       </div>
     </div>
   );

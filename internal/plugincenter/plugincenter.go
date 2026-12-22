@@ -80,6 +80,8 @@ type PluginCatalogEntry struct {
 	PackageURL      string               `json:"packageUrl,omitempty"`
 	SHA256          string               `json:"sha256,omitempty"`
 	SizeBytes       int64                `json:"sizeBytes,omitempty"`
+	Builtin         bool                 `json:"builtin,omitempty"`
+	Source          string               `json:"source,omitempty"`
 }
 
 type PluginIndex struct {

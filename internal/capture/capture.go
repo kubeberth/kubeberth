@@ -496,10 +496,23 @@ func (e *Engine) ExportChart(
 	}
 	plan, _ := e.InspectSpace(ctx, c, ns, nil, audits)
 
-	chartName := sanitizeHelmName(req.ChartName)
-	if chartName == "" {
-		chartName = sanitizeHelmName(ns)
+	req.ChartName = sanitizeHelmName(req.ChartName)
+	if req.ChartName == "" {
+		req.ChartName = sanitizeHelmName(ns)
 	}
+	if strings.TrimSpace(req.Description) == "" {
+		req.Description = fmt.Sprintf("Exported by KubeBerth from berth namespace %s", ns)
+	}
+	return buildChart(snap, req, plan, map[string]string{
+		"kubeberth.io/exported-from": ns,
+		"kubeberth.io/exported-at":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// buildChart only serializes the supplied snapshot. Market drafts use a
+// separate, minimal snapshot and omit source annotations.
+func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan, annotations map[string]string) (*ChartResult, error) {
+	chartName := req.ChartName
 	chartVersion := strings.TrimSpace(req.ChartVersion)
 	if chartVersion == "" {
 		chartVersion = "0.1.0"
@@ -507,10 +520,6 @@ func (e *Engine) ExportChart(
 	appVersion := strings.TrimSpace(req.AppVersion)
 	if appVersion == "" {
 		appVersion = "1.0.0"
-	}
-	desc := strings.TrimSpace(req.Description)
-	if desc == "" {
-		desc = fmt.Sprintf("Exported by KubeBerth from berth namespace %s", ns)
 	}
 
 	selected := map[string]bool{}
@@ -1041,18 +1050,18 @@ func (e *Engine) ExportChart(
 		schemaProps["secrets"] = map[string]any{"type": "object", "title": "密钥与连接凭证 (Infra)", "x-kubeberth-layer": "infra", "properties": secretSchemaProps}
 	}
 
-	chartYAMLBytes, err := yaml.Marshal(map[string]any{
+	metadata := map[string]any{
 		"apiVersion":  "v2",
 		"name":        chartName,
-		"description": desc,
+		"description": strings.TrimSpace(req.Description),
 		"type":        "application",
 		"version":     chartVersion,
 		"appVersion":  appVersion,
-		"annotations": map[string]string{
-			"kubeberth.io/exported-from": ns,
-			"kubeberth.io/exported-at":   time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	}
+	if len(annotations) != 0 {
+		metadata["annotations"] = annotations
+	}
+	chartYAMLBytes, err := yaml.Marshal(metadata)
 	if err != nil {
 		return nil, err
 	}

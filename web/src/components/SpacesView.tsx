@@ -49,6 +49,8 @@ import { ArrowRight, Search } from 'lucide-react';
 import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
+import type { MarketInstall } from '../market';
+import { MarketExtensionFrame } from './MarketExtensionFrame';
 
 interface Props {
   canExecute: boolean;
@@ -56,6 +58,7 @@ interface Props {
   clusters: Cluster[];
   teams: Team[];
   plugins: Plugin[];
+  marketInstalls?: MarketInstall[];
   registries: RegistryConfig[];
   initialSpaceId?: string;
   routeSpaceId?: string;
@@ -70,6 +73,7 @@ export const SpacesView: React.FC<Props> = ({
   clusters,
   teams,
   plugins,
+  marketInstalls = [],
   registries,
   initialSpaceId,
   routeSpaceId,
@@ -108,6 +112,28 @@ export const SpacesView: React.FC<Props> = ({
 
   // Diagnostics Drawer / Modal
   const [diagReport, setDiagReport] = useState<SpaceDiagnosis | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = React.useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setMoreMenuOpen(false);
+  }, [spaceTab, activeSpace?.id]);
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [moreMenuOpen]);
   const [diagLoading, setDiagLoading] = useState(false);
 
   // Pod / Build Logs modal
@@ -120,7 +146,7 @@ export const SpacesView: React.FC<Props> = ({
   const [restoreSnapshot,setRestoreSnapshot] = useState<string>();
   const zh = lang === 'zh';
   const defaults = {
-    environment: '',
+    environment: 'dev',
     clusterId: '',
     teamId: 'default',
     name: '',
@@ -142,15 +168,22 @@ export const SpacesView: React.FC<Props> = ({
   const openCreate = () => {
     setNsManual(false);
     setErrMsg('');
-    setForm({...defaults, teamId:teamFilter || teams[0]?.id || '', clusterId:selectedClusterId || clusters[0]?.id || ''});
+    const targetClusterId = selectedClusterId || clusters[0]?.id || '';
+    const targetClusterEnv = clusters.find(c => c.id === targetClusterId)?.env || 'dev';
+    const defaultEnv = targetClusterEnv === 'prod' && !canExecute ? 'dev' : targetClusterEnv;
+    setForm({...defaults, environment: defaultEnv, teamId:teamFilter || teams[0]?.id || '', clusterId: targetClusterId});
     setShowCreate(true);
   };
   const environmentChoices = [
-    ['',zh?'未指定':'Unspecified'], ['dev',zh?'开发':'Development'], ['test',zh?'测试':'Test'],
+    ['',zh?'跟随集群':'Follow cluster'], ['dev',zh?'开发':'Development'], ['test',zh?'测试':'Test'],
     ['staging',zh?'预发布':'Staging'], ['prod',zh?'生产':'Production'],
   ];
-  const purpose = (space:Space) => isProduction(space) ? (zh?'生产':'Production') :
-    environmentChoices.find(([key])=>key===(space.environment||''))?.[1] || space.environment;
+  const purpose = (space:Space) => {
+    if (isProduction(space)) return zh ? '生产' : 'Production';
+    const key = space.environment || space.clusterEnv || 'dev';
+    return environmentChoices.find(([k]) => k === key)?.[1] || key;
+  };
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
 
   // Space Settings editor
@@ -595,7 +628,7 @@ export const SpacesView: React.FC<Props> = ({
     return (
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
         {/* Workbench Header Bar */}
-        <div className="kb-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="kb-card p-4 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button onClick={() => {setActiveSpace(null);setKindFilter('');window.location.hash='#/spaces';}} className="kb-btn-secondary px-2.5 py-1.5 text-xs">
               <ArrowLeft className="w-4 h-4" />
@@ -629,29 +662,77 @@ export const SpacesView: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {production ? (
+              <a href={'#/production/'+activeSpace.id} className="kb-btn-primary py-1.5 px-3 text-xs">{zh?'管理生产应用':'Manage production'}</a>
+            ) : (
+              <button onClick={() => onGoIssuePack(activeSpace.id)} className="kb-btn-primary py-1.5 px-3 text-xs">
+                <KeyRound className="w-3.5 h-3.5" />
+                {t.spaces.issuePackBtn}
+              </button>
+            )}
             <button onClick={handleDiagnose} disabled={diagLoading} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
               <Stethoscope className={`w-3.5 h-3.5 text-cyan-600 ${diagLoading ? 'animate-pulse' : ''}`} />
               {t.spaces.diagnoseBtn}
             </button>
-            {production ? <a href={'#/production/'+activeSpace.id} className="kb-btn-primary">{zh?'管理生产应用':'Manage production'}</a> : <>
-            <button onClick={handleToggleFreeze} disabled={saving} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
-              {activeSpace.frozen ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-rose-600" />}
-              {activeSpace.frozen ? t.spaces.unfreezeBtn : t.spaces.freezeBtn}
-            </button>
-            <button onClick={handleToggleSleep} disabled={saving} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
-              {activeSpace.sleeping ? <Flame className="w-3.5 h-3.5 text-amber-500" /> : <Snowflake className="w-3.5 h-3.5 text-sky-500" />}
-              {activeSpace.sleeping ? t.spaces.wakeBtn : t.spaces.sleepBtn}
-            </button>
-            <button onClick={() => openVolModal(activeSpace)} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
-              <HardDrive className="w-3.5 h-3.5 text-indigo-500" />
-              {t.spaces.allocateVolBtn}
-            </button>
-            <button onClick={() => onGoIssuePack(activeSpace.id)} className="kb-btn-primary py-1.5 px-3 text-xs">
-              <KeyRound className="w-3.5 h-3.5" />
-              {t.spaces.issuePackBtn}
-            </button>
-            </>}
+            {!production && (
+              <div className="relative" ref={moreMenuRef}>
+                <button
+                  type="button"
+                  aria-expanded={moreMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  className="kb-btn-secondary py-1.5 px-2.5 text-xs cursor-pointer"
+                >
+                  {zh ? '更多空间操作' : 'More actions'} ▾
+                </button>
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/15 shadow-xl p-1.5 z-30 space-y-1"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void openVolModal(activeSpace);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+                    >
+                      <HardDrive className="w-3.5 h-3.5 text-indigo-500" />
+                      {t.spaces.allocateVolBtn}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleToggleSleep();
+                      }}
+                      disabled={saving}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+                    >
+                      {activeSpace.sleeping ? <Flame className="w-3.5 h-3.5 text-amber-500" /> : <Snowflake className="w-3.5 h-3.5 text-sky-500" />}
+                      {activeSpace.sleeping ? t.spaces.wakeBtn : t.spaces.sleepBtn}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleToggleFreeze();
+                      }}
+                      disabled={saving}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-left text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+                    >
+                      {activeSpace.frozen ? <Unlock className="w-3.5 h-3.5 text-emerald-600" /> : <Lock className="w-3.5 h-3.5 text-rose-600" />}
+                      {activeSpace.frozen ? t.spaces.unfreezeBtn : t.spaces.freezeBtn}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {production && activeSpace.sleeping && canExecute && <button onClick={handleToggleSleep} disabled={saving} className="kb-btn-secondary">{t.spaces.wakeBtn}</button>}
             <button aria-label={t.common.refresh} onClick={() => loadWorkbench(activeSpace)} className="kb-btn-secondary p-1.5">
               <RefreshCw className={`w-3.5 h-3.5 ${wbLoading ? 'animate-spin' : ''}`} />
@@ -704,122 +785,194 @@ export const SpacesView: React.FC<Props> = ({
               </button>
             );
           })}
+          {marketInstalls
+            .filter((inst) => inst.extensionEnabled && inst.spaceId === activeSpace.id)
+            .flatMap((inst) =>
+              (inst.pages || [])
+                .map((p, idx) => ({ inst, p, idx }))
+                .filter(({ p }) => p.slot === 'space-tab')
+            )
+            .map(({ inst, p, idx }) => {
+              const tid = `market-ext:${inst.id}:${idx}`;
+              const active = spaceTab === tid;
+              return (
+                <button
+                  key={tid}
+                  onClick={() => setSpaceTab(tid)}
+                  className={`relative inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
+                    active ? 'text-indigo-700 dark:text-white' : 'text-slate-600 dark:text-zinc-400'
+                  }`}
+                >
+                  {active && (
+                    <motion.div
+                      layoutId="space-wb-tab"
+                      className="absolute inset-0 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/70 dark:border-indigo-400/30"
+                    />
+                  )}
+                  <Puzzle className="w-3.5 h-3.5 relative z-10 text-indigo-500" />
+                  <span className="relative z-10">{p.title || inst.displayName}</span>
+                </button>
+              );
+            })}
         </div>
 
         {/* Tab 1: React Flow Animated Particle Topology + Live Resources */}
         {spaceTab === 'overview' && (
           <div className="space-y-4">
-            <div className="kb-card p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {t.spaces.resourcesTitle} ({kindFilter ? filteredRes.length+' / '+resources.length : resources.length})
-                </h2>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    onClick={() => setKindFilter('')}
-                    className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
-                      kindFilter === ''
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
-                    }`}
-                  >
-                    {t.common.all}
-                  </button>
-                  {kinds.map((k) => (
+            {resources.length === 0 && !wbLoading ? (
+              <div className="kb-card p-6 space-y-4">
+                <div className="space-y-1.5">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {zh
+                      ? `空间「${activeSpace.name}」已就绪，等待 AI 部署第一个应用`
+                      : `Space "${activeSpace.name}" is ready for your first AI deployment`}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    {zh
+                      ? '按下面 3 步把开发工具连上这个空间；部署完成后，这里会自动显示运行中的容器、日志和依赖拓扑图。'
+                      : 'Connect your AI coding tool in 3 steps. Live containers, logs, and dependency topology appear here automatically.'}
+                  </p>
+                </div>
+                <ol className="space-y-2 text-xs text-slate-700 dark:text-zinc-300 list-decimal pl-5">
+                  <li>{zh ? '在「我的开发环境」领取个人接入包，或点下方按钮为团队成员签发授权' : 'Claim your personal access pack in My Dev Spaces, or issue a grant for a teammate below'}</li>
+                  <li>{zh ? '把复制的 MCP 配置粘贴到 Cursor / Claude Code / Codex，让 AI 先自查空间边界再部署' : 'Paste the MCP config into Cursor / Claude Code / Codex and ask AI to inspect its boundaries first'}</li>
+                  <li>{zh ? '通过 kubectl port-forward 本机自测，再回到此页查看实时资源、拓扑与操作审计' : 'Test locally with kubectl port-forward, then return here to inspect resources, topology, and audit logs'}</li>
+                </ol>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a href="#/portal" className="kb-btn-primary text-xs">
+                    {zh ? '去「我的开发环境」拿接入包' : 'Go to My Dev Spaces'}
+                  </a>
+                  {!production && (
                     <button
-                      key={k}
-                      onClick={() => setKindFilter(k)}
-                      className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
-                        kindFilter === k
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
-                      }`}
+                      type="button"
+                      onClick={() => onGoIssuePack(activeSpace.id)}
+                      className="kb-btn-secondary text-xs"
                     >
-                      {k}
+                      <KeyRound className="w-3.5 h-3.5" />
+                      {zh ? '为成员签发授权' : 'Issue Member Grant'}
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
-              {filteredRes.length === 0 ? (
-                <div className="text-xs text-slate-400 py-8 text-center">{t.common.empty}</div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-white/10">
-                        <th className="pb-2 pr-3 font-medium">{zh?'类型':'Kind'}</th>
-                        <th className="pb-2 pr-3 font-medium">{zh?'名称':'Name'}</th>
-                        <th className="pb-2 pr-3 font-medium">{t.common.status}</th>
-                        <th className="pb-2 pr-3 font-medium">{t.spaces.creator}</th>
-                        <th className="pb-2 text-right font-medium">{t.common.actions}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {filteredRes.map((it) => {
-                        const stLow = (it.status || '').toLowerCase();
-                        const stClass =
-                          stLow === 'running' || stLow === 'healthy' || stLow === 'bound' || stLow === 'programmed' || stLow === 'accepted' || stLow === 'succeeded' || stLow === 'clusterip' || stLow === 'active'
-                            ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : stLow === 'pending' || stLow === 'progressing' || stLow === 'unprogrammed'
-                            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : stLow.includes('fail') || stLow.includes('err') || stLow === 'rejected' || stLow.includes('crash')
-                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300';
-                        return (
-                          <tr key={`${it.kind}/${it.name}`} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
-                            <td className="py-2.5 pr-3">
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300 kb-mono">
-                                {it.kind}
-                              </span>
-                            </td>
-                            <td className="py-2.5 pr-3 kb-mono text-slate-800 dark:text-zinc-200">{it.name}</td>
-                            <td className="py-2.5 pr-3">
-                              <span className={`px-2 py-0.5 rounded-full kb-mono ${stClass}`}>
-                                {it.status} {it.ready ? `(${it.ready})` : ''}
-                              </span>
-                            </td>
-                            <td className="py-2.5 pr-3 kb-mono text-indigo-600 dark:text-indigo-400">
-                              {it.createdByUser ? `@${it.createdByUser}` : '-'}
-                            </td>
-                            <td className="py-2.5 text-right">
-                              {it.kind === 'Pod' && (
-                                <button
-                                  onClick={() => openPodLogs(it.name)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
-                                >
-                                  <Terminal className="w-3.5 h-3.5" />
-                                  {t.spaces.viewLogs}
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-            <details className="kb-card p-4 space-y-3" open={!production}>
-              <summary className="cursor-pointer font-semibold text-sm">{zh?'应用依赖图':'Application dependencies'}</summary>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
-                {topology && (
-                  <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
-                    <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
-                    <span>Routes {topology.summary.routeCount}</span>
-                    <span>PVCs {topology.summary.pvcCount}</span>
-                    <span>Secrets {vaultSecrets.length}</span>
+            ) : (
+              <>
+                <div className="kb-card p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {t.spaces.resourcesTitle} ({kindFilter ? filteredRes.length+' / '+resources.length : resources.length})
+                    </h2>
+                    {resources.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          onClick={() => setKindFilter('')}
+                          className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
+                            kindFilter === ''
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          {t.common.all}
+                        </button>
+                        {kinds.map((k) => (
+                          <button
+                            key={k}
+                            onClick={() => setKindFilter(k)}
+                            className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
+                              kindFilter === k
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
+                            }`}
+                          >
+                            {k}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                  {filteredRes.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-8 text-center">{wbLoading ? t.common.loading : t.common.empty}</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-white/10">
+                            <th className="pb-2 pr-3 font-medium">{zh?'类型':'Kind'}</th>
+                            <th className="pb-2 pr-3 font-medium">{zh?'名称':'Name'}</th>
+                            <th className="pb-2 pr-3 font-medium">{t.common.status}</th>
+                            <th className="pb-2 pr-3 font-medium">{t.spaces.creator}</th>
+                            <th className="pb-2 text-right font-medium">{t.common.actions}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                          {filteredRes.map((it) => {
+                            const stLow = (it.status || '').toLowerCase();
+                            const stClass =
+                              stLow === 'running' || stLow === 'healthy' || stLow === 'bound' || stLow === 'programmed' || stLow === 'accepted' || stLow === 'succeeded' || stLow === 'clusterip' || stLow === 'active'
+                                ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : stLow === 'pending' || stLow === 'progressing' || stLow === 'unprogrammed'
+                                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : stLow.includes('fail') || stLow.includes('err') || stLow === 'rejected' || stLow.includes('crash')
+                                ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300';
+                            return (
+                              <tr key={`${it.kind}/${it.name}`} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                                <td className="py-2.5 pr-3">
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300 kb-mono">
+                                    {it.kind}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 pr-3 kb-mono text-slate-800 dark:text-zinc-200">{it.name}</td>
+                                <td className="py-2.5 pr-3">
+                                  <span className={`px-2 py-0.5 rounded-full kb-mono ${stClass}`}>
+                                    {it.status} {it.ready ? `(${it.ready})` : ''}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 pr-3 kb-mono text-indigo-600 dark:text-indigo-400">
+                                  {it.createdByUser ? `@${it.createdByUser}` : '-'}
+                                </td>
+                                <td className="py-2.5 text-right">
+                                  {it.kind === 'Pod' && (
+                                    <button
+                                      onClick={() => openPodLogs(it.name)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
+                                    >
+                                      <Terminal className="w-3.5 h-3.5" />
+                                      {t.spaces.viewLogs}
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+                {(resources.length > 0 || (topology?.nodes?.length ?? 0) > 0) && (
+                  <details className="kb-card p-4 space-y-3" open={!production}>
+                    <summary className="cursor-pointer font-semibold text-sm">{zh?'应用依赖图':'Application dependencies'}</summary>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
+                      {topology && (
+                        <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
+                          <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
+                          <span>Routes {topology.summary.routeCount}</span>
+                          <span>PVCs {topology.summary.pvcCount}</span>
+                          <span>Secrets {vaultSecrets.length}</span>
+                        </div>
+                      )}
+                    </div>
+                    <SpaceTopologyCanvas
+                      space={activeSpace}
+                      topology={topology}
+                      vaultSecrets={vaultSecrets}
+                      onInspectLogs={(name) => openPodLogs(name)}
+                    />
+                  </details>
                 )}
-              </div>
-              <SpaceTopologyCanvas
-                space={activeSpace}
-                topology={topology}
-                vaultSecrets={vaultSecrets}
-                onInspectLogs={(name) => openPodLogs(name)}
-              />
-            </details>
+              </>
+            )}
           </div>
         )}
 
@@ -1093,7 +1246,7 @@ export const SpacesView: React.FC<Props> = ({
                   <input type="checkbox" checked={editGuardrails.blockHostPath} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockHostPath: e.target.checked })} />
                   {t.spaces.guardHostPath}
                 </label>
-                <label className="flex items-center gap-2.5 cursor-pointer font-medium text-indigo-700 dark:text-indigo-300">
+                <label className="flex items-center gap-2.5 cursor-pointer">
                   <input type="checkbox" checked={editGuardrails.blockStatefulDelete} onChange={(e) => setEditGuardrails({ ...editGuardrails, blockStatefulDelete: e.target.checked })} />
                   {t.spaces.guardStatefulDel}
                 </label>
@@ -1105,7 +1258,7 @@ export const SpacesView: React.FC<Props> = ({
             <div className="pt-4 border-t border-slate-100 dark:border-white/10">
               <label className="kb-label">{t.spaces.fieldRegistry}</label>
               <select value={editRegistryId} onChange={(e) => setEditRegistryId(e.target.value)} className="kb-input">
-                <option value="">(None)</option>
+                <option value="">{zh ? '暂不绑定' : 'None'}</option>
                 {registries.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name} ({r.url})
@@ -1159,6 +1312,15 @@ export const SpacesView: React.FC<Props> = ({
               />
             </div>
           );
+        })()}
+
+        {/* Installed Market Extension Space Tab (Sandboxed K8s Service Reverse Proxy) */}
+        {spaceTab.startsWith('market-ext:') && (() => {
+          const [, instId, rawIdx] = spaceTab.split(':');
+          const idx = Number(rawIdx);
+          const inst = marketInstalls.find((m) => m.id === instId && m.spaceId === activeSpace.id && m.extensionEnabled);
+          if (!inst || Number.isNaN(idx)) return null;
+          return <MarketExtensionFrame install={inst} pageIdx={idx} heightClass="h-[560px]" />;
         })()}
 
         {/* One-Click Diagnostics Modal */}
@@ -1257,12 +1419,12 @@ export const SpacesView: React.FC<Props> = ({
                 <button type="button" onClick={() => setShowSnapModal(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
               </div>
               <div>
-                <label className="kb-label">快照标签 / Label（留空自动生成）</label>
+                <label className="kb-label">{zh ? '快照标签（留空自动按时间生成）' : 'Snapshot label (auto if blank)'}</label>
                 <input value={snapForm.label} onChange={(e) => setSnapForm({ ...snapForm, label: e.target.value })} className="kb-input kb-mono" placeholder="v1-release-baseline" />
               </div>
               <div>
-                <label className="kb-label">备注 / Note</label>
-                <input value={snapForm.note} onChange={(e) => setSnapForm({ ...snapForm, note: e.target.value })} className="kb-input" placeholder="上线前稳定版本备份" />
+                <label className="kb-label">{zh ? '备注说明' : 'Note'}</label>
+                <input value={snapForm.note} onChange={(e) => setSnapForm({ ...snapForm, note: e.target.value })} className="kb-input" placeholder={zh ? '上线前稳定版本备份' : 'Pre-release baseline'} />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowSnapModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
@@ -1474,12 +1636,14 @@ export const SpacesView: React.FC<Props> = ({
         <div className="flex items-center gap-2">
           <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
             <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
-            {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+            {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
           </select>
-          <button onClick={openCreate} className="kb-btn-primary">
-            <Plus className="w-4 h-4" />
-            {t.spaces.createBtn}
-          </button>
+          {spaces.length > 0 && (
+            <button onClick={openCreate} className="kb-btn-primary">
+              <Plus className="w-4 h-4" />
+              {t.spaces.createBtn}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1488,13 +1652,20 @@ export const SpacesView: React.FC<Props> = ({
       ) : spaceError ? (
         <div role="alert" className="kb-card p-5 space-y-3"><p>{spaceError}</p><button className="kb-btn-secondary" onClick={loadSpaces}>{t.common.refresh}</button></div>
       ) : spaces.length === 0 ? (
-        <div className="kb-card p-10 text-center">
-          <Layers className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto mb-2" />
-          <p className="text-sm text-slate-500 dark:text-zinc-400">{teamFilter ? (zh?'当前团队暂无匹配的项目空间。':'No spaces for this team.') : t.spaces.noSpaces}</p>
-          <button onClick={openCreate} className="kb-btn-primary mt-4">
-            <Plus className="w-4 h-4" />
-            {t.spaces.createBtn}
-          </button>
+        <div className="kb-card p-10 text-center space-y-3">
+          <Layers className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto" />
+          <p className="text-sm text-slate-600 dark:text-zinc-300 max-w-md mx-auto">
+            {teamFilter ? (zh?'当前团队暂无匹配的项目空间。':'No spaces for this team.') : t.spaces.noSpaces}
+          </p>
+          <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+            <a href="#/portal" className="kb-btn-primary">
+              {zh ? '去「我的开发环境」一键领取' : 'Claim in My Dev Spaces'}
+            </a>
+            <button onClick={openCreate} className="kb-btn-secondary">
+              <Plus className="w-4 h-4" />
+              {t.spaces.createBtn}
+            </button>
+          </div>
         </div>
       ) : (
         <section className="kb-card kb-space-list">
@@ -1523,7 +1694,7 @@ export const SpacesView: React.FC<Props> = ({
                   {sp.description && <p>{sp.description}</p>}
                 </div>
               </div>
-              <div><strong>{sp.teamName || sp.teamId}</strong>
+              <div><strong>{teamDisplayName(sp.teamName, sp.teamId)}</strong>
                 <p>{sp.ownerUsername?'@'+sp.ownerUsername:zh?'未指定负责人':'No owner'}</p></div>
               <div>
                 <span className="kb-space-policy"><Icon size={14}/>{status}</span>
@@ -1560,7 +1731,7 @@ export const SpacesView: React.FC<Props> = ({
               <button type="button" onClick={() => setShowCreate(false)} aria-label={t.common.close} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 rounded-xl p-2.5">{errMsg}</div>}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{t.common.cluster}</label>
                 <select required aria-label={t.common.cluster} value={form.clusterId} onChange={(e) => setForm({ ...form, clusterId: e.target.value, autoSleepSchedule:'' })} className="kb-input">
@@ -1570,15 +1741,14 @@ export const SpacesView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{t.common.team}</label>
                 <select required aria-label={t.common.team} value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} className="kb-input">
-                  {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                  {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
                 </select>
               </div>
               <div>
-                <label className="kb-label">{zh?'空间用途':'Environment'}
-                  <select className="kb-input" value={form.environment} onChange={e=>setForm({...form,environment:e.target.value,autoSleepSchedule:e.target.value==='prod'?'':form.autoSleepSchedule})}>
-                    {environmentChoices.filter(([id])=>id!=='prod'||canExecute).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-                  </select>
-                </label>
+                <label className="kb-label">{zh?'空间用途':'Environment'}</label>
+                <select className="kb-input" value={form.environment} onChange={e=>setForm({...form,environment:e.target.value,autoSleepSchedule:e.target.value==='prod'?'':form.autoSleepSchedule})}>
+                  {environmentChoices.filter(([id])=>id && (id!=='prod'||canExecute)).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+                </select>
               </div>
               <div>
                 <label className="kb-label">{t.spaces.fieldName}</label>
@@ -1594,7 +1764,7 @@ export const SpacesView: React.FC<Props> = ({
                   placeholder={t.spaces.fieldNamePh}
                 />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="kb-label">{t.spaces.fieldNamespace}</label>
                 <input
                   required
@@ -1608,11 +1778,11 @@ export const SpacesView: React.FC<Props> = ({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{t.spaces.fieldRegistry}</label>
                 <select value={form.registryId} onChange={(e) => setForm({ ...form, registryId: e.target.value })} className="kb-input">
-                  <option value="">{zh?'可选':'Optional'}</option>
+                  <option value="">{zh?'暂不绑定':'Optional'}</option>
                   {registries.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               </div>
@@ -1620,9 +1790,9 @@ export const SpacesView: React.FC<Props> = ({
                 <label className="kb-label">{t.spaces.fieldTtlDays}</label>
                 <input type="number" value={form.ttlDays} onChange={(e) => setForm({ ...form, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
-              <div>
-                <label className="kb-label">{zh?'定时休眠（时:分）':'Auto-sleep (HH:MM)'}</label>
-                <input placeholder={zh?'22:00（可选）':'22:00 (optional)'} disabled={form.environment==='prod'||clusters.some(c=>c.id===form.clusterId&&c.env==='prod')} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
+              <div className="sm:col-span-2">
+                <label className="kb-label">{zh?'定时休眠（每天到点暂停省资源，次日可在空间页一键恢复）':'Auto-sleep schedule (HH:MM, optional)'}</label>
+                <input placeholder={zh?'例如 22:00（留空不自动休眠）':'22:00 (optional)'} disabled={form.environment==='prod'||clusters.some(c=>c.id===form.clusterId&&c.env==='prod')} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
             <div className="grid grid-cols-4 gap-2">
@@ -1636,7 +1806,7 @@ export const SpacesView: React.FC<Props> = ({
               <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockDirectPvc} onChange={(e) => setForm({ ...form, blockDirectPvc: e.target.checked })} /> {t.spaces.guardPvc}</label>
               <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockDirectExposure} onChange={(e) => setForm({ ...form, blockDirectExposure: e.target.checked })} /> {t.spaces.guardExposure}</label>
               <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockHostPath} onChange={(e) => setForm({ ...form, blockHostPath: e.target.checked })} /> {t.spaces.guardHostPath}</label>
-              <label className="flex items-center gap-2 cursor-pointer font-medium text-indigo-700 dark:text-indigo-300"><input type="checkbox" checked={form.blockStatefulDelete} onChange={(e) => setForm({ ...form, blockStatefulDelete: e.target.checked })} /> {t.spaces.guardStatefulDel}</label>
+              <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockStatefulDelete} onChange={(e) => setForm({ ...form, blockStatefulDelete: e.target.checked })} /> {t.spaces.guardStatefulDel}</label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowCreate(false)} className="kb-btn-secondary">{t.common.cancel}</button>

@@ -145,6 +145,18 @@ export const ApprovalsView: React.FC<Props> = ({
     return ()=>{requestLoad.current++};
   }, [selectedClusterId, tab]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showNotifierModal) setShowNotifierModal(false);
+      else if (approveTarget) setApproveTarget(null);
+      else if (rejectTarget) setRejectTarget(null);
+      else if (auditTarget) setAuditTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showNotifierModal, approveTarget, rejectTarget, auditTarget]);
+
   const openApprove = async (rq: ResourceRequest) => {
     setApproveTarget(rq);
     setErrMsg('');
@@ -345,6 +357,27 @@ export const ApprovalsView: React.FC<Props> = ({
       {/* Tab 1 & 2: Pending Queue & All History */}
       {(tab === 'pending' || tab === 'history') && (
         <div className="space-y-3">
+          {tab === 'pending' && (
+            <div className="kb-card p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-zinc-300">
+                <span className="font-semibold text-slate-800 dark:text-white">{zh ? '三色分流规则：' : 'Risk tiers:'}</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">
+                  {zh ? '绿灯 · 合规小额存储/健康路由自动放行' : 'Green · Auto-approve compliant dev requests'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                  {zh ? '黄灯 · 临时预览自动限时开放' : 'Yellow · Timed preview lease'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium">
+                  {zh ? '红灯 · 大额资源 / 生产发布 / 生产变更在此人工审批' : 'Red · Manual review here'}
+                </span>
+              </div>
+              {canExecute && (
+                <a href="#/clusters" className="kb-text-link">
+                  {zh ? '调整集群审批策略 →' : 'Configure cluster policy →'}
+                </a>
+              )}
+            </div>
+          )}
           {(requests.length>0 || query) && <div className="flex flex-wrap gap-2 items-center">
             <input aria-label={zh?'查找申请':'Find requests'} type="search" className="kb-input max-w-md" value={query} onChange={e=>setQuery(e.target.value)} placeholder={zh?'按申请编号、应用、申请人或空间查找':'Request ID, application, applicant or space'}/>
             {query && <button className="kb-btn-secondary" onClick={()=>setQuery('')}>{zh?'清空筛选':'Clear'}</button>}
@@ -357,7 +390,11 @@ export const ApprovalsView: React.FC<Props> = ({
               <p>{query ? (zh?'试试申请人、资源名或完整申请编号。':'Try an applicant name, resource or request ID.') :
                 tab==='pending' ? (zh?'需要人工处理的资源申请、生产发布和运维变更会出现在这里。':'Requests for resources, releases and production changes that require review appear here.')
                 : (zh?'这里会记录申请、审批和执行结果。':'Request, approval and execution history will appear here.')}</p>
-              {tab==='pending'&&<button className="kb-btn-secondary" onClick={()=>{setQuery('');setTab('history')}}>{zh?'查看全部申请':'View all requests'}</button>}
+              {tab==='pending' && (
+                requests.length > 0
+                  ? <button className="kb-btn-secondary" onClick={()=>{setQuery('');setTab('history')}}>{zh?'查看全部申请':'View all requests'}</button>
+                  : canExecute ? <a href="#/clusters" className="kb-btn-secondary">{zh?'查看集群审批策略':'Review cluster policy'}</a> : null
+              )}
             </div>
           ) : (
             <div className="kb-card kb-request-list">
@@ -700,7 +737,7 @@ export const ApprovalsView: React.FC<Props> = ({
             <p className="text-xs text-slate-500 dark:text-zinc-400">{t.approvals.notifierDesc}</p>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2">{errMsg}</div>}
             <div>
-              <label className="kb-label">渠道 / Channel</label>
+              <label className="kb-label">{zh ? '通知平台' : 'Channel'}</label>
               <select
                 value={notifierForm.channel}
                 onChange={(e) => {
@@ -710,17 +747,17 @@ export const ApprovalsView: React.FC<Props> = ({
                 }}
                 className="kb-input"
               >
-                <option value="feishu">飞书机器人 (Feishu / Lark)</option>
-                <option value="dingtalk">钉钉机器人 (DingTalk)</option>
-                <option value="wecom">企业微信机器人 (WeCom)</option>
+                <option value="feishu">{zh ? '飞书群机器人' : 'Feishu / Lark Bot'}</option>
+                <option value="dingtalk">{zh ? '钉钉群机器人' : 'DingTalk Bot'}</option>
+                <option value="wecom">{zh ? '企业微信群机器人' : 'WeCom Bot'}</option>
               </select>
             </div>
             <div>
-              <label className="kb-label">名称 / Display Name</label>
+              <label className="kb-label">{zh ? '机器人显示名称' : 'Display Name'}</label>
               <input required value={notifierForm.displayName} onChange={(e) => setNotifierForm({ ...notifierForm, displayName: e.target.value })} className="kb-input" />
             </div>
             <div>
-              <label className="kb-label">Webhook URL</label>
+              <label className="kb-label">{zh ? '群机器人 Webhook 地址' : 'Webhook URL'}</label>
               <input
                 required
                 value={notifierForm.endpoint}
@@ -728,6 +765,9 @@ export const ApprovalsView: React.FC<Props> = ({
                 className="kb-input kb-mono text-xs"
                 placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
               />
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                {zh ? '保存后可在列表中点击「发送测试消息」验证群内是否正常收到提醒。' : 'After saving, click Send Test on the card to verify delivery.'}
+              </p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNotifierModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>

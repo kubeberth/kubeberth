@@ -1,0 +1,22 @@
+apiVersion: market.kubeberth.io/v1alpha1
+kind: Extension
+spec:
+  scope: global
+  displayName: Hello Extension
+  pages:
+    - slot: space-tab
+      title: Hello 面板
+      service: "{{release}}"
+      port: 8080
+      path: /
+    - slot: sidebar
+      title: Hello 扩展
+      service: "{{release}}"
+      port: 8080
+      path: /
+  images:
+    - valuesKey: image
+      usage: workload
+  readiness:
+    deployment: "{{release}}"
+    httpPath: /

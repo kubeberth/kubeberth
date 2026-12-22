@@ -301,6 +301,7 @@ func (s *Server) handleUploadChart(w http.ResponseWriter, r *http.Request) {
 		Version:      summary.Version,
 		AppVersion:   summary.AppVersion,
 		Description:  summary.Description,
+		Images:       summary.Images,
 		ArchiveSize:  len(tgzBytes),
 		CreatedBy:    me.Username,
 		ArchiveBytes: tgzBytes,

@@ -65,6 +65,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const [vending, setVending] = useState(false);
   const [issuedPack, setIssuedPack] = useState<IssueTokenResponse | null>(null);
   const [copiedCli, setCopiedCli] = useState(false);
+  const [openGuideSpaceId, setOpenGuideSpaceId] = useState<string | null>(null);
 
   const loadPortalMe = async () => {
     setChecking(true);
@@ -169,7 +170,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const now = Date.now();
   const hasActiveGrant = myGrants.some(grant => grantActive(grant, now));
   const needsGrant = myGrants.length > 0 || !!portalData?.mySpaces.length;
-  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<INVITE_CODE>'} --username ${portalData?.user?.username || 'alice'} --space my-app`;
+  const sampleSpaceName = portalData?.mySpaces?.[0]?.name || 'my-app';
+  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<邀请码>'} --username ${portalData?.user?.username || 'alice'} --space ${sampleSpaceName}`;
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
   return (
     <div className="min-h-screen kb-portal text-slate-900 dark:text-zinc-100 flex flex-col">
@@ -209,7 +212,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-5 space-y-4">
         <div className="kb-portal-intro">
           <div>
             <h1>{t.portal.title}</h1>
@@ -300,6 +303,22 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
         ) : (
           /* Step 2: Signed-in Employee Self-Service Workbench */
           <div className="space-y-6">
+            {inviteCodeFromUrl && (
+              <div role="status" className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  {zh
+                    ? `你当前已登录为 @${portalData.user.username}，链接里的邀请码（${inviteCodeFromUrl}）不会自动切换账号。如需以新成员身份测试领取，请退出当前账号或改用浏览器无痕窗口打开此链接。`
+                    : `You are already signed in as @${portalData.user.username}. The invite code (${inviteCodeFromUrl}) was not applied automatically. Sign out or open this link in an incognito window to join as a new member.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                >
+                  {zh ? '退出并接受此邀请' : 'Sign out & use invite'}
+                </button>
+              </div>
+            )}
             <div className="kb-portal-account flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
@@ -307,7 +326,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   {portalData.user.displayName && portalData.user.displayName!==portalData.user.username && <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400">
-                  {t.common.team} {portalData.team?.name || portalData.user.teamId || '—'} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
+                  {t.common.team} {teamDisplayName(portalData.team?.name, portalData.user.teamId)} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
                 </div>
               </div>
               {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
@@ -316,7 +335,13 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                     <Terminal className="inline w-3.5 h-3.5 text-indigo-500 mx-1" />
                     {t.portal.cliTip}
                   </summary>
-                  <p className="my-2">{zh ? '请将示例中的邀请码、用户名和空间名称替换为实际值。' : 'Replace the invite code, username and space name with your own values.'}</p>
+                  <p className="my-2">
+                    {zh ? '适合习惯终端的开发者，需先在本机安装 kubeberth 命令行工具（' : 'Requires the kubeberth CLI ('}
+                    <a className="kb-text-link" href={guideURL(zh, 'quickstart#install')} target="_blank" rel="noopener noreferrer">
+                      {zh ? '查看安装方式' : 'install guide'}
+                    </a>
+                    {zh ? '），并将命令中的邀请码、用户名和空间名称替换为实际值。' : '), then replace invite, username and space name.'}
+                  </p>
                   <div className="flex items-center gap-2 text-xs kb-mono bg-slate-100 dark:bg-zinc-900 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10">
                     <span className="break-all">{cliExample}</span>
                     <button
@@ -345,80 +370,154 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               <HolographicAccessCard pack={issuedPack} onClose={() => setIssuedPack(null)} />
             )}
 
-            {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (() => {
+              const mySpaceIds = new Set(portalData.mySpaces.map((sp) => sp.id));
+              const grantForSpace = (spaceId: string) => {
+                const matching = myGrants.filter((tk) => tk.spaceId === spaceId);
+                return matching.find((tk) => grantActive(tk, now)) || matching[0];
+              };
+              const extraGrants = myGrants.filter((tk) => !tk.spaceId || !mySpaceIds.has(tk.spaceId));
+              return (
                 <div className="kb-card p-5 space-y-3">
                   <h3 className="text-sm font-bold flex items-center gap-2">
                     <Layers className="w-4 h-4 text-indigo-500" />
-                    {t.portal.mySandboxes} ({portalData.mySpaces.length})
+                    {zh ? '我的开发空间与接入授权' : 'My dev spaces & access grants'} ({portalData.mySpaces.length})
                   </h3>
-                  {portalData.mySpaces.length === 0 ? (
-                    <div className="text-xs text-slate-400 py-4">{zh ? '暂无开发环境' : 'No development environments yet.'}</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {portalData.mySpaces.map((sp) => (
-                        <div
-                          key={sp.id}
-                          className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between"
-                        >
-                          <div>
-                            <div className="text-sm font-semibold">{sp.name}</div>
-                            <div className="text-[11px] kb-mono text-slate-500">
-                              {sp.clusterName || sp.clusterId} · {t.common.namespace} {sp.namespace}
-                              {sp.ttlExpiresAt && (
-                                <div>{zh ? '到期时间' : 'Expires'} {formatTime(sp.ttlExpiresAt)}</div>
-                              )}
+                  {portalData.mySpaces.length > 0 && (
+                    <div className="space-y-2.5">
+                      {portalData.mySpaces.map((sp) => {
+                        const grant = grantForSpace(sp.id);
+                        const active = grant ? grantActive(grant, now) : false;
+                        const guideOpen = openGuideSpaceId === sp.id;
+                        return (
+                          <div
+                            key={sp.id}
+                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{sp.name}</span>
+                                  <span className="text-[10px] kb-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                                    {sp.quota.cpuLimit} CPU / {sp.quota.memoryLimit}
+                                  </span>
+                                  {grant && (
+                                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${active ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+                                      {active
+                                        ? (grant.expiresAt ? `${zh ? '授权至' : 'Grant until'} ${formatTime(grant.expiresAt)}` : zh ? '授权长期有效' : 'Active')
+                                        : zh ? '授权已过期' : 'Expired'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] kb-mono text-slate-500 mt-1">
+                                  {sp.clusterName || sp.clusterId} · {t.common.namespace} {sp.namespace}
+                                  {sp.ttlExpiresAt && ` · ${zh ? '空间到期' : 'Space expires'} ${formatTime(sp.ttlExpiresAt)}`}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-expanded={guideOpen}
+                                  onClick={() => setOpenGuideSpaceId(guideOpen ? null : sp.id)}
+                                  className="kb-btn-secondary py-1 px-2.5 text-xs"
+                                >
+                                  <KeyRound className="w-3 h-3 text-cyan-600" />
+                                  {zh ? '连接指引' : 'Connect guide'}
+                                </button>
+                                {grant && (
+                                  grant.expiresAt && !active ? (
+                                    <span className="text-xs text-amber-700 dark:text-amber-300">
+                                      {zh ? '授权已过期，请联系管理员重新签发' : 'Expired — ask an admin to reissue'}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRenew(grant.id)}
+                                      className="kb-btn-secondary py-1 px-2.5 text-xs"
+                                    >
+                                      <RotateCw className="w-3 h-3" />
+                                      {t.portal.renewToken}
+                                    </button>
+                                  )
+                                )}
+                                {canCreateTemplate && (
+                                  <a
+                                    href={'#/spaces/' + encodeURIComponent(sp.id)}
+                                    className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline px-1"
+                                  >
+                                    {zh ? '进入控制台查看 →' : 'Open in console →'}
+                                  </a>
+                                )}
+                              </div>
                             </div>
+                            {guideOpen && (
+                              <div className="rounded-lg bg-white dark:bg-zinc-950 border border-slate-200/80 dark:border-white/10 p-3 text-xs text-slate-600 dark:text-zinc-300 space-y-1.5">
+                                <div>
+                                  <strong className="text-slate-800 dark:text-zinc-100">{zh ? '1. MCP 服务地址：' : '1. MCP endpoint: '}</strong>
+                                  <code className="kb-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10">{`${window.location.origin}/mcp`}</code>
+                                  <span className="ml-2">{zh ? '目标命名空间：' : 'Namespace: '}</span>
+                                  <code className="kb-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10">{sp.namespace}</code>
+                                </div>
+                                <div>
+                                  <strong className="text-slate-800 dark:text-zinc-100">{zh ? '2. 接入步骤：' : '2. Workflow: '}</strong>
+                                  {zh
+                                    ? '把领取时下载的 MCP 配置（含凭据）粘贴到本地 Cursor / Claude Code / Codex，先让 AI 调用 get_space_context 自查授权范围，再部署应用并通过 kubectl port-forward 在本机自测。'
+                                    : 'Paste the downloaded MCP config into your local Cursor / Claude Code / Codex client, ask AI to call get_space_context first, then deploy and test locally via kubectl port-forward.'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                  {zh
+                                    ? '提示：这里不会重复显示明文凭据；如果当时忘记复制或下载，点击右侧「续期并更换接入包」即可重新生成（旧凭据会同步失效）。'
+                                    : 'Credentials are not shown again for safety. If you lost them, click Renew to issue a fresh pack (the old credential will be revoked).'}
+                                </div>
+                              </div>
+                            )}
                           </div>
-                          <span className="text-[10px] kb-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                            {sp.quota.cpuLimit} CPU / {sp.quota.memoryLimit}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
+                    </div>
+                  )}
+                  {extraGrants.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2">
+                      <div className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+                        {zh ? '其他已授权空间' : 'Other authorized spaces'} ({extraGrants.length})
+                      </div>
+                      {extraGrants.map((tk) => {
+                        const active = grantActive(tk, now);
+                        return (
+                          <div
+                            key={tk.id}
+                            className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold truncate">{tk.name}</div>
+                              <div className="text-[11px] kb-mono text-slate-500">
+                                {tk.spaceName || tk.namespace} · {tk.expiresAt
+                                  ? `${zh ? '到期时间' : 'Expires'} ${formatTime(tk.expiresAt)}`
+                                  : zh ? '长期有效' : 'No expiry'}
+                              </div>
+                            </div>
+                            {tk.expiresAt && !active ? (
+                              <span className="text-xs text-amber-700 dark:text-amber-300">
+                                {zh ? '已过期，请联系管理员重新授权' : 'Expired. Request a new grant from your administrator.'}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRenew(tk.id)}
+                                className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                              >
+                                <RotateCw className="w-3 h-3" />
+                                {t.portal.renewToken}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-
-                <div className="kb-card p-5 space-y-3">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-cyan-500" />
-                    {zh ? '我的接入授权' : 'My access grants'} ({myGrants.length})
-                  </h3>
-                  {myGrants.length === 0 ? (
-                    <div className="text-xs text-slate-400 py-4">{zh ? '暂无接入授权' : 'No access grants yet.'}</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {myGrants.map((tk) => (
-                        <div
-                          key={tk.id}
-                          className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold truncate">{tk.name}</div>
-                            <div className="text-[11px] kb-mono text-slate-500">
-                              {tk.spaceName || tk.namespace} · {tk.expiresAt
-                                ? `${zh ? '到期时间' : 'Expires'} ${formatTime(tk.expiresAt)}`
-                                : zh ? '长期有效' : 'No expiry'}
-                            </div>
-                          </div>
-                          {tk.expiresAt && (!grantActive(tk,now) ? (
-                            <span className="text-xs text-amber-700 dark:text-amber-300">{zh ? '已过期，请联系管理员重新授权' : 'Expired. Request a new grant from your administrator.'}</span>
-                          ) : (
-                            <button
-                              onClick={() => handleRenew(tk.id)}
-                              className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                              {t.portal.renewToken}
-                            </button>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Self-Service Sandbox Vending */}
             <SpotlightCard className="p-5">
@@ -478,7 +577,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                       <div>
-                        <label className="kb-label">{zh ? '应用名称' : 'Application name'} *</label>
+                        <label className="kb-label">{zh ? '开发空间 / 应用名称' : 'Space / Application name'} *</label>
                         <input
                           required
                           placeholder={zh ? '例如 demo-crm' : 'e.g. demo-crm'}
@@ -501,6 +600,9 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                         {vending ? t.common.loading : t.portal.vendBtn}
                       </button>
                     </div>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400">
+                      {zh ? '领取后会自动为你创建一个独立的「开发」项目空间，并弹出专属的 AI 接入包（支持一键复制到 Cursor / Claude Code / Codex）。' : 'Creates an isolated dev space and immediately displays your AI Access Pack (MCP + SKILL.md + kubeconfig).'}
+                    </p>
                   </form>
                 )}
               </div>

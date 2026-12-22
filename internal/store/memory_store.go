@@ -30,6 +30,8 @@ type MemoryStore struct {
 	tokens         map[string]*KubeconfigToken
 	requests       map[string]*ResourceRequest
 	charts         map[string]*ChartRecord
+	marketVersions map[string]*MarketVersion
+	marketInstalls map[string]*MarketInstall
 	attributions   map[string]*ResourceAttribution
 	plugins        map[string]*Plugin
 	releaseTracks  map[string]*ReleaseTrack
@@ -57,6 +59,8 @@ func NewMemoryStore() *MemoryStore {
 		tokens:         map[string]*KubeconfigToken{},
 		requests:       map[string]*ResourceRequest{},
 		charts:         map[string]*ChartRecord{},
+		marketVersions: map[string]*MarketVersion{},
+		marketInstalls: map[string]*MarketInstall{},
 		attributions:   map[string]*ResourceAttribution{},
 		plugins:        map[string]*Plugin{},
 		releaseTracks:  map[string]*ReleaseTrack{},

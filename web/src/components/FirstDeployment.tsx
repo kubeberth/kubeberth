@@ -7,6 +7,7 @@ import {
   Files,
   Layers,
   Server,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import { Cluster, Space, SpaceTemplate, Team } from '../api';
@@ -40,54 +41,60 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
   const items = [
     {
       icon: Server,
-      label: text('接入开发集群', 'Connect a dev cluster'),
+      label: text('第 1 步 · 连接一个开发集群', 'Step 1 · Connect a dev cluster'),
       ready: dev.length > 0,
       info:
-        dev[0]?.name ||
-        (admin
-          ? text('核对集群连接和环境标记', 'Check connection and environment')
-          : text('请管理员接入开发集群', 'Contact an administrator')),
+        dev[0]?.name
+          ? text(`已就绪：${dev[0].name}（开发集群）`, `Connected: ${dev[0].name} (dev)`)
+          : (admin
+              ? text('接入已有 Kubernetes 集群，或一键安装单节点体验集群', 'Connect an existing cluster or install a single-node dev cluster')
+              : text('请平台管理员先接入开发集群', 'Ask an administrator to connect a dev cluster')),
       href: admin ? '#/clusters' : '',
     },
     {
       icon: Users,
-      label: text('确认团队与审批人', 'Check team and approver'),
+      label: text('第 2 步 · 确认团队与审批联系人', 'Step 2 · Check team and approver'),
       ready: !!teamReady,
-      info: teamReady?.name || text('确认资源申请交给谁处理', 'Choose who reviews requests'),
+      info: teamReady?.name
+        ? text(`已就绪：${teamReady.name === 'Default Team' ? '默认团队' : teamReady.name}`, `Ready: ${teamReady.name === '默认团队' ? 'Default Team' : teamReady.name}`)
+        : text('指定大额存储、公网入口或生产上线由谁联系审批', 'Set who gets contacted when a request needs review'),
       href: '#/teams/teams',
     },
     {
       icon: Files,
-      label: text('设置开发环境模板', 'Set up a template'),
+      label: text('第 3 步 · 创建开发环境模板（给 AI 画安全边界）', 'Step 3 · Create a dev template'),
       ready: usable.length > 0,
       info:
         templates === null
-          ? text('模板读取失败，打开列表核对', 'Could not load templates. Check the list.')
-          : usable[0]?.name || text('选择开发集群和应用部署权限', 'Choose development and deploy access'),
+          ? text('模板读取失败，点击前往核对', 'Could not load templates. Check the list.')
+          : usable[0]?.name
+            ? text(`已就绪：${usable[0].name}（已设好资源配额与 4 项安全护栏）`, `Ready: ${usable[0].name}`)
+            : text('设定 CPU / 内存上限和安全护栏，成员就能按模板自助领空间', 'Define quota and safety guardrails for self-service dev spaces'),
       href: '#/teams/templates',
     },
     {
-      icon: Layers,
-      label: text('邀请成员领取环境', 'Invite a member'),
+      icon: Sparkles,
+      label: text('第 4 步 · 领取开发空间，拿到 AI 接入包', 'Step 4 · Claim a space & get AI Access Pack'),
       ready: false,
-      info: text('成员从邀请链接进入，领取空间和接入包', 'Claim a space and access pack from the invitation link'),
-      href: '#/teams/invites',
+      info: text('去「我的开发环境」选模板一键领取，拿到可直接给 Cursor / Claude Code 用的 MCP 与 SKILL.md', 'Open My Dev Spaces to claim a space and copy your MCP / SKILL.md pack'),
+      href: '#/portal',
     },
   ];
   const next = items.findIndex((i) => !i.ready);
+  const nextStep = next >= 0 ? items[next] : items[items.length - 1];
   return (
     <section className="kb-sheet kb-new-user">
       <div className="kb-start-intro">
         <div>
           <span className="kb-line">
-            <BookOpen size={16} />
-            {text('首次部署', 'First deployment')}
+            <Sparkles size={16} />
+            {text('3 分钟上手 · 让 AI 安全部署第一个应用', 'Quick start · First AI-governed deployment')}
           </span>
-          <h2>{text('从第一个开发应用开始', 'Run your first app')}</h2>
+          <h2>{text('按顺序走完 4 步，拿到 AI 安全接入包', 'Follow 4 steps to get your AI Access Pack')}</h2>
           <p>
             {text(
-              '用受限授权部署一个示例应用，验证本机访问，再查到对应的操作记录。',
-              'Deploy a sample with scoped access, test it locally and find the audit records.'
+              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的开发环境」领一个独立空间，把生成的接入包配进 Cursor / Claude Code 就能安全开干。',
+              'Never hand cluster-admin credentials to an agent. Set quota & guardrails, claim a scoped dev space, and connect Cursor or Claude Code safely.'
             )}
           </p>
         </div>
@@ -102,7 +109,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
                 <strong>{label}</strong>
                 <p>{info}</p>
               </div>
-              {index === next && <span className="kb-step-next">{text('建议下一步', 'Suggested')}</span>}
+              {index === next && <span className="kb-step-next">{text('下一步点这里', 'Next step')}</span>}
               {href && <ChevronRight size={17} />}
             </>
           );
@@ -114,19 +121,26 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
         })}
       </ol>
       <div className="kb-start-footer">
-        <button className="kb-btn-primary" onClick={onGuide}>
-          {text('查看完整步骤', 'See all steps')}
-          <ArrowRight size={15} />
-        </button>
-        <a
-          className="kb-text-link"
-          href={guideURL(zh, 'first-deployment#deploy')}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {text('示例应用与验证命令', 'Example and verification')}
-          <ExternalLink size={14} />
+        {nextStep?.href ? (
+          <a href={nextStep.href} className="kb-btn-primary">
+            {next === 3
+              ? text('去「我的开发环境」领取空间', 'Open My Dev Spaces')
+              : text(`继续：${nextStep.label.replace(/^第 \d+ 步 · /, '')}`, `Continue: ${nextStep.label}`)}
+            <ArrowRight size={15} />
+          </a>
+        ) : (
+          <button className="kb-btn-primary" onClick={onGuide}>
+            {text('查看新手指南', 'Open guide')}
+            <ArrowRight size={15} />
+          </button>
+        )}
+        <a href="#/teams/invites" className="kb-text-link">
+          {text('或生成邀请链接发给同事', 'Or invite teammates')}
+          <ArrowRight size={14} />
         </a>
+        <button className="kb-text-link" onClick={onGuide}>
+          {text('展开图文步骤', 'Step-by-step drawer')}
+        </button>
       </div>
     </section>
   );
@@ -148,8 +162,8 @@ export function SpacesWithoutTracks({
   const title = !spaces.length
     ? text('当前集群还没有项目空间', 'No spaces in this cluster')
     : hasProduction
-      ? text('从项目空间查看运行情况', 'Review your spaces')
-      : text('验证开发应用，再准备发布', 'Verify your app before release');
+      ? text('查看受保护的生产空间与开发空间', 'Review your spaces')
+      : text('开发空间已就绪，让 AI 部署应用', 'Dev space ready — deploy your first app with AI');
   const list = [...spaces]
     .sort(
       (a, b) =>
@@ -167,10 +181,10 @@ export function SpacesWithoutTracks({
           <h2>{title}</h2>
           <p>
             {!spaces.length
-              ? text('切换集群或在目标集群准备开发环境。', 'Switch clusters or prepare a development space here.')
+              ? text('去「我的开发环境」一键领取，或在「项目空间」手动新建一个空间。', 'Claim one in My Dev Spaces or create one in Spaces.')
               : text(
-                  '当前范围没有关联发布通道。可直接进入空间检查工作负载、事件和访问入口。',
-                  'No linked release tracks. Inspect live workloads, events and access from each space.'
+                  '点进下方空间可查看运行状态、实时拓扑或为成员签发授权；应用验证通过后，去「版本发布」推进测试与生产上线。',
+                  'Open a space below to inspect live workloads, view topology, or issue member grants. Once verified in dev, create a Release Track to promote to test and production.'
                 )}
           </p>
         </div>
@@ -193,7 +207,7 @@ export function SpacesWithoutTracks({
                     ? text('生产保护', 'Protected')
                     : sp.sleeping
                       ? text('已暂停', 'Suspended')
-                      : text('查看空间', 'Open space')}
+                      : text('进入空间', 'Open space')}
                 </span>
                 <ChevronRight size={17} />
               </a>
@@ -202,19 +216,25 @@ export function SpacesWithoutTracks({
         </ol>
       )}
       <div className="kb-start-footer">
-        <a
-          href={spaces.length ? '#/releases' : admin ? '#/spaces' : '#/teams/templates'}
-          className="kb-btn-primary"
-        >
-          {spaces.length
-            ? text('管理发布通道', 'Release tracks')
-            : admin
-              ? text('项目空间', 'Project spaces')
-              : text('开发环境模板', 'Space templates')}
-          <ArrowRight size={15} />
-        </a>
+        {spaces.length === 0 ? (
+          <a href="#/portal" className="kb-btn-primary">
+            {text('去「我的开发环境」领取空间', 'Claim a dev space')}
+            <ArrowRight size={15} />
+          </a>
+        ) : (
+          <>
+            <a href="#/releases" className="kb-btn-secondary">
+              {text('配置版本发布', 'Set up Releases')}
+              <ArrowRight size={14} />
+            </a>
+            <a href="#/spaces" className="kb-text-link">
+              {text('查看全部项目空间', 'View all spaces')}
+              <ArrowRight size={14} />
+            </a>
+          </>
+        )}
         <button className="kb-text-link" onClick={onGuide}>
-          {text('首次部署指南', 'First deployment')}
+          {text('新手指南', 'Guide')}
           <BookOpen size={15} />
         </button>
       </div>
@@ -226,60 +246,70 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const steps = [
     {
-      label: text('领取开发空间', 'Claim a development space'),
+      label: text('1. 在「我的开发环境」一键领空间', '1. Claim a dev space in the portal'),
       desc: text(
-        '用成员身份打开邀请链接，选模板、填写应用名称，下载接入包。',
-        'Open the invitation as a member, select a template, enter the app name and download the access pack.'
+        '选好模板、填个应用名，立刻拿到包含 MCP 配置、SKILL.md 和受限 kubeconfig 的安全接入包。',
+        'Pick a template, name your app, and get an access pack with MCP config, SKILL.md and scoped kubeconfig.'
       ),
-      link: 'ai-workflow',
+      href: '#/portal',
+      internal: true,
     },
     {
-      label: text('核对 Agent 权限', 'Check agent permissions'),
+      label: text('2. 把接入包配进 Cursor / Claude Code / Codex', '2. Connect Cursor, Claude Code or Codex'),
       desc: text(
-        '先调用 get_space_context，确认空间、命名空间和写入权限。',
-        'Run get_space_context first and verify the space, namespace and write access.'
+        '把复制的 MCP 配置粘贴到本地 AI 工具里，让 AI 先自查自己能改哪个空间、有哪些禁止项。',
+        'Paste the MCP config into your local AI client and ask it to check its granted space and guardrails first.'
       ),
-      link: 'first-deployment#verify',
+      href: guideURL(zh, 'ai-workflow'),
+      internal: false,
     },
     {
-      label: text('部署并打开示例应用', 'Deploy the example'),
+      label: text('3. 让 AI 部署应用，回到后台看护栏与审计', '3. Deploy with AI & verify guardrails'),
       desc: text(
-        '用授权的 kubectl 创建内部服务，在本机访问，确认收到 HTTP 200。',
-        'Deploy via scoped kubectl, then check for HTTP 200 using local port forwarding.'
+        'AI 正常部署应用会直接放行；如果试图越权创建大磁盘或暴露公网，会被自动拦截并转到「审批中心」。',
+        'Normal dev deployments proceed smoothly; risky storage or public exposure requests are intercepted and routed to Approvals.'
       ),
-      link: 'first-deployment#deploy',
+      href: guideURL(zh, 'first-deployment#deploy'),
+      internal: false,
     },
   ];
   return (
     <aside className="kb-sheet kb-member-check">
       <div className="kb-sheet-head">
-        <h2>{text('成员收到邀请后', 'After the invitation')}</h2>
-        <BookOpen size={18} />
+        <h2>{text('AI 编程助手怎么连进来？', 'How do AI agents connect?')}</h2>
+        <Sparkles size={18} className="text-indigo-500" />
       </div>
       <ol>
         {steps.map((step, i) => (
-          <li key={step.link}>
+          <li key={step.label}>
             <span>{i + 1}</span>
             <div>
-              <a className="kb-text-link" href={guideURL(zh, step.link)} target="_blank" rel="noopener noreferrer">
-                {step.label}
-                <ExternalLink size={13} />
-              </a>
+              {step.internal ? (
+                <a className="kb-text-link" href={step.href}>
+                  {step.label}
+                  <ArrowRight size={13} />
+                </a>
+              ) : (
+                <a className="kb-text-link" href={step.href} target="_blank" rel="noopener noreferrer">
+                  {step.label}
+                  <ExternalLink size={13} />
+                </a>
+              )}
               <p>{step.desc}</p>
             </div>
           </li>
         ))}
       </ol>
       <div className="kb-audit-tip">
-        <strong>{text('最后回到控制台', 'Back in the console')}</strong>
+        <strong>{text('想马上自己试一遍？', 'Want to try it yourself right now?')}</strong>
         <p>
           {text(
-            '按空间筛选操作审计，确认工作负载和服务都已创建。',
-            'Check that both the workload and Service creation appear in the audit trail for this space.'
+            '管理员也可以直接进入「我的开发环境」，像普通开发者一样亲自体验领空间和导出 AI 接入包。',
+            'Admins can also open My Dev Spaces directly to experience claiming a space and generating an AI Access Pack.'
           )}
         </p>
-        <a className="kb-text-link" href="#/audit">
-          {text('打开操作审计', 'Open audit log')}
+        <a className="kb-text-link" href="#/portal">
+          {text('立即进入我的开发环境', 'Open My Dev Spaces')}
           <ArrowRight size={14} />
         </a>
       </div>

@@ -105,16 +105,30 @@ export function ProductionView(props: Props) {
             : 'This production space is outside your current scope. Check the cluster and permissions.'}
         </p>
       ) : !listed.length ? (
-        <div className="kb-card p-6 space-y-3">
-          <h2 className="font-semibold">{zh ? '当前范围内没有生产空间' : 'No production spaces in this scope'}</h2>
-          <p className="text-sm">
-            {zh
-              ? '在项目空间中指定生产用途，或在版本发布中绑定生产目标。生产集群中的空间会自动列入。'
-              : 'Mark a space for production or bind it as a release target. Spaces on production clusters are included automatically.'}
-          </p>
-          <a className="kb-btn-primary" href="#/spaces">
-            {zh ? '查看项目空间' : 'View spaces'}
-          </a>
+        <div className="kb-card p-6 space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              {zh ? '当前暂无受保护的生产应用' : 'No protected production applications yet'}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-zinc-300">
+              {zh
+                ? '生产应用默认禁止 AI 工具直接修改，所有重启、扩缩容和配置恢复都在这里经过预览与审计后执行。满足以下任一条件的空间会自动纳入这里：'
+                : 'Production applications block direct AI writes; restarts, scaling and rollbacks are previewed and audited here. Any space meeting one of these conditions appears automatically:'}
+            </p>
+          </div>
+          <ul className="text-xs text-slate-600 dark:text-zinc-300 space-y-1.5 list-disc pl-5">
+            <li>{zh ? '推荐：在「版本发布」中新建发布通道，并将目标空间设为“生产空间”' : 'Recommended: bind a space as the Production target in Releases'}</li>
+            <li>{zh ? '手动标记：进入「项目空间 → 护栏与配额」，将空间用途改为“生产”' : 'Manual: set Space Environment to Production in Spaces → Guardrails & Quota'}</li>
+            <li>{zh ? '集群级保护：接入或安装一个环境标记为“生产”的集群，其下所有空间自动受保护' : 'Cluster-level: any space inside a Production cluster is protected automatically'}</li>
+          </ul>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <a className="kb-btn-primary" href="#/releases">
+              {zh ? '去「版本发布」配置生产通道' : 'Set up Release Track'}
+            </a>
+            <a className="kb-btn-secondary" href="#/spaces">
+              {zh ? '查看项目空间' : 'View Spaces'}
+            </a>
+          </div>
         </div>
       ) : (
         <>

@@ -76,7 +76,7 @@ export function UsageByMember({ clusterId }: { clusterId: string }) {
                       {usage.teams.map((tm) => (
                         <tr key={tm.teamId} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                           <td className="py-2.5 font-medium text-slate-900 dark:text-zinc-100 whitespace-nowrap">
-                            {tm.teamName}
+                            {lang === 'zh' && tm.teamName === 'Default Team' ? '默认团队' : lang !== 'zh' && tm.teamName === '默认团队' ? 'Default Team' : tm.teamName}
                           </td>
                           <td className="py-2.5 text-slate-600 dark:text-zinc-400 kb-mono text-xs">
                             {tm.spaceCount}
@@ -130,7 +130,7 @@ export function UsageByMember({ clusterId }: { clusterId: string }) {
                             </span>
                           </td>
                           <td className="py-2.5 text-slate-600 dark:text-zinc-400 whitespace-nowrap text-xs">
-                            {mb.teamName}
+                            {lang === 'zh' && mb.teamName === 'Default Team' ? '默认团队' : lang !== 'zh' && mb.teamName === '默认团队' ? 'Default Team' : mb.teamName}
                           </td>
                           <td className="py-2.5 text-slate-600 dark:text-zinc-400 kb-mono text-xs">
                             {mb.usage.workloadCount}

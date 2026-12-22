@@ -264,7 +264,7 @@ test('only a recorded console service check reports a manual verification outcom
 test('cluster issues link to the checked gateway, without offering lead-only viewers an administrator destination', () => {
   const clusters = [{ id: 'cluster-a', name: 'dev', status: 'connected' }];
   const checks = { 'cluster-a': 'missing' };
-  assert.equal(buildReminders([], [], {}, clusters, checks, true, true)[0].href, '#/plugins?cluster=cluster-a');
+  assert.equal(buildReminders([], [], {}, clusters, checks, true, true)[0].href, '#/clusters/components?cluster=cluster-a');
   assert.deepEqual(buildReminders([], [], {}, clusters, checks, true, false), []);
 });
 test('pending requests are filtered by cluster and ordered oldest first', () => {

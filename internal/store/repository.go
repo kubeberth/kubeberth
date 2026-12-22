@@ -91,6 +91,19 @@ type Repository interface {
 	ListChartRecords(ctx context.Context, name string) ([]*ChartRecord, error)
 	DeleteChartRecord(ctx context.Context, id string) error
 
+	// Private market versions are separate from the legacy Chart catalog.
+	CreateMarketVersion(ctx context.Context, v *MarketVersion) error
+	ListMarketVersions(ctx context.Context) ([]*MarketVersion, error)
+	GetMarketVersion(ctx context.Context, id string, withArchive bool) (*MarketVersion, error)
+	UpdateMarketVersion(ctx context.Context, v *MarketVersion, expectedRevision int) error
+
+	// Installed market app / extension instances and UI slot bindings.
+	CreateMarketInstall(ctx context.Context, inst *MarketInstall) error
+	GetMarketInstall(ctx context.Context, id string) (*MarketInstall, error)
+	ListMarketInstalls(ctx context.Context, spaceID string) ([]*MarketInstall, error)
+	UpdateMarketInstall(ctx context.Context, inst *MarketInstall) error
+	DeleteMarketInstall(ctx context.Context, id string) error
+
 	// Resource Attributions
 	UpsertResourceAttribution(ctx context.Context, a *ResourceAttribution) error
 	DeleteResourceAttribution(ctx context.Context, clusterID, namespace, apiGroup, resource, name string) error

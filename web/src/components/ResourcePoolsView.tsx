@@ -208,14 +208,10 @@ export const ResourcePoolsView: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.approvals.poolsTitle}</h1>
-          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-            {tab === 'usage'
-              ? (zh ? '按项目空间、团队或负责人查看资源申请量与实际用量。' : 'Compare requests and actual usage by space, team or owner.')
-              : t.approvals.poolsSubtitle}
-          </p>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.poolsSubtitle}</p>
         </div>
         <div className="flex items-center gap-2">
-          {tab === 'registries' ? (
+          {tab === 'registries' && registries.length > 0 ? (
             <button onClick={() => { setErrMsg(''); setShowAddRegistry(true); }} className="kb-btn-primary">
               <Plus className="w-4 h-4" />
               {t.clusters.addRegistry}
@@ -304,7 +300,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
               {t.approvals.storageAllocated} · {activeCluster?.name || poolClusterId} ({visibleStorage.length})
             </h2>
             <p className="mb-3 text-sm text-slate-600 dark:text-zinc-300">
-              {zh ? '申请容量来自存储卷声明（PVC）。已绑定表示卷已分配，实际写入量需另行查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
+              {zh ? '这里列出各空间已申请的数据存储盘（PVC）。「已绑定」表示磁盘已分配就绪，实际写入占用需在应用或监控内查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
             </p>
             {visibleStorage.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
@@ -385,13 +381,13 @@ export const ResourcePoolsView: React.FC<Props> = ({
       {/* Gateway API routes */}
       {current?.tab === 'routes' && !current.failed && (
         <div className="space-y-4">
-          {activeCluster && !activeCluster.poolConfig?.gatewayPlugin && (
+          {activeCluster && (!activeCluster.poolConfig?.gatewayPlugin || activeCluster.poolConfig.gatewayPlugin === 'none') && (
             <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/25 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 {t.approvals.gatewayWarning}
               </div>
-              <button onClick={() => onNavigate('plugins')} className="kb-btn-primary py-1.5 px-3 text-xs">
+              <button onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))} className="kb-btn-primary py-1.5 px-3 text-xs">
                 {t.approvals.goEnableGateway}
               </button>
             </div>
@@ -465,11 +461,29 @@ export const ResourcePoolsView: React.FC<Props> = ({
           {registries.length === 0 ? (
             <div className="kb-card p-10 text-center space-y-3">
               <Container className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto" />
-              <div className="text-sm text-slate-500 dark:text-zinc-400">{t.common.empty}</div>
-              <button onClick={() => setShowAddRegistry(true)} className="kb-btn-primary">
-                <Plus className="w-4 h-4" />
-                {t.clusters.addRegistry}
-              </button>
+              <div className="text-sm font-medium text-slate-700 dark:text-zinc-200">
+                {zh ? '尚未接入镜像仓库' : 'No container registries connected'}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
+                {zh
+                  ? '如果你已有阿里云 ACR、Harbor 或 Docker Hub，可以直接接入；如果还没有私有镜像仓，也可以去「集群管理 → 集群组件」一键部署集群内置 Zot 私有仓库。'
+                  : 'Connect an existing registry (ACR, Harbor, Docker Hub) or install the built-in Zot registry under Cluster Components.'}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                <button onClick={() => setShowAddRegistry(true)} className="kb-btn-primary">
+                  <Plus className="w-4 h-4" />
+                  {t.clusters.addRegistry}
+                </button>
+                {activeCluster && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))}
+                    className="kb-btn-secondary"
+                  >
+                    {zh ? '一键部署集群内置仓库（Zot）' : 'Install built-in Zot registry'}
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -539,48 +553,48 @@ export const ResourcePoolsView: React.FC<Props> = ({
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">名称 / Name</label>
-                <input required value={regForm.name} onChange={(e) => setRegForm({ ...regForm, name: e.target.value })} className="kb-input" placeholder="阿里云 ACR" />
+                <label className="kb-label">{zh ? '仓库名称' : 'Name'}</label>
+                <input required value={regForm.name} onChange={(e) => setRegForm({ ...regForm, name: e.target.value })} className="kb-input" placeholder={zh ? '例如：阿里云私有仓' : 'e.g. Corp ACR'} />
               </div>
               <div>
-                <label className="kb-label">类型 / Provider</label>
+                <label className="kb-label">{zh ? '仓库类型' : 'Provider'}</label>
                 <select value={regForm.provider} onChange={(e) => setRegForm({ ...regForm, provider: e.target.value })} className="kb-input">
-                  <option value="acr">Aliyun ACR</option>
-                  <option value="harbor">Harbor</option>
+                  <option value="acr">{zh ? '阿里云镜像服务 (ACR)' : 'Aliyun ACR'}</option>
+                  <option value="harbor">{zh ? '私有 Harbor 仓库' : 'Harbor'}</option>
                   <option value="dockerhub">Docker Hub</option>
                   <option value="ghcr">GitHub GHCR</option>
-                  <option value="local">Cluster-local Registry</option>
+                  <option value="local">{zh ? '集群内置私有仓库 (Zot / Local)' : 'Cluster-local Registry'}</option>
                 </select>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">仓库地址 / Registry URL</label>
+                <label className="kb-label">{zh ? '仓库地址' : 'Registry URL'}</label>
                 <input required value={regForm.url} onChange={(e) => setRegForm({ ...regForm, url: e.target.value })} className="kb-input kb-mono" placeholder="registry.cn-hangzhou.aliyuncs.com" />
               </div>
               <div>
-                <label className="kb-label">命名空间前缀 / Prefix</label>
+                <label className="kb-label">{zh ? '命名空间 / 项目前缀（选填）' : 'Namespace Prefix (optional)'}</label>
                 <input value={regForm.namespacePrefix} onChange={(e) => setRegForm({ ...regForm, namespacePrefix: e.target.value })} className="kb-input kb-mono" placeholder="my-org" />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="kb-label">用户名（可选）</label>
+                <label className="kb-label">{zh ? '登录用户名（私有仓填写）' : 'Username (optional)'}</label>
                 <input value={regForm.username} onChange={(e) => setRegForm({ ...regForm, username: e.target.value })} className="kb-input" />
               </div>
               <div>
-                <label className="kb-label">密码 / Token（可选）</label>
+                <label className="kb-label">{zh ? '登录密码或访问令牌（选填）' : 'Password / Token (optional)'}</label>
                 <input type="password" value={regForm.password} onChange={(e) => setRegForm({ ...regForm, password: e.target.value })} className="kb-input" />
               </div>
             </div>
             <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={regForm.isDefault} onChange={(e) => setRegForm({ ...regForm, isDefault: e.target.checked })} />
-                设为默认镜像仓库 / Default
+                {zh ? '设为新空间的默认镜像仓库' : 'Set as default registry'}
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={regForm.insecure} onChange={(e) => setRegForm({ ...regForm, insecure: e.target.checked })} />
-                HTTP 非加密仓库 / Insecure
+                {zh ? '允许 HTTP 非加密访问（内网自建仓库常用）' : 'Allow insecure HTTP'}
               </label>
             </div>
             <div className="flex justify-end gap-2 pt-2">

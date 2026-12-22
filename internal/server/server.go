@@ -121,6 +121,12 @@ func (s *Server) setupRoutes() {
 		api.Get("/portal/invite/{code}", s.handlePortalPreviewInvite)
 		api.Post("/portal/join", s.handlePortalJoin)
 
+		// Sandboxed Extension UI Reverse Proxy (accepts session cookie, Bearer token, or instance-scoped kb_ui_token)
+		if s.cfg.Mode != "delivery" {
+			api.HandleFunc("/market/installs/{id}/ui/{pageIdx}", s.handlePublicMarketUIProxy)
+			api.HandleFunc("/market/installs/{id}/ui/{pageIdx}/*", s.handlePublicMarketUIProxy)
+		}
+
 		api.Group(func(authed chi.Router) {
 			authed.Use(s.requireAuth)
 
@@ -241,7 +247,11 @@ func (s *Server) setupRoutes() {
 			authed.Post("/requests/{id}/reject", s.handleRejectRequest)
 			authed.Delete("/requests/{id}", s.handleDeleteRequest)
 
-			// Zero-DB Chart Catalog (KBChart CRDs + Secret .tgz)
+			if s.cfg.Mode != "delivery" {
+				authed.Route("/market", s.marketRoutes)
+			}
+
+			// Legacy Chart catalog. Market drafts use a separate publication store.
 			authed.Get("/charts", s.handleListCharts)
 			authed.Post("/charts", s.handleUploadChart)
 			authed.Get("/charts/{id}", s.handleGetChart)

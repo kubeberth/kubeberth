@@ -30,6 +30,25 @@ func RenderSkillMarkdown(sc SkillContext, lang string) string {
 	if sc.Team != nil && sc.Team.Name != "" {
 		teamName = sc.Team.Name
 	}
+	if lang != "en" {
+		if strings.EqualFold(strings.TrimSpace(teamName), "Default Team") {
+			teamName = "默认团队"
+		}
+		if strings.EqualFold(strings.TrimSpace(approverName), "Platform Admin") {
+			approverName = "平台管理员"
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(approverContact)), "contact platform administrator") {
+			approverContact = "请在控制台联系平台管理员"
+		}
+	}
+	gwName := strings.TrimSpace(sc.Cluster.PoolConfig.GatewayPlugin)
+	if gwName == "" || gwName == "none" {
+		if lang == "en" {
+			gwName = "not configured (use kubectl port-forward for local testing)"
+		} else {
+			gwName = "未启用（开发自测请使用 kubectl port-forward）"
+		}
+	}
 	reg := "$KB_REGISTRY"
 	if sc.Space.RegistryURL == "" {
 		reg = ""
@@ -154,7 +173,7 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			sc.Space.Namespace,
 			quotaSummary, defCPU, defMem,
 			reg,
-			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
+			baseDomain, gwName,
 			autoMaxGi, leaseHrs,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
@@ -242,7 +261,7 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			sc.Space.Namespace,
 			quotaSummary, defCPU, defMem,
 			reg,
-			baseDomain, sc.Cluster.PoolConfig.GatewayPlugin,
+			baseDomain, gwName,
 			autoMaxGi, leaseHrs,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),

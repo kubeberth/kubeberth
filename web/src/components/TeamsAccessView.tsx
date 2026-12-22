@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   Ban,
   Clock,
   Copy,
@@ -12,6 +13,7 @@ import {
   RotateCw,
   Shield,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Upload,
   UserMinus,
@@ -67,8 +69,41 @@ export const TeamsAccessView: React.FC<Props> = ({
   const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
   const envLabel = (env?: string) => env ? (zh ? environments[env] || env : env) : (zh ? '未指定' : 'Unspecified');
   const roleLabel = (role: string) => zh ? roles[role] || role : role.toUpperCase();
+  const teamDisplayName = (name?: string, id?: string) => {
+    if (zh && (name === 'Default Team' || (!name && id === 'default'))) return '默认团队';
+    if (!zh && (name === '默认团队' || (!name && id === 'default'))) return 'Default Team';
+    return name || id || '—';
+  };
+  const teamDisplayDesc = (desc?: string) => {
+    if (zh && desc && /^Built-in default team/i.test(desc)) {
+      return '系统内置默认团队，用于成员分组、资源配额管理与审批联系。';
+    }
+    if (!zh && desc && /^系统内置默认团队/.test(desc)) {
+      return 'Built-in default team for member grouping, resource quotas and approvals.';
+    }
+    return desc;
+  };
+  const approverNameDisplay = (name?: string) => {
+    if (zh && name === 'Platform Admin') return '平台管理员';
+    if (!zh && name === '平台管理员') return 'Platform Admin';
+    return name || '';
+  };
+  const approverContactDisplay = (contact?: string) => {
+    if (zh && contact && /^Contact platform administrator/i.test(contact)) {
+      return '请在控制台联系平台管理员';
+    }
+    if (!zh && contact && /^请在控制台联系平台管理员/.test(contact)) {
+      return 'Contact platform administrator in KubeBerth Console';
+    }
+    return contact || '';
+  };
+  const approverDisplay = (name?: string, contact?: string) => {
+    const cleanName = approverNameDisplay(name) || (zh ? '平台管理员' : 'Cluster admin');
+    const cleanContact = approverContactDisplay(contact);
+    return [cleanName, cleanContact].filter(Boolean).join(' · ');
+  };
   const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites' | 'settings'>(
-    preselectedSpaceId ? 'access' : initialTab ?? 'members'
+    preselectedSpaceId ? 'access' : initialTab ?? 'teams'
   );
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -112,7 +147,7 @@ export const TeamsAccessView: React.FC<Props> = ({
 
   // Invite Modal
   const [showInvModal, setShowInvModal] = useState(false);
-  const [invForm, setInvForm] = useState({ teamId: 'default', role: 'pm', maxUses: 50, expiresInDays: 14 });
+  const [invForm, setInvForm] = useState({ teamId: 'default', role: 'dev', maxUses: 50, expiresInDays: 14 });
   const [copiedInvId, setCopiedInvId] = useState('');
 
   // Team modal
@@ -209,7 +244,7 @@ export const TeamsAccessView: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    setTab(preselectedSpaceId ? 'access' : initialTab ?? 'members');
+    setTab(preselectedSpaceId ? 'access' : initialTab ?? 'teams');
   }, [initialTab]);
 
   useEffect(() => {
@@ -235,13 +270,28 @@ export const TeamsAccessView: React.FC<Props> = ({
     setShowTeamModal(true);
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingToken) setEditingToken(null);
+      else if (showIssueModal) setShowIssueModal(false);
+      else if (showMemberModal) setShowMemberModal(false);
+      else if (showTeamModal) setShowTeamModal(false);
+      else if (showInvModal) setShowInvModal(false);
+      else if (showTplModal) setShowTplModal(false);
+      else if (showCsvModal) setShowCsvModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingToken, showIssueModal, showMemberModal, showTeamModal, showInvModal, showTplModal, showCsvModal]);
+
   const openEditTeam = (tm: Team) => {
     setEditTeamId(tm.id);
     setTeamForm({
-      name: tm.name,
-      description: tm.description || '',
-      approverName: tm.approverName || '',
-      approverContact: tm.approverContact || '',
+      name: teamDisplayName(tm.name, tm.id),
+      description: teamDisplayDesc(tm.description) || '',
+      approverName: approverNameDisplay(tm.approverName),
+      approverContact: approverContactDisplay(tm.approverContact),
       cpuLimit: tm.quota?.cpuLimit || '',
       memoryLimit: tm.quota?.memoryLimit || '',
       storageLimit: tm.quota?.storageLimit || '',
@@ -562,12 +612,12 @@ export const TeamsAccessView: React.FC<Props> = ({
   const activeCount = tokens.filter((tk) => !tk.revoked && !isExpired(tk)).length;
   const expiredCount = tokens.length - revokedCount - activeCount;
   const tabs = [
-    { id: 'members', label: `${t.teams.tabMembers} (${members.length})` },
-    { id: 'access', label: `${t.teams.tabAccess} (${activeCount})` },
     { id: 'teams', label: `${t.teams.tabTeams} (${teams.length})` },
     { id: 'templates', label: `${t.scale.tabTemplates} (${templates.length})` },
     { id: 'invites', label: `${t.scale.tabInvites} (${invites.length})` },
-    { id: 'settings', label: zh ? '设置' : 'Settings' },
+    { id: 'members', label: `${t.teams.tabMembers} (${members.length})` },
+    { id: 'access', label: `${t.teams.tabAccess} (${activeCount})` },
+    { id: 'settings', label: zh ? '企业登录（可选）' : 'Enterprise SSO (Optional)' },
   ] as const;
 
   return (
@@ -588,32 +638,32 @@ export const TeamsAccessView: React.FC<Props> = ({
               {t.teams.createTeam}
             </button>
           )}
-          {tab === 'settings' && (
-            <button
-              onClick={() => {
-                setCsvResult('');
-                setCsvTeamId(teams[0]?.id || 'default');
-                setShowCsvModal(true);
-              }}
-              className="kb-btn-secondary"
-            >
-              <Upload className="w-4 h-4 text-indigo-500" />
-              {t.scale.importCsv}
-            </button>
-          )}
           {tab === 'members' && (
-            <button
-              onClick={() => {
-                setErrMsg('');
-                setEditMemberId(null);
-                setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
-                setShowMemberModal(true);
-              }}
-              className="kb-btn-primary"
-            >
-              <UserPlus className="w-4 h-4" />
-              {t.teams.createMember}
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  setCsvResult('');
+                  setCsvTeamId(teams[0]?.id || 'default');
+                  setShowCsvModal(true);
+                }}
+                className="kb-btn-secondary"
+              >
+                <Upload className="w-4 h-4 text-indigo-500" />
+                {t.scale.importCsv}
+              </button>
+              <button
+                onClick={() => {
+                  setErrMsg('');
+                  setEditMemberId(null);
+                  setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
+                  setShowMemberModal(true);
+                }}
+                className="kb-btn-primary"
+              >
+                <UserPlus className="w-4 h-4" />
+                {t.teams.createMember}
+              </button>
+            </>
           )}
           {tab === 'templates' && (
             <button
@@ -632,7 +682,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             <button
               onClick={() => {
                 setErrMsg('');
-                setInvForm({ teamId: teams[0]?.id || 'default', role: 'pm', maxUses: 50, expiresInDays: 14 });
+                setInvForm({ teamId: teams[0]?.id || 'default', role: 'dev', maxUses: 50, expiresInDays: 14 });
                 setShowInvModal(true);
               }}
               className="kb-btn-primary"
@@ -642,7 +692,18 @@ export const TeamsAccessView: React.FC<Props> = ({
             </button>
           )}
           {tab === 'access' && (
-            <button onClick={() => openIssueModal()} disabled={loading || spaces.length === 0 || activeMembers.length === 0} className="kb-btn-primary">
+            <button
+              onClick={() => openIssueModal()}
+              disabled={loading || spaces.length === 0 || activeMembers.length === 0}
+              title={
+                spaces.length === 0
+                  ? (zh ? '请先在「我的开发环境」领取或到「项目空间」创建一个空间，再签发接入授权' : 'Create or claim a space before issuing an access grant')
+                  : activeMembers.length === 0
+                    ? (zh ? '请先添加可授权成员' : 'Add an active member first')
+                    : ''
+              }
+              className="kb-btn-primary"
+            >
               <KeyRound className="w-4 h-4" />
               {t.teams.issueToken}
             </button>
@@ -659,7 +720,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               aria-pressed={active}
               onClick={() => {
                 setTab(tb.id);
-                window.location.hash = tb.id === 'members' ? '#/teams' : '#/teams/' + tb.id;
+                window.location.hash = tb.id === 'teams' ? '#/teams' : '#/teams/' + tb.id;
               }}
               >
               {tb.label}
@@ -684,8 +745,33 @@ export const TeamsAccessView: React.FC<Props> = ({
             )}
           </div>
           {shownTokens.length === 0 ? (
-            <div className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center space-y-3">
-              <p>{loading ? t.common.loading : zh ? '暂无生效中的接入授权。' : 'No active access grants.'}</p>
+            <div className="text-sm text-slate-600 dark:text-zinc-300 py-8 px-4 text-center space-y-3">
+              <p className="font-medium">
+                {loading
+                  ? t.common.loading
+                  : spaces.length === 0
+                    ? (zh ? '还没有项目空间，因此暂时无法手动签发 AI 接入授权。' : 'No spaces yet, so manual AI access grants are disabled.')
+                    : (zh ? '暂无生效中的 AI 工具接入授权。' : 'No active access grants yet.')}
+              </p>
+              {!loading && spaces.length === 0 && (
+                <>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto">
+                    {zh
+                      ? '最简单的方式：去「我的开发环境」按模板一键领取开发空间，系统会自动签发接入包并同步显示在这里；也可以先到「项目空间」手动新建一个空间再回来授权。'
+                      : 'Fastest path: claim a dev space in My Dev Spaces to auto-issue an AI Access Pack, or create a space manually first.'}
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2 pt-1">
+                    <a href="#/portal" className="kb-btn-primary text-xs">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {zh ? '去「我的开发环境」一键领取' : 'Claim in My Dev Spaces'}
+                    </a>
+                    <a href="#/spaces" className="kb-btn-secondary text-xs">
+                      <Layers className="w-3.5 h-3.5" />
+                      {zh ? '去「项目空间」手动新建' : 'Create a Space'}
+                    </a>
+                  </div>
+                </>
+              )}
               {!loading && revokedCount > 0 && (
                 <button onClick={() => setShowRevokedTokens(true)} className="kb-btn-secondary">
                   {zh ? `查看已撤销的授权（${revokedCount}）` : `Show revoked grants (${revokedCount})`}
@@ -858,7 +944,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                       <span className="font-semibold text-slate-800 dark:text-zinc-100">{m.displayName}</span>
                       <span className="text-slate-400 dark:text-zinc-500 ml-1.5 kb-mono">@{m.username}</span>
                     </td>
-                    <td data-label={t.common.team} className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{m.teamName || m.teamId}</td>
+                    <td data-label={t.common.team} className="py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">{teamDisplayName(m.teamName, m.teamId)}</td>
                     <td data-label={lang === 'zh' ? '角色' : 'Role'} className="py-3 uppercase kb-mono text-slate-600 dark:text-zinc-300">{roleLabel(m.role)}</td>
                     <td data-label={zh ? '接入方式' : 'Access method'} className="py-3 whitespace-nowrap">
                       {m.disabled ? (
@@ -953,9 +1039,9 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <div>
                     <h3 className="font-semibold text-base text-slate-900 dark:text-white flex items-center gap-2">
                       <Users className="w-4 h-4 text-indigo-500" />
-                      {tm.name}
+                      {teamDisplayName(tm.name, tm.id)}
                     </h3>
-                    {tm.description && <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{tm.description}</p>}
+                    {tm.description && <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{teamDisplayDesc(tm.description)}</p>}
                   </div>
                   <div className="flex items-center gap-1">
                     <button onClick={() => openEditTeam(tm)} className="p-1.5 text-slate-400 hover:text-indigo-500 cursor-pointer">
@@ -978,9 +1064,9 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </div>
 
                 <div className="bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-400/20 rounded-xl p-2.5 text-xs">
-                  <div className="text-slate-500 dark:text-zinc-400">{t.teams.approverName}:</div>
+                  <div className="text-slate-500 dark:text-zinc-400">{zh ? '审批联系人（提示给申请成员）：' : `${t.teams.approverName}:`}</div>
                   <div className="font-medium text-slate-800 dark:text-zinc-100 mt-0.5">
-                    {tm.approverName || (zh ? '集群管理员' : 'Cluster admin')} {tm.approverContact ? `· ${tm.approverContact}` : ''}
+                    {approverDisplay(tm.approverName, tm.approverContact)}
                   </div>
                 </div>
 
@@ -998,13 +1084,26 @@ export const TeamsAccessView: React.FC<Props> = ({
 
       {/* Self-service templates */}
       {tab === 'templates' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="space-y-4">
+          <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {zh
+                ? '开发环境模板用于规定成员一键领取空间时的配额与安全护栏。平台管理员创建的模板默认对全部团队可见。'
+                : 'Dev templates define default quotas and safety guardrails for self-service spaces. Templates created by platform admins are available to all teams.'}
+            </span>
+            <a href="#/portal" className="kb-text-link">
+              <Sparkles className="w-3.5 h-3.5" />
+              {zh ? '去「我的开发环境」体验领取' : 'Try in My Dev Spaces'}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {templates.length === 0 ? (
             <div className="kb-card p-8 col-span-full text-center text-sm text-slate-600 dark:text-zinc-300 space-y-3">
               <p>{loading ? t.common.loading : zh
-                ? '还没有空间模板。创建模板后，团队成员就能自助申请开发环境。'
-                : 'No space templates yet. Create one to let team members request development environments.'}</p>
-              {!loading && <a href="#/portal" className="kb-btn-secondary">{zh ? '查看我的开发环境' : 'View my development environments'}</a>}
+                ? '还没有开发环境模板。新建一个模板后，你和团队成员就能在「我的开发环境」一键领取独立空间和 AI 接入包。'
+                : 'No development templates yet. Create one so you and your team can claim scoped dev spaces and AI access packs.'}</p>
+              {!loading && <a href="#/portal" className="kb-btn-secondary">{zh ? '查看我的开发环境' : 'View My Dev Spaces'}</a>}
             </div>
           ) : (
             templates.map((tpl) => (
@@ -1012,9 +1111,12 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <Layers className="w-4 h-4 text-indigo-500" />
                         <h3 className="font-semibold text-sm text-slate-900 dark:text-white">{tpl.name}</h3>
+                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                          {tpl.teamId ? teamDisplayName(teams.find(tm => tm.id === tpl.teamId)?.name, tpl.teamId) : (zh ? '全部团队可用' : 'All teams')}
+                        </span>
                       </div>
                       <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{tpl.description || tpl.clusterName}</p>
                     </div>
@@ -1045,6 +1147,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               </SpotlightCard>
             ))
           )}
+          </div>
         </div>
       )}
 
@@ -1056,6 +1159,11 @@ export const TeamsAccessView: React.FC<Props> = ({
               <Link2 className="w-4 h-4 text-indigo-500" />
               {lang === 'zh' ? `团队自助邀请链接 (${invites.length})` : `Team Self-Service Invite Links (${invites.length})`}
             </h3>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              {zh
+                ? '将下方邀请链接私下发给新成员，打开后填写用户名即可加入团队并自助领取开发空间。自己测试时请使用浏览器无痕窗口打开。'
+                : 'Share an invite link privately so new members can join and claim a dev space. Use an incognito window when testing as an admin.'}
+            </p>
             {invites.length === 0 ? (
               <div className="text-xs text-slate-400 py-6 text-center">
                 {loading ? t.common.loading : zh
@@ -1076,10 +1184,15 @@ export const TeamsAccessView: React.FC<Props> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                    {invites.map((inv) => (
+                    {invites.map((inv) => {
+                      const url = inv.portalUrl || `${window.location.origin}/#/portal?invite=${inv.code}`;
+                      return (
                       <tr key={inv.id}>
-                        <td data-label={lang === 'zh' ? '邀请码' : 'Code'} className="py-2.5 kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</td>
-                        <td data-label={t.common.team} className="py-2.5">{inv.teamName || inv.teamId}</td>
+                        <td data-label={lang === 'zh' ? '邀请码' : 'Code'} className="py-2.5">
+                          <div className="kb-mono font-semibold text-indigo-700 dark:text-indigo-300">{inv.code}</div>
+                          <div className="kb-mono text-[11px] text-slate-400 dark:text-zinc-500 truncate max-w-[260px]" title={url}>{url}</div>
+                        </td>
+                        <td data-label={t.common.team} className="py-2.5">{teamDisplayName(inv.teamName, inv.teamId)}</td>
                         <td data-label={lang === 'zh' ? '角色' : 'Role'} className="py-2.5 uppercase kb-mono">{roleLabel(inv.role)}</td>
                         <td data-label={lang === 'zh' ? '使用次数' : 'Usage'} className="py-2.5 kb-mono">
                           {inv.usedCount} / {inv.maxUses || '∞'}
@@ -1089,7 +1202,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               onClick={async () => {
-                                await copyToClipboard(inv.portalUrl || `${window.location.origin}/#/portal?invite=${inv.code}`);
+                                await copyToClipboard(url);
                                 setCopiedInvId(inv.id);
                                 setTimeout(() => setCopiedInvId(''), 1800);
                               }}
@@ -1110,7 +1223,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    ); })}
                   </tbody>
                 </table>
               </div>
@@ -1122,74 +1235,81 @@ export const TeamsAccessView: React.FC<Props> = ({
       {tab === 'settings' && (
         <div className="space-y-5">
           <form onSubmit={handleSaveSSO} className="kb-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t.scale.ssoTitle}</h3>
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ssoCfg.enabled}
-                  onChange={(e) => setSsoCfg({ ...ssoCfg, enabled: e.target.checked })}
-                />
-                {t.common.enabled}
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">{t.scale.ssoTitle}</h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  {zh ? '可选配置。接入后成员可在登录页使用企业账号一键登录，无需单独记密码。' : 'Optional. Let members sign in with corporate identity providers.'}
+                </p>
+              </div>
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${ssoCfg.enabled && ssoCfg.provider !== 'disabled' ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'}`}>
+                {ssoCfg.enabled && ssoCfg.provider !== 'disabled' ? t.common.enabled : t.common.disabled}
+              </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="kb-label">{lang === 'zh' ? '身份提供商' : 'Provider'}</label>
+                <label className="kb-label">{lang === 'zh' ? '登录方式' : 'Identity Provider'}</label>
                 <select
-                  value={ssoCfg.provider}
-                  onChange={(e) => setSsoCfg({ ...ssoCfg, provider: e.target.value })}
+                  value={ssoCfg.enabled ? ssoCfg.provider : 'disabled'}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSsoCfg({ ...ssoCfg, provider: next, enabled: next !== 'disabled' });
+                  }}
                   className="kb-input"
                 >
-                  <option value="disabled">{lang === 'zh' ? '停用' : 'Disabled'}</option>
+                  <option value="disabled">{lang === 'zh' ? '不启用企业单点登录' : 'Disabled'}</option>
                   <option value="feishu">{zh ? '飞书' : 'Feishu / Lark'}</option>
                   <option value="dingtalk">{zh ? '钉钉' : 'DingTalk'}</option>
                   <option value="wecom">{zh ? '企业微信' : 'WeCom'}</option>
                   <option value="oidc">{zh ? '通用 OIDC（Keycloak / Okta / GitLab）' : 'Generic OIDC (Keycloak / Okta / GitLab)'}</option>
                 </select>
               </div>
-              <div>
-                <label className="kb-label">{lang === 'zh' ? '认证地址 (Issuer / Auth URL)' : 'Issuer / Auth URL'}</label>
-                <input
-                  value={ssoCfg.issuerUrl || ''}
-                  onChange={(e) => setSsoCfg({ ...ssoCfg, issuerUrl: e.target.value })}
-                  placeholder="https://open.feishu.cn/open-apis/authen/v1"
-                  className="kb-input kb-mono text-xs"
-                />
-              </div>
-              <div>
-                <label className="kb-label">{lang === 'zh' ? '应用 ID (Client ID / App ID)' : 'Client ID / App ID'}</label>
-                <input
-                  value={ssoCfg.clientId || ''}
-                  onChange={(e) => setSsoCfg({ ...ssoCfg, clientId: e.target.value })}
-                  className="kb-input kb-mono text-xs"
-                />
-              </div>
-              <div>
-                <label className="kb-label">
-                  {lang === 'zh' ? '应用密钥 (Client Secret)' : 'Client Secret'}{' '}
-                  {ssoCfg.hasSecret ? (lang === 'zh' ? '(已保存)' : '(Saved)') : ''}
-                </label>
-                <input
-                  type="password"
-                  value={ssoSecretInput}
-                  onChange={(e) => setSsoSecretInput(e.target.value)}
-                  placeholder={lang === 'zh' ? '留空则保持当前密钥不变' : 'Leave blank to keep existing secret'}
-                  className="kb-input"
-                />
-              </div>
-              <div>
-                <label className="kb-label">{lang === 'zh' ? '默认归属团队' : 'Default Team'}</label>
-                <select
-                  value={ssoCfg.defaultTeamId || 'default'}
-                  onChange={(e) => setSsoCfg({ ...ssoCfg, defaultTeamId: e.target.value })}
-                  className="kb-input"
-                >
-                  {teams.map((tm) => (
-                    <option key={tm.id} value={tm.id}>{tm.name}</option>
-                  ))}
-                </select>
-              </div>
+              {ssoCfg.enabled && ssoCfg.provider !== 'disabled' && (
+                <>
+                  <div>
+                    <label className="kb-label">{lang === 'zh' ? '认证地址 (Issuer / Auth URL)' : 'Issuer / Auth URL'}</label>
+                    <input
+                      value={ssoCfg.issuerUrl || ''}
+                      onChange={(e) => setSsoCfg({ ...ssoCfg, issuerUrl: e.target.value })}
+                      placeholder="https://open.feishu.cn/open-apis/authen/v1"
+                      className="kb-input kb-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="kb-label">{lang === 'zh' ? '应用 ID (Client ID / App ID)' : 'Client ID / App ID'}</label>
+                    <input
+                      value={ssoCfg.clientId || ''}
+                      onChange={(e) => setSsoCfg({ ...ssoCfg, clientId: e.target.value })}
+                      className="kb-input kb-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="kb-label">
+                      {lang === 'zh' ? '应用密钥 (Client Secret)' : 'Client Secret'}{' '}
+                      {ssoCfg.hasSecret ? (lang === 'zh' ? '(已保存)' : '(Saved)') : ''}
+                    </label>
+                    <input
+                      type="password"
+                      value={ssoSecretInput}
+                      onChange={(e) => setSsoSecretInput(e.target.value)}
+                      placeholder={lang === 'zh' ? '留空则保持当前密钥不变' : 'Leave blank to keep existing secret'}
+                      className="kb-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="kb-label">{lang === 'zh' ? '新成员默认归属团队' : 'Default Team'}</label>
+                    <select
+                      value={ssoCfg.defaultTeamId || 'default'}
+                      onChange={(e) => setSsoCfg({ ...ssoCfg, defaultTeamId: e.target.value })}
+                      className="kb-input"
+                    >
+                      {teams.map((tm) => (
+                        <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
               <div className="flex items-end">
                 <button type="submit" disabled={saving} className="kb-btn-primary w-full">
                   {zh ? '保存单点登录设置' : 'Save SSO settings'}
@@ -1211,7 +1331,7 @@ export const TeamsAccessView: React.FC<Props> = ({
             <div>
               <label className="kb-label">{zh ? '默认团队（第 3 列留空时使用）' : 'Default Team (when column 3 is blank)'}</label>
               <select value={csvTeamId} onChange={(e) => setCsvTeamId(e.target.value)} className="kb-input">
-                {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
               </select>
             </div>
             <div>
@@ -1303,7 +1423,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <input type="number" min={1} value={tplForm.maxActivePerMember} onChange={(e) => setTplForm({ ...tplForm, maxActivePerMember: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">{lang === 'zh' ? '授权预设' : 'Token Preset'}</label>
+                <label className="kb-label">{lang === 'zh' ? '授权预设（AI 默认权限）' : 'Token Preset'}</label>
                 <select value={tplForm.defaultPreset} onChange={(e) => setTplForm({ ...tplForm, defaultPreset: e.target.value })} className="kb-input">
                   <option value="deploy">{t.teams.presetDeploy}</option>
                   <option value="edit">{t.teams.presetEdit}</option>
@@ -1311,26 +1431,31 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </select>
               </div>
             </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              {zh
+                ? '说明：模板默认面向全部团队开放；推荐选「应用部署」（AI 可部署与排查，但不能进容器敲命令）；若需要让 AI 进容器调试，选「开发调试」。自动休眠到点后会暂停实例，次日可在空间页一键恢复。'
+                : 'Templates created by admins are available to all teams. Use Controlled Deploy for safe AI deploys, or Developer Full if pod exec is needed.'}
+            </p>
             <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-white/10 space-y-2">
-              <div className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
-                {lang === 'zh' ? '默认安全护栏（4 项拦截规则）' : 'Default Security Guardrails'}
+              <div className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                {lang === 'zh' ? 'AI 安全护栏（4 项默认拦截规则）' : 'Default Security Guardrails'}
               </div>
-              <div className="grid grid-cols-2 gap-2 text-xs text-slate-700 dark:text-zinc-300">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-zinc-300">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={tplForm.blockDirectPvc} onChange={(e) => setTplForm({ ...tplForm, blockDirectPvc: e.target.checked })} />
-                  <span>{lang === 'zh' ? '禁止直建 PVC（走审批）' : 'Block Direct PVC'}</span>
+                  <span>{lang === 'zh' ? '禁止直建数据盘（PVC，须走审批）' : 'Block Direct PVC'}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={tplForm.blockDirectExposure} onChange={(e) => setTplForm({ ...tplForm, blockDirectExposure: e.target.checked })} />
-                  <span>{lang === 'zh' ? '禁止直建路由 / NodePort' : 'Block Direct Exposure'}</span>
+                  <span>{lang === 'zh' ? '禁止直接暴露公网入口（须走申请）' : 'Block Direct Exposure'}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={tplForm.blockHostPath} onChange={(e) => setTplForm({ ...tplForm, blockHostPath: e.target.checked })} />
-                  <span>{lang === 'zh' ? '禁止挂载宿主机 hostPath' : 'Block hostPath'}</span>
+                  <span>{lang === 'zh' ? '禁止挂载宿主机目录（hostPath）' : 'Block hostPath'}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={tplForm.blockStatefulDelete} onChange={(e) => setTplForm({ ...tplForm, blockStatefulDelete: e.target.checked })} />
-                  <span>{lang === 'zh' ? '禁止删除 PVC / StatefulSet' : 'Block Stateful Delete'}</span>
+                  <span>{lang === 'zh' ? '禁止删除数据盘或数据库（PVC / StatefulSet）' : 'Block Stateful Delete'}</span>
                 </label>
               </div>
             </div>
@@ -1353,16 +1478,16 @@ export const TeamsAccessView: React.FC<Props> = ({
             <div>
               <label className="kb-label">{t.common.team}</label>
               <select value={invForm.teamId} onChange={(e) => setInvForm({ ...invForm, teamId: e.target.value })} className="kb-input">
-                {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
               </select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="kb-label">{lang === 'zh' ? '角色' : 'Role'}</label>
+                <label className="kb-label">{lang === 'zh' ? '邀请加入后的角色' : 'Role'}</label>
                 <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
-                  <option value="pm">{roleLabel('pm')}</option>
                   <option value="dev">{roleLabel('dev')}</option>
                   <option value="qa">{roleLabel('qa')}</option>
+                  <option value="pm">{roleLabel('pm')}</option>
                 </select>
               </div>
               <div>
@@ -1374,6 +1499,9 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <input type="number" min={1} value={invForm.expiresInDays} onChange={(e) => setInvForm({ ...invForm, expiresInDays: Number(e.target.value) })} className="kb-input" />
               </div>
             </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              {zh ? '自助邀请仅用于加入普通研发 / 测试 / 产品成员；如需委派团队负责人或运维管理员，请在「成员管理」中直接添加。' : 'Self-service invites onboard dev, QA, or PM members. Add leads or ops directly under Members.'}
+            </p>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowInvModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
               <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
@@ -1385,48 +1513,64 @@ export const TeamsAccessView: React.FC<Props> = ({
       {/* Team Modal */}
       {showTeamModal && (
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveTeam} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+          <form onSubmit={handleSaveTeam} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{editTeamId ? t.common.edit : t.teams.createTeam}</h3>
-              <button type="button" onClick={() => setShowTeamModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {editTeamId ? (zh ? '编辑团队配置' : 'Edit Team') : t.teams.createTeam}
+              </h3>
+              <button type="button" aria-label={t.common.close} onClick={() => setShowTeamModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-400/20 rounded-xl p-2.5">{errMsg}</div>}
             <div>
-              <label className="kb-label">{t.common.team}</label>
-              <input required value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} className="kb-input" />
+              <label className="kb-label">{zh ? '团队名称' : 'Team Name'}</label>
+              <input required value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} className="kb-input" placeholder={zh ? '例如：订单研发组' : 'e.g. Payments Team'} />
             </div>
             <div>
               <label className="kb-label">{t.spaces.fieldDesc}</label>
-              <input value={teamForm.description} onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })} className="kb-input" />
+              <textarea
+                rows={2}
+                value={teamForm.description}
+                onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })}
+                className="kb-input resize-none leading-relaxed"
+                placeholder={zh ? '简短说明该团队负责的业务范围或用途' : 'Briefly describe this team'}
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="kb-label">{t.teams.approverName}</label>
-                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder={zh ? '管理员' : 'Admin'} />
+                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder={zh ? '例如：张工（平台管理员）' : 'Admin'} />
               </div>
               <div>
                 <label className="kb-label">{t.teams.approverContact}</label>
                 <input value={teamForm.approverContact} onChange={(e) => setTeamForm({ ...teamForm, approverContact: e.target.value })} className="kb-input" placeholder={t.teams.approverContactPh} />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaCpu}</label>
-                <input value={teamForm.cpuLimit} onChange={(e) => setTeamForm({ ...teamForm, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+            <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+              {zh ? '提示：审批联系人仅用于待审批时告知开发者联系谁；实际点击批准的权限由成员角色（管理员 / 运维 / 团队负责人）控制。' : 'Note: approver contact is displayed to developers when requests wait for review. Actual approval rights depend on member roles.'}
+            </p>
+            <div className="pt-1 border-t border-slate-100 dark:border-white/10 space-y-2.5">
+              <div className="text-xs font-medium text-slate-600 dark:text-zinc-300">
+                {zh ? '团队资源配额上限' : 'Team Resource Quota Limits'}
               </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
-                <input value={teamForm.memoryLimit} onChange={(e) => setTeamForm({ ...teamForm, memoryLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
-                <input value={teamForm.storageLimit} onChange={(e) => setTeamForm({ ...teamForm, storageLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaPods}</label>
-                <input type="number" value={teamForm.maxPods} onChange={(e) => setTeamForm({ ...teamForm, maxPods: Number(e.target.value) || 0 })} className="kb-input kb-mono" />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="kb-label">{zh ? 'CPU 上限（核）' : t.spaces.fieldQuotaCpu}</label>
+                  <input value={teamForm.cpuLimit} onChange={(e) => setTeamForm({ ...teamForm, cpuLimit: e.target.value })} className="kb-input kb-mono" placeholder="16" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
+                  <input value={teamForm.memoryLimit} onChange={(e) => setTeamForm({ ...teamForm, memoryLimit: e.target.value })} className="kb-input kb-mono" placeholder="32Gi" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
+                  <input value={teamForm.storageLimit} onChange={(e) => setTeamForm({ ...teamForm, storageLimit: e.target.value })} className="kb-input kb-mono" placeholder="200Gi" />
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? '实例数上限（Pod）' : t.spaces.fieldQuotaPods}</label>
+                  <input type="number" min={0} value={teamForm.maxPods} onChange={(e) => setTeamForm({ ...teamForm, maxPods: Number(e.target.value) || 0 })} className="kb-input kb-mono" placeholder="100" />
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1442,7 +1586,9 @@ export const TeamsAccessView: React.FC<Props> = ({
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleCreateMember} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{editMemberId ? t.common.edit : t.teams.createMember}</h3>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {editMemberId ? (zh ? '编辑成员' : 'Edit Member') : t.teams.createMember}
+              </h3>
               <button type="button" onClick={() => setShowMemberModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -1463,7 +1609,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <label className="kb-label">{t.common.team}</label>
                 <select value={memForm.teamId} onChange={(e) => setMemForm({ ...memForm, teamId: e.target.value })} className="kb-input">
                   {teams.map((tm) => (
-                    <option key={tm.id} value={tm.id}>{tm.name}</option>
+                    <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
                   ))}
                 </select>
               </div>
@@ -1527,7 +1673,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 >
                   <option value="">{zh ? '请选择成员' : 'Select a member'}</option>
                   {activeMembers.map(m => (
-                    <option key={m.id} value={m.id}>{m.displayName || m.username} (@{m.username}) · {m.teamName || m.teamId}</option>
+                    <option key={m.id} value={m.id}>{m.displayName || m.username} (@{m.username}) · {teamDisplayName(m.teamName, m.teamId)}</option>
                   ))}
                 </select>
               </div>

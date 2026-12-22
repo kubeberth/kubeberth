@@ -47,23 +47,26 @@ export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) 
  const coverage = (list: GovernanceSpace[], cpu: boolean) => {
   if (list.some(s => s.metricsCoverage.expectedPods === null)) return unknown;
   const expected = list.reduce((n,s) => n+s.metricsCoverage.expectedPods!,0);
-  if (!expected) return tr('无活动 Pod（已确认）', 'No active pods (confirmed)');
+  if (!expected) return tr('暂无运行中的容器', 'No running pods');
   const measured = list.reduce((n,s) => n+(cpu ? s.metricsCoverage.cpuMeasuredPods : s.metricsCoverage.memoryMeasuredPods),0);
   return `${measured}/${expected} Pod`;
  };
  const stamp = (iso: string) => new Date(iso).toLocaleString(en ? 'en-US' : 'zh-CN');
  return <section data-resource-summary aria-label={tr('资源治理', 'Resource governance')} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 text-slate-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 space-y-4">
   <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-semibold">{tr('资源治理', 'Resource governance')}</h2>
-   <button onClick={() => void load()} disabled={busy} className="rounded-lg kb-btn-primary focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 cursor-pointer">{busy ? tr('采集中…', 'Collecting…') : tr('刷新资源', 'Refresh resources')}</button>
+   <button onClick={() => void load()} disabled={busy} className="kb-btn-secondary py-1.5 px-3 text-xs focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 cursor-pointer">{busy ? tr('采集中…', 'Collecting…') : tr('刷新资源', 'Refresh resources')}</button>
   </div>
   <p className="kb-governance-note">{tr('实际用量只显示完整、有效的采样。存储卷显示申请容量。', 'Actual usage requires complete, current measurements. Storage shows requested capacity.')}</p>
   {error && <p role="alert">{tr('采集失败，请重试。', 'Collection failed. Please retry.')}</p>}
   {report && <>
    <div className="kb-usage-controls">
     <span>{tr('清单采集完成', 'Inventory collected')}: {stamp(report.sampledAt)}</span>
-    <label className="space-y-1">{tr('汇总方式', 'Group by')}<select value={group} onChange={e => setGroup(e.target.value as typeof group)} className="block rounded-lg border border-slate-300 bg-white p-2 text-sm text-slate-900 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100 focus:ring-2 focus:ring-indigo-500">
-     <option value="space">{tr('空间', 'Space')}</option><option value="team">{tr('团队', 'Team')}</option><option value="member">{tr('负责人（空间归属）', 'Owner (space attribution)')}</option>
-    </select></label>
+    <label className="gap-2 whitespace-nowrap">
+      <span>{tr('汇总方式', 'Group by')}</span>
+      <select value={group} onChange={e => setGroup(e.target.value as typeof group)} className="kb-input w-auto min-w-[11.5rem] py-1.5 text-sm cursor-pointer">
+        <option value="space">{tr('空间', 'Space')}</option><option value="team">{tr('团队', 'Team')}</option><option value="member">{tr('负责人（空间归属）', 'Owner (space attribution)')}</option>
+      </select>
+    </label>
    </div>
    <div className="kb-usage-rows">{[...rows].map(([key,list]) => {
     const { name, teamId, memberId } = list[0];
@@ -78,7 +81,7 @@ export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) 
       <div className="space-y-1"><h4 className="font-semibold">{tr('PVC 申请容量', 'PVC requested capacity')}</h4><p>{value(total(list,'pvcRequestBytes'),formatBytes)}</p></div>
       <div className="space-y-1"><h4 className="font-semibold">{tr('Pod 状态', 'Pod status')}</h4><p>{tr('运行', 'Running')}: {value(total(list,'runningPods'),String)}</p><p>{tr('活动总数', 'Active total')}: {value(total(list,'podCount'),String)}</p></div>
      </div>
-     <p className="kb-measure-time">{tr('指标时间', 'Metric timestamps')} · {oldest ? `${stamp(oldest)}${newest && newest !== oldest ? ` — ${stamp(newest)}` : ''}` : unknown}</p>
+     <p className="kb-measure-time">{oldest ? `${tr('指标时间', 'Metric timestamps')} · ${stamp(oldest)}${newest && newest !== oldest ? ` — ${stamp(newest)}` : ''}` : tr('暂未产生运行指标', 'No runtime metrics yet')}</p>
     </article>;
    })}</div>
    {!report.spaces.length && <p>{tr('此范围没有可见空间。', 'No visible spaces in this scope.')}</p>}
