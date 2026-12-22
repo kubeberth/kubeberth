@@ -218,9 +218,6 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     <p>{c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin!=='none'
                       ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${gatewayLabels.get(c.poolConfig.gatewayPlugin) ?? c.poolConfig.gatewayPlugin}`
                       : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
-                    <a href={'#/clusters/components?cluster='+encodeURIComponent(c.id)} className="kb-text-link">
-                      {zh?'管理网关与集群组件':'Manage gateway and cluster components'} →
-                    </a>
                   </div>
                   <div className="space-y-1">
                     <h4 className="font-semibold">{zh ? 'AI 审批策略' : 'AI approval policy'}</h4>
@@ -276,6 +273,12 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     <RefreshCw className="w-3.5 h-3.5" />
                     {t.clusters.refreshMeta}
                   </button>
+                  <a
+                    href={'#/clusters/components?cluster=' + encodeURIComponent(c.id)}
+                    className="kb-btn-secondary py-1.5 px-2.5 text-xs"
+                  >
+                    {zh ? '集群组件与网关' : 'Components & Gateway'}
+                  </a>
                   <button onClick={() => openPoolSettings(c)} className="kb-btn-primary py-1.5 px-2.5 text-xs">
                     <Settings className="w-3.5 h-3.5" />
                     {t.clusters.poolSettings}

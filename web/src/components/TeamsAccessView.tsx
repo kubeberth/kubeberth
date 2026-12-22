@@ -617,7 +617,7 @@ export const TeamsAccessView: React.FC<Props> = ({
     { id: 'invites', label: `${t.scale.tabInvites} (${invites.length})` },
     { id: 'members', label: `${t.teams.tabMembers} (${members.length})` },
     { id: 'access', label: `${t.teams.tabAccess} (${activeCount})` },
-    { id: 'settings', label: zh ? '6. 企业登录设置' : '6. Enterprise SSO' },
+    { id: 'settings', label: zh ? '企业登录（可选）' : 'Enterprise SSO (Optional)' },
   ] as const;
 
   return (

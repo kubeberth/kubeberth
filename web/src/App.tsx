@@ -541,11 +541,11 @@ function Shell() {
                   ? (zh ? `当前展示集群「${currentCluster.name}」的数据` : `Showing data for cluster ${currentCluster.name}`)
                   : (zh ? '尚未接入任何集群，请先前往集群管理接入' : 'No clusters connected yet')}
               >
-                {acrossClusters
-                  ? (clusters.length === 1 && currentCluster
-                      ? (zh ? `${currentCluster.name}（全平台）` : `${currentCluster.name} (Platform)`)
-                      : zh ? '全部集群' : 'All clusters')
-                  : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
+                {clusters.length === 1 && currentCluster
+                  ? currentCluster.name
+                  : acrossClusters
+                    ? zh ? '全部集群' : 'All clusters'
+                    : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
               </span>
             )}
             {!componentMissing && clusters.length === 1 && currentCluster?.env && (

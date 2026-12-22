@@ -419,7 +419,7 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
             ))}
           </div>
         ) : (
-          <section className="mk-grid" aria-label={t('全部应用', 'All apps')}>
+          <section className="mk-grid" aria-label={t('扩展插件列表', 'Extension plugins')}>
             {visibleStore.map(entry =>
               entry.kind === 'local' ? (
                 <LocalAppCard
@@ -816,7 +816,7 @@ function RemoteAppCard({ entry, onInstall }: {
         <span>{entry.trust === 'official' ? t('官方源', 'Official') : t('外部 Helm 源', 'Helm Repo')}</span>
       </div>
       <footer className="mk-bar">
-        <span className="text-xs text-slate-400 kb-mono">{chosen.digest ? 'SHA-256' : 'Helm'}</span>
+        <span className="text-xs text-slate-400 kb-mono">{chosen.digest ? `SHA-256 · ${chosen.digest.slice(0, 8)}` : 'Helm'}</span>
         <button className="kb-btn-primary py-1.5 px-3 text-xs" onClick={() => onInstall(chosen)}>
           <Rocket size={14} /> {t('安装', 'Install')}
         </button>

@@ -373,7 +373,7 @@ export const ApprovalsView: React.FC<Props> = ({
               </div>
               {canExecute && (
                 <a href="#/clusters" className="kb-text-link">
-                  {zh ? '调整自动审批上限 →' : 'Configure limits →'}
+                  {zh ? '调整集群审批策略 →' : 'Configure cluster policy →'}
                 </a>
               )}
             </div>
@@ -390,7 +390,11 @@ export const ApprovalsView: React.FC<Props> = ({
               <p>{query ? (zh?'试试申请人、资源名或完整申请编号。':'Try an applicant name, resource or request ID.') :
                 tab==='pending' ? (zh?'需要人工处理的资源申请、生产发布和运维变更会出现在这里。':'Requests for resources, releases and production changes that require review appear here.')
                 : (zh?'这里会记录申请、审批和执行结果。':'Request, approval and execution history will appear here.')}</p>
-              {tab==='pending'&&<button className="kb-btn-secondary" onClick={()=>{setQuery('');setTab('history')}}>{zh?'查看全部申请':'View all requests'}</button>}
+              {tab==='pending' && (
+                requests.length > 0
+                  ? <button className="kb-btn-secondary" onClick={()=>{setQuery('');setTab('history')}}>{zh?'查看全部申请':'View all requests'}</button>
+                  : canExecute ? <a href="#/clusters" className="kb-btn-secondary">{zh?'查看集群审批策略':'Review cluster policy'}</a> : null
+              )}
             </div>
           ) : (
             <div className="kb-card kb-request-list">

@@ -163,14 +163,13 @@ export function SpacesWithoutTracks({
     ? text('当前集群还没有项目空间', 'No spaces in this cluster')
     : hasProduction
       ? text('查看受保护的生产空间与开发空间', 'Review your spaces')
-      : text('开发空间已建好，下一步让 AI 把应用跑起来', 'Dev space ready — deploy your first app with AI');
+      : text('开发空间已就绪，让 AI 部署应用', 'Dev space ready — deploy your first app with AI');
   const list = [...spaces]
     .sort(
       (a, b) =>
         Number(isProduction(b)) - Number(isProduction(a)) || (b.createdAt || '').localeCompare(a.createdAt || '')
     )
     .slice(0, 4);
-  const firstDevSpace = list.find((s) => !isProduction(s));
   return (
     <section className="kb-sheet kb-new-user">
       <div className="kb-start-intro">
@@ -184,8 +183,8 @@ export function SpacesWithoutTracks({
             {!spaces.length
               ? text('去「我的开发环境」一键领取，或在「项目空间」手动新建一个空间。', 'Claim one in My Dev Spaces or create one in Spaces.')
               : text(
-                  '点进下方空间即可获取 AI 接入包、查看运行状态与实时拓扑；等应用在开发环境验证通过后，再去「版本发布」推进测试和生产上线。',
-                  'Open a space below to get an AI Access Pack and inspect live workloads. Once verified in dev, create a Release Track to promote to test and production.'
+                  '点进下方空间可查看运行状态、实时拓扑或为成员签发授权；应用验证通过后，去「版本发布」推进测试与生产上线。',
+                  'Open a space below to inspect live workloads, view topology, or issue member grants. Once verified in dev, create a Release Track to promote to test and production.'
                 )}
           </p>
         </div>
@@ -217,24 +216,22 @@ export function SpacesWithoutTracks({
         </ol>
       )}
       <div className="kb-start-footer">
-        <a
-          href={firstDevSpace ? '#/spaces/' + encodeURIComponent(firstDevSpace.id) : '#/portal'}
-          className="kb-btn-primary"
-        >
-          {firstDevSpace
-            ? text(`进入空间「${firstDevSpace.name}」`, `Open ${firstDevSpace.name}`)
-            : text('去「我的开发环境」领取空间', 'Claim a dev space')}
-          <ArrowRight size={15} />
-        </a>
-        <a href="#/portal" className="kb-btn-secondary">
-          <Sparkles size={15} className="text-cyan-500" />
-          {text('我的开发环境（拿 AI 接入包）', 'My Dev Spaces (AI Pack)')}
-        </a>
-        {spaces.length > 0 && (
-          <a href="#/releases" className="kb-text-link">
-            {text('应用已跑通？去配置版本发布', 'App running? Set up Releases')}
-            <ArrowRight size={14} />
+        {spaces.length === 0 ? (
+          <a href="#/portal" className="kb-btn-primary">
+            {text('去「我的开发环境」领取空间', 'Claim a dev space')}
+            <ArrowRight size={15} />
           </a>
+        ) : (
+          <>
+            <a href="#/releases" className="kb-btn-secondary">
+              {text('配置版本发布', 'Set up Releases')}
+              <ArrowRight size={14} />
+            </a>
+            <a href="#/spaces" className="kb-text-link">
+              {text('查看全部项目空间', 'View all spaces')}
+              <ArrowRight size={14} />
+            </a>
+          </>
         )}
         <button className="kb-text-link" onClick={onGuide}>
           {text('新手指南', 'Guide')}

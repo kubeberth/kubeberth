@@ -376,6 +376,14 @@ export const HolographicAccessCard: React.FC<{
 
   const resetTilt = () => setTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const doCopy = async (key: string, text: string) => {
     if (await copyToClipboard(text)) {
       setCopiedKey(key);
@@ -532,45 +540,76 @@ export const HolographicAccessCard: React.FC<{
 
         <p className="text-xs text-slate-500 dark:text-zinc-400 text-center">{t.teams.packReadyDesc}</p>
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap justify-center gap-2">
-          <button
-            onClick={() =>
-              downloadBase64File(`kubeberth-${pack.token.username}-${pack.token.namespace}.zip`, pack.aiAccessPackB64)
-            }
-            className="kb-btn-primary"
-          >
-            <Download className="w-4 h-4" />
-            {t.teams.downloadZip}
-          </button>
-          <button onClick={() => doCopy('prompt', aiPrompt)} className="kb-btn-secondary">
-            {copiedKey === 'prompt' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-            {copiedKey === 'prompt' ? t.common.copied : t.teams.copyPrompt}
-          </button>
-          <button onClick={() => confirm(zh ? 'MCP 配置包含访问凭据。请仅粘贴到受信任的本地配置中。继续复制？' : 'The configuration contains credentials. Copy it only into a trusted local client. Continue?') && doCopy('mcp', mcpJson)} className="kb-btn-secondary">
-            {copiedKey === 'mcp' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-            {copiedKey === 'mcp' ? t.common.copied : t.teams.copyMcp}
-          </button>
-          <button
-            onClick={() => downloadTextFile(`kubeconfig-${pack.token.namespace}.yaml`, pack.kubeconfigYaml, 'application/x-yaml')}
-            className="kb-btn-secondary"
-          >
-            <Download className="w-4 h-4" />
-            {t.teams.downloadKubeconfig}
-          </button>
+        {/* Action Buttons — Two-Tier Clear Guidance */}
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-400/25 bg-indigo-50/50 dark:bg-indigo-500/10 p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-indigo-800 dark:text-indigo-200">
+              {zh ? '推荐：给 Cursor / Claude Code / Codex 使用' : 'Recommended: Cursor / Claude Code / Codex'}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => confirm(zh ? 'MCP 配置包含访问凭据。请仅粘贴到受信任的本地配置中。继续复制？' : 'The configuration contains credentials. Copy it only into a trusted local client. Continue?') && doCopy('mcp', mcpJson)}
+                className="kb-btn-primary"
+              >
+                {copiedKey === 'mcp' ? <Check className="w-4 h-4 text-emerald-200" /> : <Copy className="w-4 h-4" />}
+                {copiedKey === 'mcp' ? t.common.copied : (zh ? '① 复制 MCP 配置（含凭据）' : '① Copy MCP config (sensitive)')}
+              </button>
+              <button type="button" onClick={() => doCopy('prompt', aiPrompt)} className="kb-btn-secondary">
+                {copiedKey === 'prompt' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                {copiedKey === 'prompt' ? t.common.copied : (zh ? '② 复制 AI 启动提示词' : '② Copy AI Start Prompt')}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span className="text-xs text-slate-500 dark:text-zinc-400">
+              {zh ? '或下载离线文件 / 命令行使用' : 'Or download files for offline / CLI use'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadBase64File(`kubeberth-${pack.token.username}-${pack.token.namespace}.zip`, pack.aiAccessPackB64)
+                }
+                className="kb-btn-secondary py-1.5 px-3 text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {zh ? '下载完整接入包 (.zip)' : 'Download Pack (.zip)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadTextFile(`kubeconfig-${pack.token.namespace}.yaml`, pack.kubeconfigYaml, 'application/x-yaml')}
+                className="kb-btn-secondary py-1.5 px-3 text-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {zh ? '下载 kubeconfig.yaml' : 'kubeconfig.yaml'}
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">{zh ? 'SKILL.md 预览' : 'SKILL.en.md preview'}</span>
-            <button onClick={() => doCopy('skill', skill)} className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+        <details className="rounded-xl border border-slate-200 dark:border-white/10 p-3">
+          <summary className="flex items-center justify-between gap-2 cursor-pointer list-none">
+            <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+              {zh ? '▸ SKILL.md 预览（给 AI 的边界与部署说明书）' : '▸ SKILL.en.md preview (AI guardrails & deploy guide)'}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void doCopy('skill', skill);
+              }}
+              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer shrink-0"
+            >
               {copiedKey === 'skill' ? t.common.copied : t.teams.copySkillZh}
             </button>
-          </div>
-          <pre className="p-3 bg-slate-950 text-zinc-200 rounded-xl text-[11px] kb-mono max-h-48 overflow-auto whitespace-pre-wrap border border-white/10">
+          </summary>
+          <pre className="mt-2.5 p-3 bg-slate-950 text-zinc-200 rounded-xl text-[11px] kb-mono max-h-48 overflow-auto whitespace-pre-wrap border border-white/10">
             {skill}
           </pre>
-        </div>
+        </details>
       </motion.div>
     </motion.div>
   );

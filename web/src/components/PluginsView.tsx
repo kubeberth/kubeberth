@@ -344,8 +344,8 @@ export const PluginsView: React.FC<Props> = ({
 
   return (
     <div className="space-y-5 min-w-0 max-w-full">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap lg:flex-nowrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
             {isClusterMode
               ? zh ? `集群组件 · ${targetCluster?.name}` : `Cluster Components · ${targetCluster?.name}`
@@ -361,7 +361,7 @@ export const PluginsView: React.FC<Props> = ({
                 : 'Install standalone platform extensions and external webhooks. Manage approval bots directly under Approvals → Notification Channels.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {isClusterMode && (
             <a href="#/clusters" className="kb-btn-secondary">
               {zh ? '返回集群管理' : 'Back to Clusters'}
@@ -509,13 +509,27 @@ export const PluginsView: React.FC<Props> = ({
                   className="w-16 px-2 py-1 text-xs kb-mono rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10 text-slate-800 dark:text-zinc-100"
                 />
               </label>
-              <button disabled={bootstrapping} onClick={handleBootstrapGateway} className="kb-btn-secondary py-1 px-2.5 text-xs">
+              <button
+                disabled={bootstrapping || !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady))}
+                title={
+                  !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady))
+                    ? (zh ? '请先在第一步安装网关控制器（如 Envoy Gateway）' : 'Install a gateway controller in Step 1 first')
+                    : undefined
+                }
+                onClick={handleBootstrapGateway}
+                className="kb-btn-secondary py-1 px-2.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+              >
                 <Sparkles className={`w-3.5 h-3.5 text-indigo-500 ${bootstrapping ? 'animate-spin' : ''}`} />
                 {t.clusters.bootstrapGw}
               </button>
               <button aria-label={t.common.refresh} onClick={() => loadGateways(targetCluster.id)} className="kb-btn-secondary py-1 px-2 text-xs">
                 <RefreshCw className={`w-3.5 h-3.5 ${gwLoading ? 'animate-spin' : ''}`} />
               </button>
+              {!gwLoading && !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady)) && (
+                <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {zh ? '请先在第一步安装网关控制器' : 'Install a gateway controller in Step 1 first'}
+                </span>
+              )}
             </div>
           )}
         </div>

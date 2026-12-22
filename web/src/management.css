@@ -674,11 +674,14 @@
   font-size: 13px;
 }
 .kb-usage-controls label select {
+  width: auto;
+  min-width: 11.5rem;
   background: var(--kb-panel);
   border: 1px solid var(--kb-line);
   border-radius: 8px;
-  padding: 6px 9px;
+  padding: 6px 12px;
   margin-top: 0;
+  line-height: 1.4;
   color: var(--kb-ink);
 }
 .kb-usage-row {
