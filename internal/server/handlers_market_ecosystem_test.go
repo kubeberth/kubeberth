@@ -295,7 +295,11 @@ entries:
 		}
 		do("GET", "/api/v1/market/installs/"+inst.ID+"/ui/0/", "", 404)
 
-		// 10. Delete install record cleanly.
+		// 10. Verify 1-step direct install-upload rejects invalid archive safely before touching cluster.
+		do("POST", "/api/v1/market/sources/"+addedSource.ID+"/install", `{"name":"db-studio","version":"0.1.0","spaceId":"missing","releaseName":"one-click"}`, 404)
+		do("POST", "/api/v1/market/sources/"+addedSource.ID+"/install", `{"name":"db-studio","version":"0.1.0","spaceId":"s1","releaseName":"INVALID!"}`, 400)
+
+		// 11. Delete install record cleanly.
 		auth.actor = admin
 		do("DELETE", "/api/v1/market/installs/"+inst.ID+"?recordOnly=true", "", 200)
 		do("GET", "/api/v1/market/installs/"+inst.ID+"/ui/0/", "", 404)

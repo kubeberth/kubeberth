@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -122,6 +123,30 @@ func (s *Server) installMarketVersion(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "team-only version cannot target another team")
 		return
 	}
+	s.deployMarketArchive(w, r, sp, deployMarketParams{
+		VersionID:       v.ID,
+		SourceID:        "local",
+		SourceName:      "本地应用",
+		ReleaseName:     in.ReleaseName,
+		ValuesYAML:      in.ValuesYAML,
+		EnableExtension: in.EnableExtension,
+		ArchiveBytes:    v.ArchiveBytes,
+		AuditVersion:    v,
+	})
+}
+
+type deployMarketParams struct {
+	VersionID       string
+	SourceID        string
+	SourceName      string
+	ReleaseName     string
+	ValuesYAML      string
+	EnableExtension bool
+	ArchiveBytes    []byte
+	AuditVersion    *store.MarketVersion
+}
+
+func (s *Server) deployMarketArchive(w http.ResponseWriter, r *http.Request, sp *store.Space, p deployMarketParams) {
 	cl, err := s.store.GetCluster(r.Context(), sp.ClusterID)
 	if err != nil {
 		writeErr(w, 404, "cluster not found")
@@ -133,59 +158,60 @@ func (s *Server) installMarketVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-validate chart rendering for this concrete release name and namespace before deploying.
-	if _, err := helm.InspectMarketChartIsolated(r.Context(), v.ArchiveBytes, in.ReleaseName, sp.Namespace); err != nil {
+	// Validate chart archive, defaults, rendered resources, and kubeberth.yaml extension declaration in isolation.
+	inspected, err := helm.InspectMarketChartIsolated(r.Context(), p.ArchiveBytes, p.ReleaseName, sp.Namespace)
+	if err != nil {
 		writeErr(w, 422, err.Error())
 		return
 	}
 
-	rel, err := s.helmEng.InstallOrUpgrade(r.Context(), cc.RestConfig, sp.Namespace, in.ReleaseName, v.ArchiveBytes, in.ValuesYAML)
+	rel, err := s.helmEng.InstallOrUpgrade(r.Context(), cc.RestConfig, sp.Namespace, p.ReleaseName, p.ArchiveBytes, p.ValuesYAML)
 	if err != nil {
 		writeErr(w, 502, "helm install failed: "+err.Error())
 		return
 	}
 
-	extPages, extDisplayName, err := helm.ResolveMarketExtensionPages(v.Extension, in.ReleaseName)
+	extPages, extDisplayName, err := helm.ResolveMarketExtensionPages(inspected.Extension, p.ReleaseName)
 	if err != nil {
 		writeErr(w, 422, "cannot resolve extension pages: "+err.Error())
 		return
 	}
 	bindings := make([]store.MarketPageBinding, 0, len(extPages))
-	for _, p := range extPages {
+	for _, pg := range extPages {
 		bindings = append(bindings, store.MarketPageBinding{
-			Slot:    p.Slot,
-			Title:   p.Title,
-			Service: p.Service,
-			Port:    p.Port,
-			Path:    p.Path,
+			Slot:    pg.Slot,
+			Title:   pg.Title,
+			Service: pg.Service,
+			Port:    pg.Port,
+			Path:    pg.Path,
 		})
 	}
 	displayName := extDisplayName
 	if displayName == "" {
-		displayName = v.Name
+		displayName = inspected.Name
 	}
 
 	me := identityFromCtx(r.Context())
 	now := time.Now().UTC()
 	inst := &store.MarketInstall{
 		ID:               uuid.NewString(),
-		VersionID:        v.ID,
-		SourceID:         "local",
-		SourceName:       "Local Market",
-		ChartName:        v.Name,
-		ChartVersion:     v.Version,
+		VersionID:        p.VersionID,
+		SourceID:         p.SourceID,
+		SourceName:       p.SourceName,
+		ChartName:        inspected.Name,
+		ChartVersion:     inspected.Version,
 		DisplayName:      displayName,
-		SHA256:           v.SHA256,
+		SHA256:           marketDigest(p.ArchiveBytes),
 		ClusterID:        sp.ClusterID,
 		SpaceID:          sp.ID,
 		TeamID:           sp.TeamID,
 		Namespace:        sp.Namespace,
-		ReleaseName:      in.ReleaseName,
-		ValuesYAML:       in.ValuesYAML,
+		ReleaseName:      p.ReleaseName,
+		ValuesYAML:       p.ValuesYAML,
 		Status:           "installed",
-		Extension:        v.Extension,
+		Extension:        inspected.Extension,
 		Pages:            bindings,
-		ExtensionEnabled: len(bindings) > 0 && in.EnableExtension,
+		ExtensionEnabled: len(bindings) > 0 && p.EnableExtension,
 		InstalledBy:      me.Username,
 		CreatedAt:        now,
 		UpdatedAt:        now,
@@ -195,7 +221,7 @@ func (s *Server) installMarketVersion(w http.ResponseWriter, r *http.Request) {
 	existing, _ := s.store.ListMarketInstalls(r.Context(), sp.ID)
 	var updated bool
 	for _, ex := range existing {
-		if ex.ReleaseName == in.ReleaseName {
+		if ex.ReleaseName == p.ReleaseName {
 			inst.ID = ex.ID
 			inst.CreatedAt = ex.CreatedAt
 			if err := s.store.UpdateMarketInstall(r.Context(), inst); err != nil {
@@ -216,10 +242,137 @@ func (s *Server) installMarketVersion(w http.ResponseWriter, r *http.Request) {
 	if s.eventBus != nil {
 		s.eventBus.Publish(r.Context(), events.EventReleaseDeployed, rel)
 	}
-	s.recordMarketAction(r, "install", v, 201)
+	if p.AuditVersion != nil {
+		s.recordMarketAction(r, "install", p.AuditVersion, 201)
+	} else {
+		_ = s.store.RecordAuditEvent(r.Context(), &store.AuditEvent{
+			Source: "console", MemberID: me.UserID, Username: me.Username, TeamID: sp.TeamID, SpaceID: sp.ID,
+			ClusterID: sp.ClusterID, Namespace: sp.Namespace, Verb: "market_install",
+			Resource: "marketinstalls", Name: inst.ID, Subresource: p.SourceID, RequestID: uuid.NewString(), StatusCode: 201,
+			Detail: fmt.Sprintf("%s@%s release=%s sha256=%s", inst.ChartName, inst.ChartVersion, inst.ReleaseName, inst.SHA256),
+			CreatedAt: now,
+		})
+	}
 	writeJSON(w, 201, map[string]any{
 		"install": inst,
 		"release": rel,
+	})
+}
+
+// POST /api/v1/market/sources/{id}/install
+// Downloads, verifies SHA-256, inspects, and installs a chart from an enabled external Helm source in 1 step.
+func (s *Server) installMarketSourceChart(w http.ResponseWriter, r *http.Request) {
+	sourceID := chi.URLParam(r, "id")
+	var in struct {
+		Name            string `json:"name"`
+		Version         string `json:"version"`
+		SpaceID         string `json:"spaceId"`
+		ReleaseName     string `json:"releaseName"`
+		ValuesYAML      string `json:"valuesYaml"`
+		EnableExtension bool   `json:"enableExtension"`
+	}
+	if !decodeMarketInput(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.Version = strings.TrimSpace(in.Version)
+	in.ReleaseName = strings.TrimSpace(in.ReleaseName)
+	if in.Name == "" || in.Version == "" || in.ReleaseName == "" || chartutil.ValidateReleaseName(in.ReleaseName) != nil {
+		writeErr(w, 400, "name, version and valid releaseName are required")
+		return
+	}
+	sp := s.marketSpace(w, r, in.SpaceID)
+	if sp == nil {
+		return
+	}
+	var src *MarketSource
+	for _, candidate := range s.loadMarketSources(r.Context()) {
+		if candidate.ID == sourceID {
+			cp := candidate
+			src = &cp
+			break
+		}
+	}
+	if src == nil || !src.Enabled {
+		writeErr(w, 404, "enabled market source not found")
+		return
+	}
+	idx, err := helm.FetchRepoIndex(r.Context(), src.URL, src.AuthToken)
+	if err != nil {
+		writeErr(w, 502, "cannot fetch repository index: "+err.Error())
+		return
+	}
+	var matched *helm.RepoChartEntry
+	for _, entry := range idx.Entries[in.Name] {
+		if entry.Version == in.Version {
+			cp := entry
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil || len(matched.URLs) == 0 {
+		writeErr(w, 404, "chart version not found in source repository")
+		return
+	}
+	data, err := helm.DownloadRepoChart(r.Context(), matched.URLs[0], src.AuthToken, matched.Digest)
+	if err != nil {
+		writeErr(w, 502, err.Error())
+		return
+	}
+	s.deployMarketArchive(w, r, sp, deployMarketParams{
+		SourceID:        src.ID,
+		SourceName:      src.Name,
+		ReleaseName:     in.ReleaseName,
+		ValuesYAML:      in.ValuesYAML,
+		EnableExtension: in.EnableExtension,
+		ArchiveBytes:    data,
+	})
+}
+
+// POST /api/v1/market/install-upload
+// Validates and installs a local Helm .tgz directly into a target space in 1 step.
+func (s *Server) installUploadedMarketChart(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, helm.MaxMarketChartBytes+(256<<10))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, 413, "chart upload exceeds 16 MiB limit")
+			return
+		}
+		writeErr(w, 400, "expected multipart chart upload")
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	file, _, err := r.FormFile("chart")
+	if err != nil {
+		writeErr(w, 400, "missing chart file")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, helm.MaxMarketChartBytes+1))
+	if err != nil || len(data) == 0 || len(data) > helm.MaxMarketChartBytes {
+		writeErr(w, 413, "chart must be nonempty and at most 16 MiB")
+		return
+	}
+	spaceID := strings.TrimSpace(r.FormValue("spaceId"))
+	releaseName := strings.TrimSpace(r.FormValue("releaseName"))
+	valuesYAML := r.FormValue("valuesYaml")
+	enableExt := r.FormValue("enableExtension") != "false"
+	if releaseName == "" || chartutil.ValidateReleaseName(releaseName) != nil {
+		writeErr(w, 400, "valid releaseName is required")
+		return
+	}
+	sp := s.marketSpace(w, r, spaceID)
+	if sp == nil {
+		return
+	}
+	s.deployMarketArchive(w, r, sp, deployMarketParams{
+		SourceID:        "upload",
+		SourceName:      "本地上传",
+		ReleaseName:     releaseName,
+		ValuesYAML:      valuesYAML,
+		EnableExtension: enableExt,
+		ArchiveBytes:    data,
 	})
 }
 

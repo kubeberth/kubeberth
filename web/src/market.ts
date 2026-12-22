@@ -156,6 +156,17 @@ export const market = {
     ),
   importFromSource: (sourceId: string, body: { name: string; version: string; teamId: string; visibility: Visibility; autoPublish?: boolean }) =>
     post<MarketVersion>('/market/sources/' + encodeURIComponent(sourceId) + '/import', body),
+  installFromSource: (sourceId: string, body: { name: string; version: string; spaceId: string; releaseName: string; valuesYaml?: string; enableExtension?: boolean }) =>
+    post<{ install: MarketInstall; release: unknown }>('/market/sources/' + encodeURIComponent(sourceId) + '/install', body),
+  installUpload: (body: { chart: File; spaceId: string; releaseName: string; valuesYaml?: string; enableExtension?: boolean }) => {
+    const form = new FormData();
+    form.set('chart', body.chart);
+    form.set('spaceId', body.spaceId);
+    form.set('releaseName', body.releaseName);
+    if (body.valuesYaml) form.set('valuesYaml', body.valuesYaml);
+    form.set('enableExtension', body.enableExtension === false ? 'false' : 'true');
+    return post<{ install: MarketInstall; release: unknown }>('/market/install-upload', form);
+  },
 
   // Installed market apps & dynamic UI slots
   listInstalls: (opts?: { spaceId?: string; slot?: string; enabledOnly?: boolean }) => {

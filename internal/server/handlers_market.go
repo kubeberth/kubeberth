@@ -41,10 +41,12 @@ func (s *Server) marketRoutes(r chi.Router) {
 	r.Delete("/sources/{id}", s.deleteMarketSource)
 	r.Get("/sources/catalog", s.listMarketSourcesCatalog)
 	r.Post("/sources/{id}/import", s.importMarketSourceChart)
+	r.Post("/sources/{id}/install", s.installMarketSourceChart)
 
 	r.Get("/versions", s.listMarketVersions)
 	r.Post("/versions", s.uploadMarketVersion)
 	r.Post("/capture", s.captureMarketVersion)
+	r.Post("/install-upload", s.installUploadedMarketChart)
 	r.Post("/versions/{id}/transition", s.transitionMarketVersion)
 	r.Get("/versions/{id}/download", s.downloadMarketVersion)
 	r.Post("/versions/{id}/preview", s.previewMarketVersion)

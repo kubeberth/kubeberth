@@ -66,23 +66,23 @@ func defaultMarketSources() []MarketSource {
 	return []MarketSource{
 		{
 			ID:          "official-global",
-			Name:        "KubeBerth Official (GitHub Pages)",
+			Name:        "KubeBerth 官方源（国际 / GitHub Pages）",
 			URL:         "https://kubeberth.github.io/plugins/charts/index.yaml",
 			Region:      "global",
 			Trust:       "official",
-			Enabled:     true,
+			Enabled:     false,
 			Builtin:     true,
-			Description: "Official KubeBerth Helm index hosted on GitHub Pages.",
+			Description: "官方国际 Helm 仓库（发布 charts/index.yaml 后即可开启）。",
 		},
 		{
 			ID:          "official-cn",
-			Name:        "KubeBerth 官方国内源 (CNB)",
+			Name:        "KubeBerth 官方国内源（CNB）",
 			URL:         "https://cnb.cool/kubeberth/plugins/-/git/raw/main/charts/index.yaml",
 			Region:      "cn",
 			Trust:       "official",
 			Enabled:     false,
 			Builtin:     true,
-			Description: "国内加速镜像索引，可在无法直连 GitHub 的服务器中启用。",
+			Description: "官方国内加速镜像源（发布 charts/index.yaml 后即可开启）。",
 		},
 	}
 }
