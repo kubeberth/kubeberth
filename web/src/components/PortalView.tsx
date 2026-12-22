@@ -466,7 +466,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                                 </div>
                                 <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                                   {zh
-                                    ? '提示：这里不会重复显示明文凭据；如果当时忘记复制或下载，点击右侧「续期并更换接入包」即可重新生成（旧凭据会同步失效）。'
+                                    ? '提示：这里不会重复显示明文凭据；如果当时忘记复制或下载，点击「续期并更换接入包」即可重新生成（旧凭据会同步失效）。'
                                     : 'Credentials are not shown again for safety. If you lost them, click Renew to issue a fresh pack (the old credential will be revoked).'}
                                 </div>
                               </div>

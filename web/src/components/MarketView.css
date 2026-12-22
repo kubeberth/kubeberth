@@ -24,6 +24,16 @@
 .mk-modal header {
   justify-content: space-between;
 }
+header.mk-bar {
+  align-items: flex-start;
+}
+header.mk-bar > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+header.mk-bar > .mk-actions {
+  flex-shrink: 0;
+}
 .mk-count,
 .mk-status,
 .mk-values h3 span {
