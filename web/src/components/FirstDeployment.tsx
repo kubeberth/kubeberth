@@ -56,7 +56,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
       label: text('第 2 步 · 确认团队与审批联系人', 'Step 2 · Check team and approver'),
       ready: !!teamReady,
       info: teamReady?.name
-        ? text(`已就绪：${teamReady.name === 'Default Team' ? '默认团队' : teamReady.name}`, `Ready: ${teamReady.name}`)
+        ? text(`已就绪：${teamReady.name === 'Default Team' ? '默认团队' : teamReady.name}`, `Ready: ${teamReady.name === '默认团队' ? 'Default Team' : teamReady.name}`)
         : text('指定大额存储、公网入口或生产上线由谁联系审批', 'Set who gets contacted when a request needs review'),
       href: '#/teams/teams',
     },

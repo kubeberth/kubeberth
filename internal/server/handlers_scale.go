@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/helm"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/openapi"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -100,10 +101,10 @@ func (s *Server) handleFirstBootSetup(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.store.GetTeam(r.Context(), "default"); err != nil {
 		_ = s.store.CreateTeam(r.Context(), &store.Team{
 			ID:              "default",
-			Name:            "Default Team",
-			Description:     "Built-in default team for member grouping, resource quotas and approvals",
+			Name:            "默认团队",
+			Description:     "系统内置默认团队，用于成员分组、资源配额管理与审批联系。",
 			ApproverName:    req.DisplayName,
-			ApproverContact: "Contact platform administrator in KubeBerth Console",
+			ApproverContact: "请在控制台联系平台管理员",
 			Quota: store.ResourceQuotaSpec{
 				CPULimit:     "16",
 				MemoryLimit:  "32Gi",
@@ -1229,6 +1230,9 @@ func (s *Server) issueAccessPackForMember(
 				pluginTools = append(pluginTools, p.AITools...)
 			}
 		}
+	}
+	if installs, err := s.store.ListMarketInstalls(r.Context(), ""); err == nil {
+		pluginTools = append(pluginTools, helm.CollectInstalledAITools(installs, space.ID)...)
 	}
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
 	skillCtx := openapi.SkillContext{

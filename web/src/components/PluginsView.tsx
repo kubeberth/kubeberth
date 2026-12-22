@@ -357,8 +357,8 @@ export const PluginsView: React.FC<Props> = ({
                 ? '先在「第一步」安装所需的集群底层组件（如对外网关 Envoy Gateway、私有镜像仓 Zot），再在「第二步」启用默认网关。'
                 : 'Step 1: install cluster components (Envoy Gateway / Zot). Step 2: activate the default gateway adapter.'
               : zh
-                ? '按需开启平台内置能力（如 Helm 导出、集群内源码构建）或接入外部 Webhook。审批通知机器人也可直接在「审批中心 → 审批通知渠道」管理；业务应用请前往「应用市场」。'
-                : 'Enable built-in platform capabilities or external webhooks. Manage approval bots directly under Approvals → Notification Channels, and reusable apps in App Market.'}
+                ? '安装可独立扩展的平台插件及外部 Webhook 集成；审批通知机器人也可直接在「审批中心 → 审批通知渠道」管理。'
+                : 'Install standalone platform extensions and external webhooks. Manage approval bots directly under Approvals → Notification Channels.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

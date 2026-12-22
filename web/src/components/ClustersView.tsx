@@ -223,18 +223,25 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     </a>
                   </div>
                   <div className="space-y-1">
-                    <h4 className="font-semibold">{zh ? '审批规则' : 'Approval rules'}</h4>
+                    <h4 className="font-semibold">{zh ? 'AI 审批策略' : 'AI approval policy'}</h4>
                     {!pol ? (
                       <p>{zh ? '暂无规则信息' : 'No policy information available'}</p>
                     ) : manual ? (
-                      <p>{zh ? '非开发集群的资源申请需人工审批。' : 'Resource requests on non-development clusters require manual approval.'}</p>
+                      <p>{zh ? '非开发集群：生产发布、对外访问与资源申请均需人工审批。' : 'Non-dev cluster: releases, exposure, and resource requests all require manual approval.'}</p>
                     ) : (
                       <>
-                        <p>{pol.autoApproveStorageMaxGi > 0
-                          ? zh ? `配额内不超过 ${pol.autoApproveStorageMaxGi} GiB 的存储申请可自动审批。`
-                            : `Storage requests up to ${pol.autoApproveStorageMaxGi} GiB within quota can be approved automatically.`
-                          : zh ? '存储申请需人工审批。' : 'Storage requests require manual approval.'}</p>
-                        <p>{zh ? `临时访问默认有效 ${pol.defaultLeaseHours} 小时。` : `Default temporary access duration: ${pol.defaultLeaseHours} hours.`}</p>
+                        <p>{zh ? '生产与高危变更需人工审批；本地自测支持 port-forward 免审批。' : 'Production & high-risk changes require approval; local port-forward self-testing is allowed.'}</p>
+                        <p className="text-xs text-slate-500 dark:text-zinc-400">
+                          {zh ? '开发自动放行：' : 'Dev auto-approve: '}
+                          {[
+                            pol.autoApproveDevHttpRoute
+                              ? zh ? `开发路由（临时 ${pol.defaultLeaseHours || 24}h）` : `dev HTTP routes (${pol.defaultLeaseHours || 24}h TTL)`
+                              : '',
+                            pol.autoApproveStorageMaxGi > 0
+                              ? zh ? `小额存储 ≤ ${pol.autoApproveStorageMaxGi} GiB` : `storage ≤ ${pol.autoApproveStorageMaxGi} GiB`
+                              : '',
+                          ].filter(Boolean).join(' · ') || (zh ? '无（全部人工审批）' : 'None (manual approval for all)')}
+                        </p>
                       </>
                     )}
                   </div>
@@ -303,156 +310,52 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
         </details>
       )}
 
-      {/* Pool, Gateway API & Tri-Color Approval Policy Modal */}
+      {/* Simplified Cluster Access & AI Approval Policy Modal */}
       {editingCluster && poolForm && (
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleSavePool} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-xl p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                {t.clusters.poolModalTitle} — {editingCluster.name}
-              </h3>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  {zh ? '集群策略与访问设置' : 'Cluster Access & Policy'} — {editingCluster.name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  {zh ? '配置对外访问地址与 AI 审批边界；网关安装请前往「管理网关与集群组件」。' : 'Configure external entry and AI approval boundaries. Install gateways under Cluster Components.'}
+                </p>
+              </div>
               <button aria-label={t.common.close} type="button" onClick={() => setEditingCluster(null)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-zinc-950/40 p-3.5 space-y-3">
-              <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                {zh ? '一、对外访问网关（选配：用于给应用分配公网域名或端口）' : '1. External Gateway (optional)'}
+            {/* Section 1: Essential Access Entry (only 2 everyday fields) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{zh ? '对外访问 IP / 域名' : 'Public IP or host'}</label>
+                <input value={poolForm.publicHost} onChange={(e) => setPoolForm({ ...poolForm, publicHost: e.target.value })} className="kb-input kb-mono" placeholder="203.0.113.10" />
               </div>
               <div>
-                <label className="kb-label">{t.clusters.activeGateway}</label>
-                <select
-                  value={poolForm.gatewayPlugin}
-                  onChange={(e) => setPoolForm({ ...poolForm, gatewayPlugin: e.target.value, routeProvider: e.target.value })}
-                  className="kb-input"
-                >
-                  <option value="">{t.clusters.noGateway}</option>
-                  <option value="gateway-api">Kubernetes Gateway API（标准）</option>
-                  <option value="envoy-gateway">Envoy Gateway（推荐）</option>
-                  <option value="kong">Kong Gateway</option>
-                  <option value="istio">Istio Gateway</option>
-                  <option value="traefik">Traefik / APISIX</option>
-                </select>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="kb-label">{t.clusters.baseDomain}</label>
-                  <input value={poolForm.baseDomain} onChange={(e) => setPoolForm({ ...poolForm, baseDomain: e.target.value })} className="kb-input kb-mono" placeholder="dev.local" />
-                </div>
-                <div>
-                  <label className="kb-label">{t.clusters.publicHost}</label>
-                  <input value={poolForm.publicHost} onChange={(e) => setPoolForm({ ...poolForm, publicHost: e.target.value })} className="kb-input kb-mono" placeholder="203.0.113.10" />
-                </div>
-                <div>
-                  <label className="kb-label">{zh ? '网关 HTTP 监听端口' : 'Gateway HTTP port'}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={poolForm.gatewayHttpPort || 80}
-                    onChange={(e) => setPoolForm({ ...poolForm, gatewayHttpPort: Number(e.target.value) || 80 })}
-                    className="kb-input kb-mono"
-                    placeholder="80"
-                  />
-                </div>
-                <div>
-                  <label className="kb-label">{zh ? '网关对象名称 / 命名空间' : 'Gateway name / namespace'}</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
-                    <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
-                  </div>
-                </div>
-                <div>
-                  <label className="kb-label">{zh ? 'TCP 端口池起始端口' : 'TCP / NodePort range start'}</label>
-                  <input
-                    type="number"
-                    min={30000}
-                    max={32767}
-                    value={poolForm.nodePortStart || 30100}
-                    onChange={(e) => setPoolForm({ ...poolForm, nodePortStart: Number(e.target.value) || 30100 })}
-                    className="kb-input kb-mono"
-                  />
-                </div>
-                <div>
-                  <label className="kb-label">{zh ? 'TCP 端口池结束端口' : 'TCP / NodePort range end'}</label>
-                  <input
-                    type="number"
-                    min={30000}
-                    max={32767}
-                    value={poolForm.nodePortEnd || 30500}
-                    onChange={(e) => setPoolForm({ ...poolForm, nodePortEnd: Number(e.target.value) || 30500 })}
-                    className="kb-input kb-mono"
-                  />
-                </div>
+                <label className="kb-label">{zh ? '开发基础域名' : 'Dev base domain'}</label>
+                <input value={poolForm.baseDomain} onChange={(e) => setPoolForm({ ...poolForm, baseDomain: e.target.value })} className="kb-input kb-mono" placeholder="dev.local" />
               </div>
             </div>
 
-            {/* Tri-Color Approval Policy Editor */}
-            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-400/20 bg-indigo-50/40 dark:bg-indigo-500/5 p-3.5 space-y-3">
-              <div className="text-xs font-semibold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4" />
-                {zh ? `二、${t.clusters.policyTitle}` : `2. ${t.clusters.policyTitle}`}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="kb-label">{t.clusters.policyStorageGi}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={500}
-                    value={poolForm.approvalPolicy?.autoApproveStorageMaxGi ?? 10}
-                    onChange={(e) =>
-                      setPoolForm({
-                        ...poolForm,
-                        approvalPolicy: {
-                          ...poolForm.approvalPolicy,
-                          autoApproveStorageMaxGi: Number(e.target.value) || 0,
-                        },
-                      })
-                    }
-                    className="kb-input kb-mono"
-                  />
+            {/* Section 2: Balanced AI Governance & Approval Policy */}
+            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-400/20 bg-indigo-50/40 dark:bg-indigo-500/5 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-indigo-800 dark:text-indigo-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4" />
+                  {zh ? 'AI 操作与审批策略' : 'AI Operations & Approval Policy'}
                 </div>
-                <div>
-                  <label className="kb-label">{t.clusters.policyLeaseHours}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={720}
-                    value={poolForm.approvalPolicy?.defaultLeaseHours ?? 24}
-                    onChange={(e) =>
-                      setPoolForm({
-                        ...poolForm,
-                        approvalPolicy: {
-                          ...poolForm.approvalPolicy,
-                          defaultLeaseHours: Number(e.target.value) || 24,
-                        },
-                      })
-                    }
-                    className="kb-input kb-mono"
-                  />
-                </div>
+                <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {zh ? '本地自测默认支持 port-forward 免审批' : 'Local port-forward self-testing is exempt'}
+                </span>
               </div>
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+
+              <label className="flex items-start gap-2 text-xs text-slate-800 dark:text-zinc-200 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={poolForm.approvalPolicy?.autoApproveDevHttpRoute ?? true}
-                  onChange={(e) =>
-                    setPoolForm({
-                      ...poolForm,
-                      approvalPolicy: {
-                        ...poolForm.approvalPolicy,
-                        autoApproveDevHttpRoute: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                {t.clusters.policyDevHttp}
-              </label>
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
+                  className="mt-0.5"
                   checked={poolForm.approvalPolicy?.requireManualForNonDev ?? true}
                   onChange={(e) =>
                     setPoolForm({
@@ -464,34 +367,170 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     })
                   }
                 />
-                {t.clusters.policyNonDev}
+                <span>{zh ? '非开发集群（测试 / 预发布 / 生产）所有发布、暴露与资源申请必须人工审批' : 'Require manual approval for all releases, exposure, and resource requests on non-dev clusters'}</span>
               </label>
+
+              <div className="pt-2 border-t border-indigo-200/50 dark:border-white/10 space-y-2.5 text-xs text-slate-700 dark:text-zinc-300">
+                <div className="font-medium text-slate-800 dark:text-zinc-200">
+                  {zh ? '开发集群中可自动放行的低风险项（其余均转人工审批）：' : 'Low-risk auto-approvals on dev clusters (everything else requires review):'}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={poolForm.approvalPolicy?.autoApproveDevHttpRoute ?? true}
+                      onChange={(e) =>
+                        setPoolForm({
+                          ...poolForm,
+                          approvalPolicy: {
+                            ...poolForm.approvalPolicy,
+                            autoApproveDevHttpRoute: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    <span>{zh ? '开发域名下的 HTTP 预览路由' : 'Dev HTTP preview routes'}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400">
+                    <span>{zh ? '临时有效期' : 'Lease TTL'}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      value={poolForm.approvalPolicy?.defaultLeaseHours ?? 24}
+                      onChange={(e) =>
+                        setPoolForm({
+                          ...poolForm,
+                          approvalPolicy: {
+                            ...poolForm.approvalPolicy,
+                            defaultLeaseHours: Number(e.target.value) || 24,
+                          },
+                        })
+                      }
+                      className="w-16 px-2 py-1 text-xs kb-mono rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10"
+                    />
+                    <span>{zh ? '小时' : 'h'}</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{zh ? '配额内小额持久化存储（PVC，填 0 则全部人工审批）' : 'Small persistent volumes within quota (0 = always review)'}</span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400">
+                    <span>≤</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={poolForm.approvalPolicy?.autoApproveStorageMaxGi ?? 10}
+                      onChange={(e) =>
+                        setPoolForm({
+                          ...poolForm,
+                          approvalPolicy: {
+                            ...poolForm.approvalPolicy,
+                            autoApproveStorageMaxGi: Number(e.target.value) || 0,
+                          },
+                        })
+                      }
+                      className="w-16 px-2 py-1 text-xs kb-mono rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10"
+                    />
+                    <span>GiB</span>
+                  </label>
+                </div>
+
+                <label className="flex items-center gap-2 cursor-pointer text-amber-800 dark:text-amber-200 pt-1">
+                  <input
+                    type="checkbox"
+                    checked={poolForm.allowEmergencyNodePort}
+                    onChange={(e) => setPoolForm({ ...poolForm, allowEmergencyNodePort: e.target.checked })}
+                  />
+                  <span>{zh ? '无网关时允许申请节点端口（NodePort，需审批）' : 'Allow emergency NodePort requests when no gateway is configured'}</span>
+                </label>
+              </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/60 dark:bg-zinc-950/40 p-3.5 space-y-2.5">
-              <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                {zh ? '三、容器默认资源上限（防止 AI 部署忘写上限占满整台服务器）' : '3. Default Container Limits'}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="kb-label">{t.clusters.defaultCpu}</label>
-                  <input value={poolForm.defaultContainerCpu} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerCpu: e.target.value })} className="kb-input kb-mono" placeholder="500m" />
-                </div>
-                <div>
-                  <label className="kb-label">{t.clusters.defaultMem}</label>
-                  <input value={poolForm.defaultContainerMemory} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerMemory: e.target.value })} className="kb-input kb-mono" placeholder="512Mi" />
-                </div>
-              </div>
-            </div>
+            {/* Section 3: Collapsible Advanced Settings (hidden by default so 95% of users never see noise) */}
+            <details className="rounded-xl border border-slate-200/80 dark:border-white/10 p-3.5 text-xs space-y-3">
+              <summary className="cursor-pointer font-medium text-slate-700 dark:text-zinc-300">
+                {zh ? '高级设置（网关对象、端口段与容器默认配额 — 一般无需修改）' : 'Advanced settings (gateway object, port range & default container limits)'}
+              </summary>
 
-            <label className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/20 rounded-xl p-2.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={poolForm.allowEmergencyNodePort}
-                onChange={(e) => setPoolForm({ ...poolForm, allowEmergencyNodePort: e.target.checked })}
-              />
-              {t.clusters.emergencyNodePort}
-            </label>
+              <div className="pt-2 space-y-3">
+                <div>
+                  <label className="kb-label">{t.clusters.activeGateway}</label>
+                  <select
+                    value={poolForm.gatewayPlugin}
+                    onChange={(e) => setPoolForm({ ...poolForm, gatewayPlugin: e.target.value, routeProvider: e.target.value })}
+                    className="kb-input"
+                  >
+                    <option value="">{t.clusters.noGateway}</option>
+                    <option value="gateway-api">Kubernetes Gateway API (HTTPRoute v1 + TCPRoute v1alpha2)</option>
+                    <option value="envoy-gateway">Envoy Gateway (Gateway API)</option>
+                    <option value="kong">Kong Gateway (Gateway API)</option>
+                    <option value="istio">Istio Gateway (Gateway API)</option>
+                    <option value="traefik">Traefik / APISIX (Gateway API)</option>
+                  </select>
+                </div>
+
+                {poolForm.gatewayPlugin && poolForm.gatewayPlugin !== 'none' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="kb-label">{zh ? '网关名称' : 'Gateway name'}</label>
+                      <input value={poolForm.gatewayName || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayName: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-gateway" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{zh ? '网关命名空间' : 'Gateway namespace'}</label>
+                      <input value={poolForm.gatewayNamespace || ''} onChange={(e) => setPoolForm({ ...poolForm, gatewayNamespace: e.target.value })} className="kb-input kb-mono" placeholder="kubeberth-system" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{zh ? 'HTTP 端口' : 'HTTP port'}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={poolForm.gatewayHttpPort || 80}
+                        onChange={(e) => setPoolForm({ ...poolForm, gatewayHttpPort: Number(e.target.value) || 80 })}
+                        className="kb-input kb-mono"
+                        placeholder="80"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="kb-label">{zh ? 'TCP / NodePort 起始端口' : 'Port range start'}</label>
+                    <input
+                      type="number"
+                      min={30000}
+                      max={32767}
+                      value={poolForm.nodePortStart || 30100}
+                      onChange={(e) => setPoolForm({ ...poolForm, nodePortStart: Number(e.target.value) || 30100 })}
+                      className="kb-input kb-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="kb-label">{zh ? 'TCP / NodePort 结束端口' : 'Port range end'}</label>
+                    <input
+                      type="number"
+                      min={30000}
+                      max={32767}
+                      value={poolForm.nodePortEnd || 30500}
+                      onChange={(e) => setPoolForm({ ...poolForm, nodePortEnd: Number(e.target.value) || 30500 })}
+                      className="kb-input kb-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="kb-label">{t.clusters.defaultCpu}</label>
+                    <input value={poolForm.defaultContainerCpu} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerCpu: e.target.value })} className="kb-input kb-mono" placeholder="500m" />
+                  </div>
+                  <div>
+                    <label className="kb-label">{t.clusters.defaultMem}</label>
+                    <input value={poolForm.defaultContainerMemory} onChange={(e) => setPoolForm({ ...poolForm, defaultContainerMemory: e.target.value })} className="kb-input kb-mono" placeholder="512Mi" />
+                  </div>
+                </div>
+              </div>
+            </details>
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setEditingCluster(null)} className="kb-btn-secondary">{t.common.cancel}</button>

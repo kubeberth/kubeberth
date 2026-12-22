@@ -19,7 +19,6 @@ import {
   Rocket,
   Server,
   Sparkles,
-  Store,
   Sun,
   Users,
   X,
@@ -118,6 +117,9 @@ function parseHashRoute(): {
   // Historical dashboard links carried a cluster on the plugins route.
   if (parts[0] === 'plugins' && params.has('cluster')) {
     return { tab: 'clusters', panel: 'components', query: params };
+  }
+  if (parts[0] === 'market') {
+    return { tab: 'plugins', query: params };
   }
   if (VALID_TABS.has(parts[0]) || parts[0]?.startsWith('plugin:') || parts[0]?.startsWith('market-ext:')) {
     return { tab: parts[0], panel: parts[1], query: params };
@@ -366,13 +368,11 @@ function Shell() {
         { id: 'teams', label: t.nav.teams, icon: Users },
         { id: 'clusters', label: t.nav.clusters, icon: Server },
         { id: 'pools', label: t.nav.pools, icon: Database },
-        ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
         { id: 'plugins', label: t.nav.plugins, icon: Puzzle },
         { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
       ]
     : [
         { id: 'teams', label: t.nav.teams, icon: Users },
-        ...(mode === 'delivery' ? [] : [{ id: 'market', label: lang === 'zh' ? '应用市场' : 'App Market', icon: Store }]),
         { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
       ];
 
@@ -637,15 +637,6 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {activeTab === 'market' && mode !== 'delivery' && (
-                  <MarketView
-                    user={user}
-                    teams={teams}
-                    spaces={spaces}
-                    selectedClusterId={selectedClusterId}
-                    onRefreshGlobal={loadGlobal}
-                  />
-                )}
                 {activeTab === 'releases' && (
                   <ReleasesView
                     initialTrack={route.query?.get('track') || undefined}
@@ -677,7 +668,10 @@ function Shell() {
                     }
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialResource={route.query?.get('resource') || undefined}
-                    teamNames={Object.fromEntries(teams.map((t) => [t.id, t.name]))}
+                    teamNames={Object.fromEntries(teams.map((tm) => [
+                      tm.id,
+                      zh && tm.name === 'Default Team' ? '默认团队' : !zh && tm.name === '默认团队' ? 'Default Team' : tm.name,
+                    ]))}
                     ownerNames={Object.fromEntries(
                       spaces
                         .filter((s) => s.ownerMemberId && s.ownerUsername)
@@ -698,6 +692,7 @@ function Shell() {
                     initialTab={
                       route.panel === 'templates' ||
                       route.panel === 'teams' ||
+                      route.panel === 'members' ||
                       route.panel === 'invites' ||
                       route.panel === 'access' ||
                       route.panel === 'settings'
@@ -716,16 +711,25 @@ function Shell() {
                     <a className="kb-text-link" href="#/clusters">{t.nav.clusters}</a>
                   </p>
                 )}
-                {(activeTab === 'plugins' || (componentPage && componentCluster)) && isGlobalAdmin && (
+                {componentPage && componentCluster && isGlobalAdmin && (
                   <PluginsView
-                    key={componentPage ? 'cluster:' + componentId : 'platform'}
+                    key={'cluster:' + componentId}
                     cluster={componentCluster}
                     plugins={plugins}
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {((['plugins', 'clusters'].includes(activeTab) && !isGlobalAdmin) ||
-                  (activeTab === 'market' && mode === 'delivery')) && (
+                {activeTab === 'plugins' && !componentPage && isGlobalAdmin && (
+                  <MarketView
+                    user={user}
+                    teams={teams}
+                    spaces={spaces}
+                    plugins={plugins}
+                    selectedClusterId={selectedClusterId}
+                    onRefreshGlobal={loadGlobal}
+                  />
+                )}
+                {(['plugins', 'clusters'].includes(activeTab) && !isGlobalAdmin) && (
                   <p className="kb-card p-5" role="alert">{zh ? '当前访问范围不支持此页面。' : 'This page is unavailable in your current scope.'}</p>
                 )}
                 {activeTab === 'audit' && (
@@ -889,7 +893,6 @@ function Shell() {
       <CommandPalette
         open={cmdOpen}
         globalAdmin={isGlobalAdmin}
-        marketEnabled={mode !== 'delivery'}
         onClose={() => setCmdOpen(false)}
         spaces={spaces}
         pendingRequests={pendingRequests}

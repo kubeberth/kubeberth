@@ -145,6 +145,18 @@ export const ApprovalsView: React.FC<Props> = ({
     return ()=>{requestLoad.current++};
   }, [selectedClusterId, tab]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showNotifierModal) setShowNotifierModal(false);
+      else if (approveTarget) setApproveTarget(null);
+      else if (rejectTarget) setRejectTarget(null);
+      else if (auditTarget) setAuditTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showNotifierModal, approveTarget, rejectTarget, auditTarget]);
+
   const openApprove = async (rq: ResourceRequest) => {
     setApproveTarget(rq);
     setErrMsg('');

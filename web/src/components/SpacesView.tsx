@@ -161,7 +161,7 @@ export const SpacesView: React.FC<Props> = ({
     const key = space.environment || space.clusterEnv || 'dev';
     return environmentChoices.find(([k]) => k === key)?.[1] || key;
   };
-  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (name || id || '—');
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
 
   // Space Settings editor

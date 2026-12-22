@@ -53,7 +53,7 @@ function formatSecretMapText(m?: Record<string, string>): string {
 export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onRefreshGlobal, canExecute }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
-  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (name || id || '—');
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
   const [tracks, setTracks] = useState<ReleaseTrack[]>([]);
   const [trackError,setTrackError]=useState(false);
   const [loading, setLoading] = useState(true);

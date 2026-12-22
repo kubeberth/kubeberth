@@ -171,7 +171,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const needsGrant = myGrants.length > 0 || !!portalData?.mySpaces.length;
   const sampleSpaceName = portalData?.mySpaces?.[0]?.name || 'my-app';
   const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<邀请码>'} --username ${portalData?.user?.username || 'alice'} --space ${sampleSpaceName}`;
-  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (name || id || '—');
+  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
   return (
     <div className="min-h-screen kb-portal text-slate-900 dark:text-zinc-100 flex flex-col">

@@ -71,19 +71,35 @@ export const TeamsAccessView: React.FC<Props> = ({
   const roleLabel = (role: string) => zh ? roles[role] || role : role.toUpperCase();
   const teamDisplayName = (name?: string, id?: string) => {
     if (zh && (name === 'Default Team' || (!name && id === 'default'))) return '默认团队';
+    if (!zh && (name === '默认团队' || (!name && id === 'default'))) return 'Default Team';
     return name || id || '—';
   };
   const teamDisplayDesc = (desc?: string) => {
     if (zh && desc && /^Built-in default team/i.test(desc)) {
       return '系统内置默认团队，用于成员分组、资源配额管理与审批联系。';
     }
+    if (!zh && desc && /^系统内置默认团队/.test(desc)) {
+      return 'Built-in default team for member grouping, resource quotas and approvals.';
+    }
     return desc;
   };
+  const approverNameDisplay = (name?: string) => {
+    if (zh && name === 'Platform Admin') return '平台管理员';
+    if (!zh && name === '平台管理员') return 'Platform Admin';
+    return name || '';
+  };
+  const approverContactDisplay = (contact?: string) => {
+    if (zh && contact && /^Contact platform administrator/i.test(contact)) {
+      return '请在控制台联系平台管理员';
+    }
+    if (!zh && contact && /^请在控制台联系平台管理员/.test(contact)) {
+      return 'Contact platform administrator in KubeBerth Console';
+    }
+    return contact || '';
+  };
   const approverDisplay = (name?: string, contact?: string) => {
-    const cleanName = zh && name === 'Platform Admin' ? '平台管理员' : name || (zh ? '平台管理员' : 'Cluster admin');
-    const cleanContact = zh && contact && /^Contact platform administrator/i.test(contact)
-      ? '请在控制台联系平台管理员'
-      : contact;
+    const cleanName = approverNameDisplay(name) || (zh ? '平台管理员' : 'Cluster admin');
+    const cleanContact = approverContactDisplay(contact);
     return [cleanName, cleanContact].filter(Boolean).join(' · ');
   };
   const [tab, setTab] = useState<'access' | 'members' | 'teams' | 'templates' | 'invites' | 'settings'>(
@@ -254,13 +270,28 @@ export const TeamsAccessView: React.FC<Props> = ({
     setShowTeamModal(true);
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingToken) setEditingToken(null);
+      else if (showIssueModal) setShowIssueModal(false);
+      else if (showMemberModal) setShowMemberModal(false);
+      else if (showTeamModal) setShowTeamModal(false);
+      else if (showInvModal) setShowInvModal(false);
+      else if (showTplModal) setShowTplModal(false);
+      else if (showCsvModal) setShowCsvModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingToken, showIssueModal, showMemberModal, showTeamModal, showInvModal, showTplModal, showCsvModal]);
+
   const openEditTeam = (tm: Team) => {
     setEditTeamId(tm.id);
     setTeamForm({
-      name: tm.name,
-      description: tm.description || '',
-      approverName: tm.approverName || '',
-      approverContact: tm.approverContact || '',
+      name: teamDisplayName(tm.name, tm.id),
+      description: teamDisplayDesc(tm.description) || '',
+      approverName: approverNameDisplay(tm.approverName),
+      approverContact: approverContactDisplay(tm.approverContact),
       cpuLimit: tm.quota?.cpuLimit || '',
       memoryLimit: tm.quota?.memoryLimit || '',
       storageLimit: tm.quota?.storageLimit || '',
@@ -1482,51 +1513,64 @@ export const TeamsAccessView: React.FC<Props> = ({
       {/* Team Modal */}
       {showTeamModal && (
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveTeam} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
+          <form onSubmit={handleSaveTeam} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{editTeamId ? t.common.edit : t.teams.createTeam}</h3>
-              <button type="button" onClick={() => setShowTeamModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {editTeamId ? (zh ? '编辑团队配置' : 'Edit Team') : t.teams.createTeam}
+              </h3>
+              <button type="button" aria-label={t.common.close} onClick={() => setShowTeamModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-400/20 rounded-xl p-2.5">{errMsg}</div>}
             <div>
-              <label className="kb-label">{t.common.team}</label>
-              <input required value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} className="kb-input" />
+              <label className="kb-label">{zh ? '团队名称' : 'Team Name'}</label>
+              <input required value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} className="kb-input" placeholder={zh ? '例如：订单研发组' : 'e.g. Payments Team'} />
             </div>
             <div>
               <label className="kb-label">{t.spaces.fieldDesc}</label>
-              <input value={teamForm.description} onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })} className="kb-input" />
+              <textarea
+                rows={2}
+                value={teamForm.description}
+                onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })}
+                className="kb-input resize-none leading-relaxed"
+                placeholder={zh ? '简短说明该团队负责的业务范围或用途' : 'Briefly describe this team'}
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="kb-label">{t.teams.approverName}</label>
-                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder={zh ? '管理员' : 'Admin'} />
+                <input value={teamForm.approverName} onChange={(e) => setTeamForm({ ...teamForm, approverName: e.target.value })} className="kb-input" placeholder={zh ? '例如：张工（平台管理员）' : 'Admin'} />
               </div>
               <div>
                 <label className="kb-label">{t.teams.approverContact}</label>
                 <input value={teamForm.approverContact} onChange={(e) => setTeamForm({ ...teamForm, approverContact: e.target.value })} className="kb-input" placeholder={t.teams.approverContactPh} />
               </div>
             </div>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
+            <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
               {zh ? '提示：审批联系人仅用于待审批时告知开发者联系谁；实际点击批准的权限由成员角色（管理员 / 运维 / 团队负责人）控制。' : 'Note: approver contact is displayed to developers when requests wait for review. Actual approval rights depend on member roles.'}
             </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaCpu}</label>
-                <input value={teamForm.cpuLimit} onChange={(e) => setTeamForm({ ...teamForm, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+            <div className="pt-1 border-t border-slate-100 dark:border-white/10 space-y-2.5">
+              <div className="text-xs font-medium text-slate-600 dark:text-zinc-300">
+                {zh ? '团队资源配额上限' : 'Team Resource Quota Limits'}
               </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
-                <input value={teamForm.memoryLimit} onChange={(e) => setTeamForm({ ...teamForm, memoryLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
-                <input value={teamForm.storageLimit} onChange={(e) => setTeamForm({ ...teamForm, storageLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaPods}</label>
-                <input type="number" value={teamForm.maxPods} onChange={(e) => setTeamForm({ ...teamForm, maxPods: Number(e.target.value) || 0 })} className="kb-input kb-mono" />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="kb-label">{zh ? 'CPU 上限（核）' : t.spaces.fieldQuotaCpu}</label>
+                  <input value={teamForm.cpuLimit} onChange={(e) => setTeamForm({ ...teamForm, cpuLimit: e.target.value })} className="kb-input kb-mono" placeholder="16" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
+                  <input value={teamForm.memoryLimit} onChange={(e) => setTeamForm({ ...teamForm, memoryLimit: e.target.value })} className="kb-input kb-mono" placeholder="32Gi" />
+                </div>
+                <div>
+                  <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
+                  <input value={teamForm.storageLimit} onChange={(e) => setTeamForm({ ...teamForm, storageLimit: e.target.value })} className="kb-input kb-mono" placeholder="200Gi" />
+                </div>
+                <div>
+                  <label className="kb-label">{zh ? '实例数上限（Pod）' : t.spaces.fieldQuotaPods}</label>
+                  <input type="number" min={0} value={teamForm.maxPods} onChange={(e) => setTeamForm({ ...teamForm, maxPods: Number(e.target.value) || 0 })} className="kb-input kb-mono" placeholder="100" />
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1542,7 +1586,9 @@ export const TeamsAccessView: React.FC<Props> = ({
         <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form onSubmit={handleCreateMember} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">{editMemberId ? t.common.edit : t.teams.createMember}</h3>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {editMemberId ? (zh ? '编辑成员' : 'Edit Member') : t.teams.createMember}
+              </h3>
               <button type="button" onClick={() => setShowMemberModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -1627,7 +1673,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 >
                   <option value="">{zh ? '请选择成员' : 'Select a member'}</option>
                   {activeMembers.map(m => (
-                    <option key={m.id} value={m.id}>{m.displayName || m.username} (@{m.username}) · {m.teamName || m.teamId}</option>
+                    <option key={m.id} value={m.id}>{m.displayName || m.username} (@{m.username}) · {teamDisplayName(m.teamName, m.teamId)}</option>
                   ))}
                 </select>
               </div>

@@ -38,10 +38,10 @@ func (p *LocalAuthProvider) EnsureDefaults(ctx context.Context, defaultUser, def
 	if _, err := p.store.GetTeam(ctx, defaultTeamID); err != nil {
 		_ = p.store.CreateTeam(ctx, &store.Team{
 			ID:              defaultTeamID,
-			Name:            "Default Team",
-			Description:     "Built-in default team for member grouping, resource quotas and approvals",
-			ApproverName:    "Platform Admin",
-			ApproverContact: "Contact platform administrator in KubeBerth Console",
+			Name:            "默认团队",
+			Description:     "系统内置默认团队，用于成员分组、资源配额管理与审批联系。",
+			ApproverName:    "平台管理员",
+			ApproverContact: "请在控制台联系平台管理员",
 			Quota: store.ResourceQuotaSpec{
 				CPULimit:     "16",
 				MemoryLimit:  "32Gi",

@@ -20,7 +20,6 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
-  Store,
   Users,
   X,
 } from 'lucide-react';
@@ -152,10 +151,9 @@ export const CommandPalette: React.FC<{
   spaces: Space[];
   pendingRequests: ResourceRequest[];
   globalAdmin: boolean;
-  marketEnabled: boolean;
   onNavigate: (tab: string) => void;
   onSelectSpace: (spaceId: string) => void;
-}> = ({ open, onClose, spaces, pendingRequests, globalAdmin, marketEnabled, onNavigate, onSelectSpace }) => {
+}> = ({ open, onClose, spaces, pendingRequests, globalAdmin, onNavigate, onSelectSpace }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
@@ -184,7 +182,6 @@ export const CommandPalette: React.FC<{
       { id: 'nav-teams', group: t.nav.infraSection, title: t.nav.teams, tab: 'teams', icon: <Users className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-clusters', group: t.nav.infraSection, title: t.nav.clusters, tab: 'clusters', icon: <Server className="w-4 h-4 text-emerald-500" /> },
       { id: 'nav-pools', group: t.nav.infraSection, title: t.nav.pools, tab: 'pools', icon: <Database className="w-4 h-4 text-cyan-500" /> },
-      ...(marketEnabled ? [{ id: 'nav-market', group: t.nav.infraSection, title: lang === 'zh' ? '应用市场' : 'App Market', tab: 'market', icon: <Store className="w-4 h-4 text-indigo-500" /> }] : []),
       { id: 'nav-plugins', group: t.nav.infraSection, title: t.nav.plugins, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
       { id: 'nav-audit', group: t.nav.infraSection, title: lang === 'zh' ? '操作审计' : 'Audit log', tab: 'audit', icon: <ShieldCheck className="w-4 h-4 text-slate-500" /> },
     ];
@@ -255,7 +252,7 @@ export const CommandPalette: React.FC<{
     return list.filter(
       (x) => x.title.toLowerCase().includes(q) || (x.subtitle && x.subtitle.toLowerCase().includes(q)) || x.group.toLowerCase().includes(q)
     );
-  }, [query, spaces, pendingRequests, theme, lang, t, globalAdmin, marketEnabled, onNavigate, onSelectSpace, onClose]);
+  }, [query, spaces, pendingRequests, theme, lang, t, globalAdmin, onNavigate, onSelectSpace, onClose]);
 
   useEffect(() => {
     setActiveIdx(0);

@@ -61,7 +61,7 @@ export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) 
   {report && <>
    <div className="kb-usage-controls">
     <span>{tr('清单采集完成', 'Inventory collected')}: {stamp(report.sampledAt)}</span>
-    <label className="space-y-1">{tr('汇总方式', 'Group by')}<select value={group} onChange={e => setGroup(e.target.value as typeof group)} className="block rounded-lg border border-slate-300 bg-white p-2 text-sm text-slate-900 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100 focus:ring-2 focus:ring-indigo-500">
+    <label className="gap-2">{tr('汇总方式', 'Group by')}<select value={group} onChange={e => setGroup(e.target.value as typeof group)} className="block min-w-[11rem] pr-8 whitespace-nowrap rounded-lg border border-slate-300 bg-white p-2 text-sm text-slate-900 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100 focus:ring-2 focus:ring-indigo-500">
      <option value="space">{tr('空间', 'Space')}</option><option value="team">{tr('团队', 'Team')}</option><option value="member">{tr('负责人（空间归属）', 'Owner (space attribution)')}</option>
     </select></label>
    </div>
