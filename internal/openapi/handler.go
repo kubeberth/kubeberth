@@ -13,6 +13,7 @@ import (
 	"github.com/kubeberth/kubeberth/internal/capture"
 	"github.com/kubeberth/kubeberth/internal/events"
 	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/helm"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -188,6 +189,9 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 				pluginTools = append(pluginTools, p.AITools...)
 			}
 		}
+	}
+	if installs, err := h.store.ListMarketInstalls(r.Context(), ""); err == nil {
+		pluginTools = append(pluginTools, helm.CollectInstalledAITools(installs, tc.Space.ID)...)
 	}
 
 	approverName, approverContact := approverInfo(tc.Team)

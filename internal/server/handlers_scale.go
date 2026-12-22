@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/ext"
+	"github.com/kubeberth/kubeberth/internal/helm"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/openapi"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -1223,6 +1224,9 @@ func (s *Server) issueAccessPackForMember(
 				pluginTools = append(pluginTools, p.AITools...)
 			}
 		}
+	}
+	if installs, err := s.store.ListMarketInstalls(r.Context(), ""); err == nil {
+		pluginTools = append(pluginTools, helm.CollectInstalledAITools(installs, space.ID)...)
 	}
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
 	skillCtx := openapi.SkillContext{

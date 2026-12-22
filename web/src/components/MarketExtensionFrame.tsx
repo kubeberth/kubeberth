@@ -65,8 +65,8 @@ export function MarketExtensionFrame({ install, pageIdx, heightClass = 'h-[680px
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <a href="#/market" className="kb-btn-secondary py-1 px-2.5 text-xs">
-            {zh ? '管理扩展' : 'Manage'}
+          <a href="#/plugins" className="kb-btn-secondary py-1 px-2.5 text-xs">
+            {zh ? '管理插件' : 'Manage'}
           </a>
           <button
             type="button"

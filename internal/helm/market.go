@@ -7,8 +7,10 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/kubeberth/kubeberth/internal/store"
 	"go.yaml.in/yaml/v3"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -452,6 +455,35 @@ func ResolveMarketExtensionPages(raw json.RawMessage, releaseName string) ([]Mar
 		pages = append(pages, p)
 	}
 	return pages, strings.TrimSpace(ext.Spec.DisplayName), nil
+}
+
+// CollectInstalledAITools surfaces AI tool declarations from enabled installed
+// extensions whose scope is global or matches the developer's current space.
+func CollectInstalledAITools(installs []*store.MarketInstall, spaceID string) []store.PluginAITool {
+	var out []store.PluginAITool
+	for _, inst := range installs {
+		if inst == nil || !inst.ExtensionEnabled || inst.Status != "installed" || len(inst.Extension) == 0 {
+			continue
+		}
+		var ext MarketExtension
+		if err := json.Unmarshal(inst.Extension, &ext); err != nil || ext.Spec.AITools == nil {
+			continue
+		}
+		if ext.Spec.Scope != "global" && inst.SpaceID != spaceID {
+			continue
+		}
+		desc := strings.TrimSpace(ext.Spec.AITools.Description)
+		if desc == "" {
+			desc = fmt.Sprintf("Extension %s (%s) OpenAPI tools", inst.DisplayName, inst.ReleaseName)
+		}
+		out = append(out, store.PluginAITool{
+			Name:        inst.DisplayName + " (" + inst.ReleaseName + ")",
+			Method:      "GET",
+			Path:        fmt.Sprintf("/api/v1/market/installs/%s/ui/0%s", url.PathEscape(inst.ID), ext.Spec.AITools.OpenAPIPath),
+			Description: desc,
+		})
+	}
+	return out
 }
 
 var marketPath = regexp.MustCompile(`^/[a-zA-Z0-9_./~-]*$`)

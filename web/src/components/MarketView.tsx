@@ -1,10 +1,10 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, Boxes, Building2, Check, ChevronRight, CircleAlert, Download, ExternalLink, Eye,
-  FileArchive, FolderOpen, Globe, Layers3, Package, Plus, Power, RefreshCw, Rocket, Search,
-  Settings, SquareStack, Trash2, Upload, Users, X,
+  FileArchive, FolderOpen, Globe, Layers3, Package, Plus, Power, Puzzle, RefreshCw, Rocket, Search,
+  Send, Settings, SquareStack, Trash2, Upload, Users, X,
 } from 'lucide-react';
-import type { Identity, Space, Team } from '../api';
+import { api, Identity, Plugin, Space, Team } from '../api';
 import { useI18n } from '../i18n';
 import {
   market, MarketInstall, MarketPreview, MarketSource, MarketStatus, MarketVersion,
@@ -18,6 +18,7 @@ interface Props {
   user: Identity;
   teams: Team[];
   spaces: Space[];
+  plugins?: Plugin[];
   selectedClusterId: string;
   onRefreshGlobal?: () => void;
 }
@@ -99,10 +100,11 @@ type StoreEntry =
 type Overlay =
   | 'sources'
   | 'upload'
+  | 'register-integration'
   | { version: MarketVersion; panel: Panel }
   | { remoteInstall: RemoteCatalogItem; versions: RemoteCatalogItem[] };
 
-export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGlobal }: Props) {
+export function MarketView({ user, teams, spaces, plugins = [], selectedClusterId, onRefreshGlobal }: Props) {
   const t = useText();
   const [section, setSection] = useState<Section>('store');
   const [versions, setVersions] = useState<MarketVersion[]>([]);
@@ -119,6 +121,7 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
   const [overlay, setOverlay] = useState<Overlay>();
   const [message, setMessage] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [testingId, setTestingId] = useState('');
   const request = useRef<AbortController>();
 
   const loadAll = useCallback(async () => {
@@ -285,44 +288,57 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
     }
   };
 
-  const searchHint = t('搜索应用或插件名称', 'Search apps or plugins');
+  const platformIntegrations = useMemo(
+    () => plugins.filter(p => p.config?.installMode !== 'k8s-manifest'),
+    [plugins]
+  );
+  const visibleIntegrations = platformIntegrations.filter(p =>
+    [p.displayName, p.name, p.type, p.description, p.endpoint].join(' ').toLowerCase().includes(q)
+  );
+  const installedTotal = installs.length + platformIntegrations.length;
+  const searchHint = t('搜索扩展插件或外部集成', 'Search extension plugins or integrations');
   const hasLocalApps = versions.some(v => v.status === 'published');
 
   return (
     <div className="kb-market">
       <header className="mk-bar">
         <div>
-          <h1 className="font-bold">{t('应用市场', 'App Market')}</h1>
-          <p>{t('浏览并一键安装应用和扩展插件，支持第三方 Helm 仓库与本地包。',
-            'Browse and install apps and UI extensions from Helm repositories or local .tgz packages.')}</p>
+          <h1 className="font-bold">{t('插件中心', 'Plugin Center')}</h1>
+          <p>{t('为 KubeBerth 安装可独立扩展的平台插件（自定义页面 / AI 工具）及审批通知集成；网关、镜像仓等集群级组件请前往「集群管理 → 集群组件」。',
+            'Install standalone platform extensions (UI slots / AI tools) and notification webhooks. Manage cluster gateways and operators under Clusters.')}</p>
         </div>
         <div className="mk-actions">
           <button className="kb-btn-secondary" onClick={() => setOverlay('sources')}>
             <Settings size={16} />
-            {t('应用源', 'Sources')}
+            {t('插件源', 'Sources')}
             {enabledSources.length > 0 && <span className="mk-count">{enabledSources.length}</span>}
           </button>
+          {admin && (
+            <button className="kb-btn-secondary" onClick={() => setOverlay('register-integration')}>
+              <Puzzle size={16} /> {t('注册通知 / 集成', 'Add Integration')}
+            </button>
+          )}
           {canCreate && (
             <button className="kb-btn-primary" onClick={() => setOverlay('upload')}>
-              <Plus size={17} /> {t('上传 / 打包', 'Upload / Package')}
+              <Plus size={17} /> {t('安装本地插件', 'Install Local .tgz')}
             </button>
           )}
         </div>
       </header>
 
-      {/* Clean 2-tab primary navigation (drafts tab only appears when drafts/submissions exist) */}
+      {/* Clean 2-tab Route A Plugin Center navigation */}
       <div className="kb-section-tabs">
         <button aria-pressed={section === 'store'} onClick={() => { setSection('store'); setMessage(''); }}>
-          {t('全部应用', 'All Apps')}
+          {t('扩展插件', 'Extension Catalog')}
           {storeEntries.length > 0 && <span className="mk-count">{storeEntries.length}</span>}
         </button>
         <button aria-pressed={section === 'installed'} onClick={() => { setSection('installed'); setMessage(''); }}>
-          {t('已安装', 'Installed')}
-          {installs.length > 0 && <span className="mk-count">{installs.length}</span>}
+          {t('已安装与集成', 'Installed & Integrations')}
+          {installedTotal > 0 && <span className="mk-count">{installedTotal}</span>}
         </button>
         {draftVersions.length > 0 && (
           <button aria-pressed={section === 'drafts'} onClick={() => { setSection('drafts'); setMessage(''); }}>
-            {t('待审核 / 草稿', 'Drafts & Review')}
+            {t('本地草稿', 'Drafts')}
             <span className="mk-count">{draftVersions.length}</span>
           </button>
         )}
@@ -418,71 +434,140 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
         )
       )}
 
-      {/* Tab 2: Installed Apps & Mounted Extensions */}
+      {/* Tab 2: Installed Extensions & Platform Integrations */}
       {section === 'installed' && (
-        visibleInstalls.length === 0 ? (
+        visibleInstalls.length === 0 && visibleIntegrations.length === 0 ? (
           <div className="kb-card mk-empty">
             <span className="mk-symbol"><Rocket /></span>
-            <h2>{t('还没有已安装的应用', 'No apps installed yet')}</h2>
-            <p>{t('在「全部应用」中点击任意应用的「安装」，或点右上角「上传 / 打包」直接安装本地插件包。',
-              'Click Install on any app in All Apps, or upload a local .tgz package from the top right.')}</p>
+            <h2>{t('还没有已安装的扩展插件或集成', 'No extensions or integrations installed yet')}</h2>
+            <p>{t('在「扩展插件」中一键安装外部源插件，点「安装本地插件」上传 .tgz，或点「注册通知 / 集成」配置飞书、钉钉审批通知。',
+              'Install an extension from the catalog, upload a local .tgz, or register a webhook integration.')}</p>
           </div>
         ) : (
-          <section className="kb-card mk-rows" aria-label={t('已安装应用', 'Installed apps')}>
-            {visibleInstalls.map(inst => {
-              const sidebarIdx = (inst.pages || []).findIndex(p => p.slot === 'sidebar');
-              const spaceTabCount = (inst.pages || []).filter(p => p.slot === 'space-tab').length;
-              const hasPages = (inst.pages?.length || 0) > 0;
-              return (
-                <article key={inst.id} className="mk-row">
-                  <div>
-                    <strong>{inst.displayName} <code>v{inst.chartVersion}</code></strong>
-                    <p>Release <code>{inst.releaseName}</code> · ns/<code>{inst.namespace}</code>{inst.sourceName ? ` · ${inst.sourceName}` : ''}</p>
-                  </div>
-                  <div>
-                    <span className={'mk-status ' + (inst.extensionEnabled ? 'published' : 'draft')}>
-                      {hasPages
-                        ? inst.extensionEnabled ? t('扩展页面已挂载', 'UI Active') : t('扩展页面已停用', 'UI Disabled')
-                        : t('运行中', 'Installed')}
-                    </span>
-                    <p>
-                      {sidebarIdx >= 0 && <span>{t('侧边栏入口', 'Sidebar')} · </span>}
-                      {spaceTabCount > 0 && <span>{t(`${spaceTabCount} 个空间标签页`, `${spaceTabCount} space tab(s)`)} · </span>}
-                      {formatTime(inst.updatedAt)}
-                    </p>
-                  </div>
-                  <div className="mk-actions">
-                    {inst.extensionEnabled && sidebarIdx >= 0 && (
-                      <a href={`#/market-ext:${inst.id}:${sidebarIdx}`} className="kb-btn-primary py-1 px-2.5 text-xs">
-                        <ExternalLink size={14} /> {t('打开页面', 'Open UI')}
-                      </a>
-                    )}
-                    {inst.extensionEnabled && spaceTabCount > 0 && (
-                      <a href={`#/spaces/${inst.spaceId}`} className="kb-btn-secondary py-1 px-2.5 text-xs">
-                        <FolderOpen size={14} /> {t('进入空间', 'Open Space')}
-                      </a>
-                    )}
-                    {hasPages && (
-                      <button
-                        disabled={busyId === inst.id}
-                        className="kb-btn-secondary py-1 px-2.5 text-xs"
-                        onClick={() => toggleExtensionUI(inst)}
-                      >
-                        <Power size={14} /> {inst.extensionEnabled ? t('停用页面', 'Disable UI') : t('启用页面', 'Enable UI')}
-                      </button>
-                    )}
-                    <button
-                      disabled={busyId === inst.id}
-                      className="kb-btn-danger py-1 px-2.5 text-xs"
-                      onClick={() => uninstallApp(inst)}
-                    >
-                      <Trash2 size={14} /> {t('卸载', 'Uninstall')}
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </section>
+          <div className="mk-stack">
+            {visibleInstalls.length > 0 && (
+              <section className="kb-card mk-rows" aria-label={t('已安装扩展插件', 'Installed extensions')}>
+                {visibleInstalls.map(inst => {
+                  const sidebarIdx = (inst.pages || []).findIndex(p => p.slot === 'sidebar');
+                  const spaceTabCount = (inst.pages || []).filter(p => p.slot === 'space-tab').length;
+                  const hasPages = (inst.pages?.length || 0) > 0;
+                  return (
+                    <article key={inst.id} className="mk-row">
+                      <div>
+                        <strong>{inst.displayName} <code>v{inst.chartVersion}</code></strong>
+                        <p>Release <code>{inst.releaseName}</code> · ns/<code>{inst.namespace}</code>{inst.sourceName ? ` · ${inst.sourceName}` : ''}</p>
+                      </div>
+                      <div>
+                        <span className={'mk-status ' + (inst.extensionEnabled ? 'published' : 'draft')}>
+                          {hasPages
+                            ? inst.extensionEnabled ? t('扩展页面已挂载', 'UI Active') : t('扩展页面已停用', 'UI Disabled')
+                            : t('运行中', 'Installed')}
+                        </span>
+                        <p>
+                          {sidebarIdx >= 0 && <span>{t('侧边栏入口', 'Sidebar')} · </span>}
+                          {spaceTabCount > 0 && <span>{t(`${spaceTabCount} 个空间标签页`, `${spaceTabCount} space tab(s)`)} · </span>}
+                          {formatTime(inst.updatedAt)}
+                        </p>
+                      </div>
+                      <div className="mk-actions">
+                        {inst.extensionEnabled && sidebarIdx >= 0 && (
+                          <a href={`#/market-ext:${inst.id}:${sidebarIdx}`} className="kb-btn-primary py-1 px-2.5 text-xs">
+                            <ExternalLink size={14} /> {t('打开页面', 'Open UI')}
+                          </a>
+                        )}
+                        {inst.extensionEnabled && spaceTabCount > 0 && (
+                          <a href={`#/spaces/${inst.spaceId}`} className="kb-btn-secondary py-1 px-2.5 text-xs">
+                            <FolderOpen size={14} /> {t('进入空间', 'Open Space')}
+                          </a>
+                        )}
+                        {hasPages && (
+                          <button
+                            disabled={busyId === inst.id}
+                            className="kb-btn-secondary py-1 px-2.5 text-xs"
+                            onClick={() => toggleExtensionUI(inst)}
+                          >
+                            <Power size={14} /> {inst.extensionEnabled ? t('停用页面', 'Disable UI') : t('启用页面', 'Enable UI')}
+                          </button>
+                        )}
+                        <button
+                          disabled={busyId === inst.id}
+                          className="kb-btn-danger py-1 px-2.5 text-xs"
+                          onClick={() => uninstallApp(inst)}
+                        >
+                          <Trash2 size={14} /> {t('卸载', 'Uninstall')}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </section>
+            )}
+
+            {visibleIntegrations.length > 0 && (
+              <section className="kb-card p-5 space-y-3" aria-label={t('通知与外部集成', 'Webhooks and integrations')}>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Puzzle size={16} className="text-indigo-500" />
+                  {t('通知渠道与外部集成', 'Notification Webhooks & External Integrations')}
+                </h2>
+                <div className="divide-y divide-slate-100 dark:divide-white/5">
+                  {visibleIntegrations.map(pl => (
+                    <div key={pl.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <strong className="text-sm text-slate-900 dark:text-white">{pl.displayName}</strong>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 kb-mono">{pl.type}</span>
+                          <span className={'mk-status ' + (pl.enabled ? 'published' : 'draft')}>
+                            {pl.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
+                          </span>
+                        </div>
+                        <p className="mk-muted mt-0.5">{pl.description || pl.endpoint}</p>
+                      </div>
+                      <div className="mk-actions">
+                        {pl.type === 'approval-notifier' && (
+                          <button
+                            disabled={testingId === pl.id}
+                            className="kb-btn-secondary py-1 px-2.5 text-xs"
+                            onClick={async () => {
+                              setTestingId(pl.id);
+                              try {
+                                const r = await api.testPlugin(pl.id);
+                                setMessage(r.ok
+                                  ? `${pl.displayName} · ${t('测试发送成功', 'Webhook test passed')} (HTTP ${r.statusCode})`
+                                  : `${pl.displayName} · ${t('测试失败', 'Test failed')} (${r.error || r.statusCode})`);
+                              } finally {
+                                setTestingId('');
+                              }
+                            }}
+                          >
+                            <Send size={13} /> {t('测试通知', 'Test')}
+                          </button>
+                        )}
+                        <button
+                          className="kb-btn-secondary py-1 px-2.5 text-xs"
+                          onClick={async () => {
+                            await api.updatePlugin(pl.id, { enabled: !pl.enabled });
+                            onRefreshGlobal?.();
+                          }}
+                        >
+                          {pl.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}
+                        </button>
+                        <button
+                          className="kb-btn-danger py-1 px-2.5 text-xs"
+                          onClick={async () => {
+                            if (!window.confirm(t(`确定移除集成 ${pl.displayName}？`, `Remove integration ${pl.displayName}?`))) return;
+                            await api.deletePlugin(pl.id);
+                            onRefreshGlobal?.();
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         )
       )}
 
@@ -533,6 +618,19 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
         />
       )}
 
+      {/* Modal: Register Platform Webhook / External Service Integration */}
+      {overlay === 'register-integration' && (
+        <RegisterIntegrationModal
+          close={close}
+          onCreated={() => {
+            close();
+            setSection('installed');
+            setMessage(t('已注册外部集成。', 'Integration registered.'));
+            onRefreshGlobal?.();
+          }}
+        />
+      )}
+
       {/* Modal: 1-Click Install from External Helm Source */}
       {overlay && typeof overlay === 'object' && 'remoteInstall' in overlay && (
         <RemoteInstallModal
@@ -559,6 +657,88 @@ export function MarketView({ user, teams, spaces, selectedClusterId, onRefreshGl
         />
       )}
     </div>
+  );
+}
+
+function RegisterIntegrationModal({ close, onCreated }: { close: () => void; onCreated: () => void }) {
+  const t = useText();
+  const [name, setName] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [type, setType] = useState('approval-notifier');
+  const [displayTier, setDisplayTier] = useState('infrastructure');
+  const [endpoint, setEndpoint] = useState('');
+  const [description, setDescription] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const uiSlots = displayTier === 'global' ? ['sidebar'] : displayTier === 'space' ? ['space-tab'] : [];
+      await api.createPlugin({ name: name.trim(), displayName: displayName.trim(), type, displayTier, endpoint: endpoint.trim(), description: description.trim(), uiSlots, enabled: true });
+      onCreated();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={t('注册通知渠道 / 外部集成', 'Register Webhook or External Integration')} close={close} busy={busy}>
+      <form onSubmit={submit}>
+        <fieldset disabled={busy} className="mk-stack">
+          <p className="mk-muted">{t('接入飞书/钉钉/企业微信审批通知 Webhook，或将已部署的外部服务页面挂载到 KubeBerth。',
+            'Connect approval notification webhooks (Lark/DingTalk/WeCom) or link an existing external service page.')}</p>
+          <div className="mk-cols">
+            <label>
+              <span className="kb-label">{t('标识 ID', 'Plugin ID')}</span>
+              <input required className="kb-input kb-mono" value={name} onChange={e => setName(e.target.value)} placeholder="feishu-bot" />
+            </label>
+            <label>
+              <span className="kb-label">{t('显示名称', 'Display name')}</span>
+              <input required className="kb-input" value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder={t('飞书审批通知', 'Lark Notifier')} />
+            </label>
+          </div>
+          <div className="mk-cols">
+            <label>
+              <span className="kb-label">{t('类型', 'Type')}</span>
+              <select className="kb-input" value={type} onChange={e => setType(e.target.value)}>
+                <option value="approval-notifier">{t('审批通知 Webhook', 'Approval Notifier')}</option>
+                <option value="proxy-guardrail">{t('代理拦截钩子', 'Proxy Guardrail')}</option>
+                <option value="pipeline-provider">{t('外部流水线', 'Pipeline Service')}</option>
+                <option value="ui-page">{t('外部扩展页面', 'External UI Page')}</option>
+              </select>
+            </label>
+            <label>
+              <span className="kb-label">{t('展示位置', 'Placement')}</span>
+              <select className="kb-input" value={displayTier} onChange={e => setDisplayTier(e.target.value)}>
+                <option value="infrastructure">{t('后台能力（无页面）', 'Background (no page)')}</option>
+                <option value="global">{t('左侧导航全局页', 'Sidebar page')}</option>
+                <option value="space">{t('项目空间标签页', 'Space tab')}</option>
+              </select>
+            </label>
+          </div>
+          <label>
+            <span className="kb-label">{t('Webhook / 服务 URL', 'Endpoint URL')}</span>
+            <input required className="kb-input kb-mono text-xs" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+          </label>
+          <label>
+            <span className="kb-label">{t('说明（选填）', 'Description (optional)')}</span>
+            <input className="kb-input" value={description} onChange={e => setDescription(e.target.value)} />
+          </label>
+          {error && <Notice error>{error}</Notice>}
+          <div className="mk-actions">
+            <button type="button" className="kb-btn-secondary" onClick={close}>{t('取消', 'Cancel')}</button>
+            <button type="submit" className="kb-btn-primary" disabled={!name.trim() || !displayName.trim() || !endpoint.trim()}>
+              {busy ? t('保存中…', 'Saving…') : t('保存并启用', 'Save & Enable')}
+            </button>
+          </div>
+        </fieldset>
+      </form>
+    </Modal>
   );
 }
 
