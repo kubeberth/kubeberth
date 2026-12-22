@@ -5,7 +5,7 @@ set -eu
 
 REPO="${KUBEBERTH_REPO:-kubeberth/kubeberth}"
 # The beta is deliberately pinned. An explicit "latest" still means a stable release.
-VERSION="${KUBEBERTH_VERSION:-v0.1.0-beta.2}"
+VERSION="${KUBEBERTH_VERSION:-v0.1.0-beta.3}"
 INSTALL_DIR="${KUBEBERTH_INSTALL_DIR:-/usr/local/bin}"
 RELEASE_BASE="${KUBEBERTH_RELEASE_BASE:-}"
 GH_PROXY="${GH_PROXY:-}"

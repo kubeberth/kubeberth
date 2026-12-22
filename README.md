@@ -1,10 +1,10 @@
 # KubeBerth
 
-[0.1 测试版 2 · v0.1.0-beta.2](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2)　建议先在独立开发环境试用。当前没有正式版。
+[0.1 测试版 3 · v0.1.0-beta.3](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.3)　建议先在独立开发环境试用。当前没有正式版。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
-开发者可以让 Codex 等 AI Agent 在指定空间部署应用、申请资源和检查结果，无需交出集群管理员权限。团队可审批生产发布，追溯经 KubeBerth 执行的变更。
+开发者可以让 Cursor、Claude Code、Codex 等 AI Agent 在指定空间部署应用、本机自测、按规申请资源，无需交出集群管理员权限。团队统一在控制台审批高危变更与生产发布，通过密钥保险箱保护明文，并追溯经 KubeBerth 执行的每一步操作。
 
 [官网](https://kubeberth.github.io/) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [国内安装](https://kubeberth.github.io/guide/china-install) · [生产应用](https://kubeberth.github.io/guide/production) · [English](#english)
 
@@ -12,20 +12,23 @@
 
 | 任务 | KubeBerth 怎么处理 | 如何确认结果 |
 | --- | --- | --- |
-| 开发者用 MCP 确认权限，通过受控的 kubectl 部署 | 按授权检查集群、命名空间、操作和工作负载限制 | 用受限身份查看实例，核对操作审计 |
-| Agent 需要一块数据盘 | 直接创建受限时返回申请路径。按配额及策略自动处理或交给人工审批 | 用申请编号查询卷名，挂载后确认绑定和服务响应 |
-| 团队准备上线 | 从开发空间创建版本，检查差异、测试验收，再申请生产发布 | 核对实际镜像、就绪副本和业务访问 |
-| 值班人员接手生产 | 在控制台预览滚动重启、调整副本或恢复范围，填写原因并按权限执行 | 对照审核人、操作结果和当前状态，验证实际服务 |
+| 开发者用 MCP 确认边界，通过受控的 kubectl 部署 | 按授权检查集群、命名空间、操作和工作负载限制；默认支持本地 `port-forward` 自测 | 用受限身份验证服务响应，核对操作审计 |
+| 应用需要大容量数据卷或公网访问 | 越权直建被 403 拦截并返回申请路径；按配额与策略自动放行或转交人工审批 | 获批后查询原申请单，核实资源状态再继续部署 |
+| 应用需要数据库密码或 API Key | 通过密钥保险箱盲引用字段名，AI 无法读取任何明文值 | 在空间「密钥保险箱」核对键名与掩码状态 |
+| 团队准备上线 | 从开发空间创建不可变版本，检查差异、测试验收，再申请生产审批发布 | 核对固定摘要镜像、就绪副本和业务访问 |
+| 值班人员接手生产 | 生产空间默认禁止 AI 直写；运维预览重启、扩缩容或配置恢复范围后按原因执行 | 对照审核人、快照范围和当前状态，验证业务与原卷数据 |
 
-在开发空间，若单次自动审批上限是 10 GiB，且配额充足、存储可供应，申请 5 GiB 可由策略自动处理，20 GiB 则需要审核。审批通过后，采用延迟绑定的卷可能仍在等第一个工作负载。工作台展示交付进度、待办与近期操作，申请容量、实际 CPU 和内存、采样覆盖率在资源管理里查看。
+### 部署交给 AI Agent，谁来批准上线？
 
-[![观看订单服务演练，副本就绪，服务为何中断？](https://kubeberth.github.io/media/orders.zh.webp)](https://kubeberth.github.io/experience#demo-film)
+团队共用一个 Kubernetes 集群。管理员在「集群管理 → 策略与访问设置」定好规则，开发者打开「我的开发环境」领取独立空间，复制 MCP 配置与启动提示词就能让 AI 开始工作。涉及大额存储、公网入口或生产上线时，申请自动流入「审批中心」；上线后即便遇到故障，运维也能只恢复工作负载与服务配置，不动数据库与存储卷数据。
 
-[观看中文演练 · 2:55](https://kubeberth.github.io/experience#demo-film) · [示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [路线图](./ROADMAP.md#路线图)
+[![观看 KubeBerth 演示：部署交给 AI Agent，谁来批准上线？](https://kubeberth.github.io/media/kubeberth-beta3.zh.webp)](https://kubeberth.github.io/experience#demo-film)
 
-视频使用 Beta 2 的开发构建，回放 Codex 申请存储、部署订单服务和团队恢复配置的过程。Beta 2 增加了 MCP 调用审计、授权轮换保护、测试就绪复核和生产服务验证记录。[版本说明](https://kubeberth.github.io/guide/changelog#beta-2) · [实机验证](https://kubeberth.github.io/guide/field-test)
+[看中文演示 · 2:08](https://kubeberth.github.io/experience#demo-film) · [体验发布审批](https://kubeberth.github.io/#demo) · [体验故障恢复](https://kubeberth.github.io/experience#walkthrough) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment)
 
-[模拟审批流程](https://kubeberth.github.io/#demo) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy)
+**Beta 3 重点更新**：统一控制台交互与 Route A「工作区 / 平台与基础设施」信息架构；简化「策略与访问设置」与两步式 AI 接入包；内置离线 `envoy-gateway v0.1.1` 与 `local-registry v0.1.0` 集群组件，支持免外网直连 GitHub 部署；全新「插件中心」支持去中心化 Helm 源与本地 `.tgz` 上传；并在真实 k3s 集群完成从 AI 部署、护栏 403 拦截、审批建卷/路由、三环境发布到配置安全恢复的全链路闭环验证。
+
+[示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [申请资源与审批](https://kubeberth.github.io/guide/tri-color-approvals) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy) · [版本说明](https://kubeberth.github.io/guide/changelog#beta-3) · [实机验证](https://kubeberth.github.io/guide/field-test) · [路线图](./ROADMAP.md#路线图)
 
 ## 生产保护与恢复范围
 
@@ -40,23 +43,23 @@
 
 KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认使用 SQLite，也支持 PostgreSQL 和 MySQL。发行版覆盖 Linux 和 macOS 的 AMD64、ARM64 架构。
 
-**已有团队邀请**的成员可以直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，MCP 配置需另行复制。命令行 `kubeberth login` 会在本地生成 kubeconfig、技能说明和 MCP 配置。接入文件请保存在版本控制之外。
+**已有团队邀请**的成员可以直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，在「我的开发空间与接入授权」卡片即可按两步复制 MCP 配置与 AI 启动提示词。命令行 `kubeberth login` 会在本地生成 kubeconfig、技能说明和 MCP 配置。接入文件请保存在版本控制之外。
 
 ### 管理员在本机试用
 
-下载 [CNB 国内测试版](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.2) 或 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.3)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 
 ```bash
-curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.2/install.sh -o install.sh &&
-(printf '%s  install.sh\n' 20b5f4d2cfd09c68613c6fcb5124f3eb6b32eecef3204cee23b418fd6ddaa403 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.3/install.sh -o install.sh &&
+(printf '%s  install.sh\n' 32b469ce4ec00ea4914a686188f28d3a2f29b1391345fd1695bf31f2575d8d3c | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.2 sh ./install.sh &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.3 sh ./install.sh &&
 "$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-示例固定安装 v0.1.0-beta.2。请先按[安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 PATH 中。
+示例固定安装 `v0.1.0-beta.3`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
 
 先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
 
@@ -87,26 +90,30 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 - 空间规则作用于受控接入路径；独立集群凭据需另行管理。严格工作负载规则下的更新方式、出口策略的 CNI 要求和业务影响，先查[管控范围](https://kubeberth.github.io/guide/control-scope)。
 - 向成员发放接入包前，配置团队可访问的 HTTPS 入口与匹配证书。旧接入包和 AI 技能说明不会自动更新，重新签发与客户端信任设置见[管理员指南](https://kubeberth.github.io/guide/admin-handbook)。接入文件应保存在版本控制和 AI 可读上下文之外。
 - 已有集群优先直接接入，集群级 CRD 变更需单独审查。升级前备份数据库、配置和应用数据，并验证恢复步骤，详见[兼容性说明](https://kubeberth.github.io/guide/compatibility)。
-- [OpenAPI / MCP](https://kubeberth.github.io/reference/openapi-mcp) · [应用发布与回滚](https://kubeberth.github.io/guide/releases) · [插件](https://kubeberth.github.io/guide/plugins) · [CLI](https://kubeberth.github.io/reference/cli)
+- [OpenAPI / MCP](https://kubeberth.github.io/reference/openapi-mcp) · [应用发布与回滚](https://kubeberth.github.io/guide/releases) · [集群组件与插件中心](https://kubeberth.github.io/guide/plugins) · [CLI](https://kubeberth.github.io/reference/cli)
 
 ## English
 
 **Kubernetes governance and application delivery for AI agents**
 
-The current public beta is v0.1.0-beta.2. We recommend using a dedicated development environment. There is no stable release yet.
+The current public beta is `v0.1.0-beta.3`. We recommend using a dedicated development environment. There is no stable release yet.
 
-Give developers a scoped way to deploy in development, request resources and resume work after approval. Coding agents can check scope with MCP and deploy via authorized kubectl without cluster administrator credentials. The management console lets people review releases, inspect runtime state and manage production changes.
+Give developers a scoped way to deploy in development with Cursor, Claude Code, or Codex, test locally via `port-forward`, request resources when blocked, and resume work after approval. Coding agents check scope with MCP and deploy via authorized `kubectl` without cluster-admin credentials. The management console lets teams review releases, keep secrets blind-referenced in the vault, inspect live runtime state, and manage production changes safely.
 
-- If direct storage creation is blocked, request a managed volume. Poll the request, mount the approved claim, then verify binding and application health.
-- In v0.1.0-beta.2, a production release target, a space marked for production or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason. Team leads can request changes for their own team.
-- Test with an isolated cluster and review permissions before handling sensitive workloads. Configuration restores exclude persistent data, databases, secrets and routes.
-- Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space. They cannot prove who authored a prompt.
+- If a volume or public route requires approval, direct creation returns 403 with a clear request path. Poll the same request after approval and verify the resource before continuing.
+- In `v0.1.0-beta.3`, a production release target, a space marked for production, or a space on a production cluster is protected. Administrators and operators preview changes and provide a reason; team leads can request changes for their own team.
+- Offline-embedded `envoy-gateway v0.1.1` and `local-registry v0.1.0` cluster components deploy without direct GitHub access, while the decoupled Plugin Center supports custom Helm repositories and local `.tgz` uploads.
+- Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space; they cannot prove who authored a prompt.
 
-[Watch the English demo · 2:29](https://kubeberth.github.io/en/experience#demo-film) · [Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Roadmap](./ROADMAP.md)
+### AI agents deploy to dev. Who approves production?
 
-The film uses a development build of Beta 2. It shows how Codex requested storage and deployed Order Desk, and how operators restored service. Beta 2 adds MCP call auditing, safer grant rotation, test readiness checks and production service verification records. [Release notes](https://kubeberth.github.io/en/guide/changelog#beta-2) · [Field tests](https://kubeberth.github.io/en/guide/field-test)
+[![Watch the KubeBerth demo](https://kubeberth.github.io/media/kubeberth-beta3.en.webp)](https://kubeberth.github.io/en/experience#demo-film)
 
-[First deployment](https://kubeberth.github.io/en/guide/first-deployment) · [Installation](https://kubeberth.github.io/en/guide/quickstart) · [Production operations](https://kubeberth.github.io/en/guide/production) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Deployment checks](https://kubeberth.github.io/en/guide/compatibility) · [GitHub v0.1.0-beta.2](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.2) · [CNB mirror](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0-beta.2)
+[Watch in English · 2:06](https://kubeberth.github.io/en/experience#demo-film) · [Review a release](https://kubeberth.github.io/en/#demo) · [Try recovery](https://kubeberth.github.io/en/experience#walkthrough) · [First deployment guide](https://kubeberth.github.io/en/guide/first-deployment)
+
+Verified end-to-end on a live k3s cluster: Envoy Gateway bootstrap, MCP & scoped `kubectl` deploy, `port-forward` HTTP 200, four 403 guardrail blocks, blind-reference Secret Vault, red storage approval & real PVC creation, yellow temporary `HTTPRoute` serving live HTTP 200, `dev → test → prod` release promotion with pinned SHA-256 image digest, safe config snapshot rollback keeping persistent storage intact, and task-scoped audit tracing.
+
+[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog#beta-3) · [Field tests](https://kubeberth.github.io/en/guide/field-test) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.3](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.3)
 
 ## License
 

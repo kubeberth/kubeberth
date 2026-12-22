@@ -6,9 +6,9 @@ KubeBerth is for Kubernetes teams giving AI agents a role in application deliver
 
 ## Available in the public beta
 
-[0.1 Beta 2](https://kubeberth.github.io/en/guide/changelog) provides revocable space grants, a kubectl proxy, resource requests via MCP and OpenAPI, and audit records for tasks and MCP calls. Teams can set up release tracks, sign off tests, review production releases and restore configuration. See the [field test](https://kubeberth.github.io/en/guide/field-test) for coverage.
+[0.1 Beta 3](https://kubeberth.github.io/en/guide/changelog#beta-3) provides revocable space grants, a kubectl proxy, resource requests via MCP and OpenAPI, a unified Route A console and Plugin Center, offline embedded Envoy Gateway & Zot components, and audit records for tasks and MCP calls. Teams can set up release tracks, sign off tests, review production releases and restore configuration. See the [field test](https://kubeberth.github.io/en/guide/field-test) for coverage.
 
-## What to verify in Beta 2
+## What to verify in Beta 3
 
 | Question | Evidence we look for |
 | --- | --- |
@@ -17,7 +17,7 @@ KubeBerth is for Kubernetes teams giving AI agents a role in application deliver
 | Did we test this version? | The sign-off check uses deployed objects, image references and readiness. Earlier evidence cannot stand in for a replaced workload. |
 | Can operations recover the service? | A human reviews the objects in scope and restores their configuration. Reading the original orders checks the retained volume separately. |
 
-The [film](https://kubeberth.github.io/en/experience#demo-film) and [team pilot guide](https://kubeberth.github.io/en/guide/pilot) show an isolated trial using a development build of Beta 2. Check the release notes for the published feature set.
+The [demo film](https://kubeberth.github.io/en/experience#demo-film) and [team pilot guide](https://kubeberth.github.io/en/guide/pilot) walk through an isolated k3s trial of Beta 3. Check the release notes for the published feature set.
 
 ## Priorities for later trials
 
@@ -36,9 +36,9 @@ KubeBerth 面向已经使用 Kubernetes、准备让 AI Agent 参与开发和交�
 
 ### 当前公开测试版
 
-[0.1 Beta 2](https://kubeberth.github.io/guide/changelog) 支持按空间签发与撤销授权、通过代理使用 kubectl、通过 MCP 或 OpenAPI 申请资源、按任务核对操作和 MCP 调用记录。团队可以建立发布通道，完成验收、生产审批和人工配置恢复。完整范围见[测试记录](https://kubeberth.github.io/guide/field-test)。
+[0.1 Beta 3](https://kubeberth.github.io/guide/changelog#beta-3) 支持按空间签发与撤销授权、通过代理使用 kubectl、通过 MCP 或 OpenAPI 申请资源、统一控制台与插件中心、内置离线 Envoy Gateway 与 Zot 组件、按任务核对操作和 MCP 调用记录。团队可以建立发布通道，完成验收、生产审批和人工配置恢复。完整范围见[测试记录](https://kubeberth.github.io/guide/field-test)。
 
-### Beta 2 试点验收
+### Beta 3 试点验收
 
 | 团队遇到的问题 | 如何判断改进有效 |
 | --- | --- |
@@ -47,7 +47,7 @@ KubeBerth 面向已经使用 Kubernetes、准备让 AI Agent 参与开发和交�
 | 测试验收与实际版本不一致 | 核对部署对象、镜像与测试就绪状态，旧版本不能替当前对象完成验收 |
 | 运维能否接手异常 | 预览影响范围，复核后执行恢复，重新读取原订单，区分配置与数据恢复 |
 
-[订单演练](https://kubeberth.github.io/experience#demo-film)和[团队试点手册](https://kubeberth.github.io/guide/pilot)展示使用 Beta 2 开发构建的验证过程。已发布的功能范围见对应的版本说明。
+[新版产品演示](https://kubeberth.github.io/experience#demo-film)和[团队试点手册](https://kubeberth.github.io/guide/pilot)展示基于真实 k3s 集群的 Beta 3 验证过程。已发布的功能范围见对应的版本说明。
 
 ### 后续重点
 
