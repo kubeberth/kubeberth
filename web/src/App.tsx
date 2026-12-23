@@ -168,6 +168,18 @@ function Shell() {
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const memberNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    const isZh = lang === 'zh';
+    for (const m of members) {
+      if (!m.username) continue;
+      let dn = (m.displayName || '').trim();
+      if (isZh && dn === 'Platform Admin') dn = '平台管理员';
+      if (!isZh && dn === '平台管理员') dn = 'Platform Admin';
+      map[m.username] = dn || m.username;
+    }
+    return map;
+  }, [members, lang]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [marketInstalls, setMarketInstalls] = useState<MarketInstall[]>([]);
@@ -410,17 +422,6 @@ function Shell() {
     </section>
   );
   const zh = lang === 'zh';
-  const memberNames = React.useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const m of members) {
-      if (!m.username) continue;
-      let dn = (m.displayName || '').trim();
-      if (zh && dn === 'Platform Admin') dn = '平台管理员';
-      if (!zh && dn === '平台管理员') dn = 'Platform Admin';
-      map[m.username] = dn || m.username;
-    }
-    return map;
-  }, [members, zh]);
 
   const componentPage = activeTab === 'clusters' && route.tab === 'clusters' && route.panel === 'components';
   const componentIds = componentPage ? route.query?.getAll('cluster') : undefined;
