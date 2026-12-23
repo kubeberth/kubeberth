@@ -104,11 +104,22 @@ export const TeamsAccessView: React.FC<Props> = ({
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
   const roles: Record<string, string> = {
-    admin: '管理员', ops: '运维', lead: '团队负责人', dev: '开发', qa: '测试', pm: '产品经理',
+    admin: '管理员',
+    administrator: '管理员',
+    ops: '运维',
+    operator: '运维',
+    lead: '团队负责人',
+    dev: '开发',
+    developer: '开发',
+    qa: '测试',
+    pm: '产品经理',
   };
   const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
   const envLabel = (env?: string) => (env ? (zh ? environments[env] || env : env) : zh ? '未指定' : 'Unspecified');
-  const roleLabel = (role: string) => (zh ? roles[role] || role : role.toUpperCase());
+  const roleLabel = (role: string) => {
+    const key = (role || '').trim().toLowerCase();
+    return zh ? roles[key] || role : role.toUpperCase();
+  };
   const teamDisplayName = (name?: string, id?: string) => {
     if (zh && (name === 'Default Team' || (!name && id === 'default'))) return '默认团队';
     if (!zh && (name === '默认团队' || (!name && id === 'default'))) return 'Default Team';
@@ -620,7 +631,7 @@ export const TeamsAccessView: React.FC<Props> = ({
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.teams.title}</h1>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.teams.subtitle}</p>
         </div>
-        <div className="flex items-center flex-wrap gap-2">
+        <div className="flex items-center shrink-0 gap-2">
           <button onClick={() => setShowSSOModal(true)} className="kb-btn-secondary">
             <Shield className={`w-4 h-4 ${ssoActive ? 'text-emerald-500' : 'text-slate-400'}`} />
             {zh ? '企业登录 (SSO)' : 'Enterprise SSO'}
@@ -630,67 +641,6 @@ export const TeamsAccessView: React.FC<Props> = ({
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             {t.common.refresh}
           </button>
-          {tab === 'teams' && (
-            <button onClick={openCreateTeam} className="kb-btn-primary">
-              <Plus className="w-4 h-4" />
-              {t.teams.createTeam}
-            </button>
-          )}
-          {tab === 'members' && (
-            <>
-              <button
-                onClick={() => {
-                  setErrMsg('');
-                  setInvForm({ teamId: teams[0]?.id || 'default', role: 'dev', maxUses: 50, expiresInDays: 14 });
-                  setShowInvitesModal(true);
-                }}
-                className="kb-btn-secondary"
-              >
-                <Link2 className="w-4 h-4 text-indigo-500" />
-                {zh ? `邀请链接 (${invites.length})` : `Invite links (${invites.length})`}
-              </button>
-              <button
-                onClick={() => {
-                  setCsvResult('');
-                  setCsvTeamId(teams[0]?.id || 'default');
-                  setShowCsvModal(true);
-                }}
-                className="kb-btn-secondary"
-              >
-                <Upload className="w-4 h-4 text-indigo-500" />
-                {t.scale.importCsv}
-              </button>
-              <button
-                onClick={() => {
-                  setErrMsg('');
-                  setEditMemberId(null);
-                  setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
-                  setShowMemberModal(true);
-                }}
-                className="kb-btn-primary"
-              >
-                <UserPlus className="w-4 h-4" />
-                {t.teams.createMember}
-              </button>
-            </>
-          )}
-          {tab === 'access' && (
-            <button
-              onClick={() => openIssueModal()}
-              disabled={loading || spaces.length === 0 || activeMembers.length === 0}
-              title={
-                spaces.length === 0
-                  ? zh ? '请先在「我的开发环境」领取或到「项目空间」创建一个空间，再签发接入授权' : 'Create or claim a space before issuing an access grant'
-                  : activeMembers.length === 0
-                    ? zh ? '请先添加可授权成员' : 'Add an active member first'
-                    : ''
-              }
-              className="kb-btn-primary"
-            >
-              <KeyRound className="w-4 h-4" />
-              {t.teams.issueToken}
-            </button>
-          )}
         </div>
       </div>
 
@@ -716,15 +666,21 @@ export const TeamsAccessView: React.FC<Props> = ({
       {/* ================= TAB 1: TEAMS (with real resource budget bars) ================= */}
       {tab === 'teams' && (
         <div className="space-y-4">
-          <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
-            <span>
+          <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-3">
+            <span className="max-w-2xl leading-relaxed">
               {zh
                 ? '团队用于归集成员、共享项目空间，并限制该团队下所有空间配额的累计总和（已真实校验）。如需配置成员自助领空间模板，请前往「项目空间 → 自助空间模板」。'
                 : 'Teams group members and enforce aggregate resource budgets across all spaces in the team. Configure self-service space templates under Spaces → Self-service Templates.'}
             </span>
-            <a href="#/spaces/templates" className="kb-text-link shrink-0">
-              {zh ? '管理空间模板 →' : 'Manage templates →'}
-            </a>
+            <div className="flex items-center gap-3 shrink-0">
+              <a href="#/spaces/templates" className="kb-text-link">
+                {zh ? '管理空间模板 →' : 'Manage templates →'}
+              </a>
+              <button onClick={openCreateTeam} className="kb-btn-primary text-xs">
+                <Plus className="w-4 h-4" />
+                {t.teams.createTeam}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -822,7 +778,48 @@ export const TeamsAccessView: React.FC<Props> = ({
 
       {/* ================= TAB 2: MEMBERS (invites folded into modal) ================= */}
       {tab === 'members' && (
-        <div className="kb-card p-4">
+        <div className="kb-card p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-white/10">
+            <span className="text-xs font-medium text-slate-600 dark:text-zinc-300">
+              {zh ? `共 ${members.length} 名成员` : `${members.length} members`}
+            </span>
+            <div className="flex items-center flex-wrap gap-2">
+              <button
+                onClick={() => {
+                  setErrMsg('');
+                  setInvForm({ teamId: teams[0]?.id || 'default', role: 'dev', maxUses: 50, expiresInDays: 14 });
+                  setShowInvitesModal(true);
+                }}
+                className="kb-btn-secondary text-xs"
+              >
+                <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+                {zh ? `邀请链接 (${invites.length})` : `Invite links (${invites.length})`}
+              </button>
+              <button
+                onClick={() => {
+                  setCsvResult('');
+                  setCsvTeamId(teams[0]?.id || 'default');
+                  setShowCsvModal(true);
+                }}
+                className="kb-btn-secondary text-xs"
+              >
+                <Upload className="w-3.5 h-3.5 text-indigo-500" />
+                {t.scale.importCsv}
+              </button>
+              <button
+                onClick={() => {
+                  setErrMsg('');
+                  setEditMemberId(null);
+                  setMemForm({ username: '', displayName: '', teamId: teams[0]?.id || 'default', role: 'dev', canLogin: false, password: '' });
+                  setShowMemberModal(true);
+                }}
+                className="kb-btn-primary text-xs"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {t.teams.createMember}
+              </button>
+            </div>
+          </div>
           <div className="overflow-x-auto">
             <table className="kb-responsive-table w-full text-sm">
               <thead>
@@ -964,17 +961,34 @@ export const TeamsAccessView: React.FC<Props> = ({
               : 'AI grants are auto-issued when developers claim a dev space in My Dev Spaces. Use this view to audit, tighten, rotate, revoke, or manually issue grants.'}
           </div>
           <div className="kb-card p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-slate-500 dark:text-zinc-400">
-                {t.teams.active} {activeCount} · {t.teams.revoked} {revokedCount}
-                {expiredCount > 0 && ` · ${zh ? '已过期' : 'Expired'} ${expiredCount}`}
-              </span>
-              {revokedCount > 0 && shownTokens.length > 0 && (
-                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer">
-                  <input type="checkbox" checked={showRevokedTokens} onChange={(e) => setShowRevokedTokens(e.target.checked)} />
-                  {zh ? '显示已撤销的授权' : 'Show revoked grants'}
-                </label>
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs pb-2 border-b border-slate-100 dark:border-white/10">
+              <div className="flex items-center flex-wrap gap-3">
+                <span className="text-slate-500 dark:text-zinc-400">
+                  {t.teams.active} {activeCount} · {t.teams.revoked} {revokedCount}
+                  {expiredCount > 0 && ` · ${zh ? '已过期' : 'Expired'} ${expiredCount}`}
+                </span>
+                {revokedCount > 0 && shownTokens.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer">
+                    <input type="checkbox" checked={showRevokedTokens} onChange={(e) => setShowRevokedTokens(e.target.checked)} />
+                    {zh ? '显示已撤销的授权' : 'Show revoked grants'}
+                  </label>
+                )}
+              </div>
+              <button
+                onClick={() => openIssueModal()}
+                disabled={loading || spaces.length === 0 || activeMembers.length === 0}
+                title={
+                  spaces.length === 0
+                    ? zh ? '请先在「我的开发环境」领取或到「项目空间」创建一个空间，再签发接入授权' : 'Create or claim a space before issuing an access grant'
+                    : activeMembers.length === 0
+                      ? zh ? '请先添加可授权成员' : 'Add an active member first'
+                      : ''
+                }
+                className="kb-btn-primary text-xs"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {t.teams.issueToken}
+              </button>
             </div>
             {shownTokens.length === 0 ? (
               <div className="text-sm text-slate-600 dark:text-zinc-300 py-8 px-4 text-center space-y-3">
