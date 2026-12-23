@@ -39,6 +39,7 @@ interface Props {
   pendingRequests: ResourceRequest[];
   memberNames?: Record<string, string>;
   admin: boolean;
+  loading?: boolean;
   dataError: boolean;
   onGuide: () => void;
   onRefreshGlobal: () => void;
@@ -569,6 +570,7 @@ export function OverviewView({
   pendingRequests,
   memberNames,
   admin,
+  loading = false,
   onGuide,
   dataError,
   onRefreshGlobal,
@@ -580,7 +582,7 @@ export function OverviewView({
   const selected = clusters.filter((c) => !selectedClusterId || c.id === selectedClusterId);
   const production = scoped.filter(isProduction);
   const devTestCount = scoped.length - production.length;
-  const firstRun = !spaces.length && !dataError;
+  const firstRun = !loading && !spaces.length && !dataError;
   const { data, reload, bounded } = useWorkbench(
     selectedClusterId,
     production,
@@ -630,7 +632,7 @@ export function OverviewView({
       </div>
 
       {/* Top 4-card pulse strip (dev, AI grants, approvals, guardrails) */}
-      {!firstRun && !dataError && (
+      {!loading && !firstRun && !dataError && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
           <a
             href="#/spaces"
@@ -701,7 +703,11 @@ export function OverviewView({
       )}
 
       <div className="kb-operations">
-        {dataError && !spaces.length ? (
+        {loading && !spaces.length ? (
+          <div className="kb-sheet kb-loading">
+            {text('正在读取项目空间与集群状态…', 'Loading spaces and cluster status…')}
+          </div>
+        ) : dataError && !spaces.length ? (
           <div className="kb-sheet kb-loading">
             {text('未能确认当前环境，请刷新重试。', 'Could not load your environment. Try refreshing.')}
           </div>
@@ -717,7 +723,7 @@ export function OverviewView({
         ) : (
           <SpaceDistributionCard spaces={scoped} tracks={tracks} tokens={data.tokens} memberNames={memberNames} zh={zh} />
         )}
-        {firstRun && !issues.length && !pending.length && data.tracks !== null ? (
+        {loading && !spaces.length ? null : firstRun && !issues.length && !pending.length && data.tracks !== null ? (
           <MemberChecklist zh={zh} />
         ) : (
           <Inbox
@@ -728,8 +734,8 @@ export function OverviewView({
           />
         )}
       </div>
-      {!firstRun && <ReleaseTracksStrip tracks={tracks} zh={zh} />}
-      {!firstRun && (
+      {!loading && !firstRun && <ReleaseTracksStrip tracks={tracks} zh={zh} />}
+      {!loading && !firstRun && (
         <div className="mt-5">
           <Activity key={'activity' + data.key} events={data.audit} spaces={scoped} zh={zh} memberNames={memberNames} onGuide={onGuide} />
         </div>

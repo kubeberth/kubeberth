@@ -155,7 +155,7 @@ func FetchIndex(ctx context.Context, indexURL, bearerToken string) (*PluginIndex
 		if strings.TrimSpace(bearerToken) != "" {
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(bearerToken))
 		}
-		client := &http.Client{Timeout: 15 * time.Second}
+		client := &http.Client{Timeout: 5 * time.Second}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("fetch plugin index %s: %w", u, err)

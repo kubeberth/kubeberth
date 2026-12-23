@@ -117,6 +117,7 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [remoteLoading, setRemoteLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [overlay, setOverlay] = useState<Overlay>();
   const [message, setMessage] = useState('');
@@ -129,26 +130,45 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
+    setRemoteLoading(true);
     setLoadError('');
     try {
-      const [verRes, instRes, srcRes, catRes] = await Promise.all([
+      const [verRes, instRes, srcRes] = await Promise.all([
         market.list(controller.signal),
         market.listInstalls().catch(() => ({ items: [] })),
         market.listSources().catch(() => ({ items: [] })),
-        market.remoteCatalog().catch(() => ({ items: [], errors: {} })),
       ]);
       if (!controller.signal.aborted) {
         setVersions(verRes.items || []);
         setAllowSelfPublish(!!verRes.allowSelfPublish);
         setInstalls(instRes.items || []);
         setSources(srcRes.items || []);
-        setRemoteItems(catRes.items || []);
-        setRemoteErrors(catRes.errors || {});
+        setLoading(false);
       }
+      // Fetch remote external plugin sources asynchronously so slow/unreachable repos never block the UI.
+      market
+        .remoteCatalog()
+        .then((catRes) => {
+          if (!controller.signal.aborted) {
+            setRemoteItems(catRes.items || []);
+            setRemoteErrors(catRes.errors || {});
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setRemoteItems([]);
+            setRemoteErrors({});
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setRemoteLoading(false);
+        });
     } catch (err) {
-      if (!controller.signal.aborted) setLoadError(errorMessage(err));
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoadError(errorMessage(err));
+        setLoading(false);
+        setRemoteLoading(false);
+      }
     }
   }, []);
 
@@ -397,6 +417,11 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
                   ? t('未找到匹配的插件', 'No matching plugins')
                   : t('暂无可用插件', 'No plugins available yet')}
             </h2>
+            {!loading && remoteLoading && (
+              <p className="text-xs text-indigo-600 dark:text-indigo-400">
+                {t('正在后台同步外部插件源（超时将自动跳过）…', 'Syncing external plugin sources in the background…')}
+              </p>
+            )}
             {!loading && (query || sourceFilter ? (
               <button className="mk-link" onClick={() => { setQuery(''); setSourceFilter(''); }}>
                 {t('清除筛选', 'Clear filters')}

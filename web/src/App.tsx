@@ -153,6 +153,7 @@ function Shell() {
   const [route, setRoute] = useState(initRoute);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [globalError, setGlobalError] = useState(false);
+  const [globalLoaded, setGlobalLoaded] = useState(false);
   const [activeTab, setActiveTabState] = useState<string>(initRoute.tab);
   const [inviteCode, setInviteCode] = useState<string | undefined>(initRoute.inviteCode);
   const [selectedClusterId, setSelectedClusterId] = useState<string>('');
@@ -262,6 +263,8 @@ function Shell() {
       setGlobalError(false);
     } catch {
       setGlobalError(true);
+    } finally {
+      setGlobalLoaded(true);
     }
   }, []);
 
@@ -631,6 +634,7 @@ function Shell() {
                     pendingRequests={pendingRequests}
                     memberNames={memberNames}
                     admin={isGlobalAdmin}
+                    loading={!globalLoaded}
                     dataError={globalError}
                     teams={teams}
                     onGuide={() => setShowGuideDrawer(true)}

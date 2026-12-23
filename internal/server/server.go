@@ -1281,6 +1281,12 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Clean stale resource attributions so recreating a Space with the same namespace starts fresh.
+	if attrs, err := s.store.ListResourceAttributions(r.Context(), sp.ClusterID, sp.Namespace, ""); err == nil {
+		for _, a := range attrs {
+			_ = s.store.DeleteResourceAttribution(r.Context(), a.ClusterID, a.Namespace, a.APIGroup, a.Resource, a.Name)
+		}
+	}
 	if err := s.store.DeleteSpace(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "space not found")
 		return

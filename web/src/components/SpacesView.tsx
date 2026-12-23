@@ -999,7 +999,7 @@ export const SpacesView: React.FC<Props> = ({
                                 <td className="py-2.5 pr-3 kb-mono text-slate-800 dark:text-zinc-200">{it.name}</td>
                                 <td className="py-2.5 pr-3">
                                   <span className={`px-2 py-0.5 rounded-full kb-mono ${stClass}`}>
-                                    {it.status} {it.ready ? `(${it.ready})` : ''}
+                                    {zh ? (it.status || '').replace(/^(\d+)\s+keys?$/i, '$1 项') : it.status} {it.ready ? `(${it.ready})` : ''}
                                   </span>
                                 </td>
                                 <td className="py-2.5 pr-3 kb-mono text-indigo-600 dark:text-indigo-400">
