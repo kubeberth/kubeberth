@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { api, Cluster, Identity, Plugin, RegistryConfig, ResourceRequest, Space, Team } from './api';
+import { api, Cluster, Identity, Member, Plugin, RegistryConfig, ResourceRequest, Space, Team } from './api';
 import { market, MarketInstall } from './market';
 import { MarketExtensionFrame } from './components/MarketExtensionFrame';
 import { I18nProvider, useI18n } from './i18n';
@@ -111,8 +111,14 @@ function parseHashRoute(): {
   if (parts[0] === 'portal') {
     return { tab: 'portal', inviteCode: params.get('invite') || undefined };
   }
+  if (parts[0] === 'spaces' && parts[1] === 'templates') {
+    return { tab: 'spaces', panel: 'templates' };
+  }
   if (parts[0] === 'spaces' && parts[1]) {
     return { tab: 'spaces', spaceId: parts[1] };
+  }
+  if (parts[0] === 'teams' && parts[1] === 'templates') {
+    return { tab: 'spaces', panel: 'templates' };
   }
   // Historical dashboard links carried a cluster on the plugins route.
   if (parts[0] === 'plugins' && params.has('cluster')) {
@@ -161,6 +167,7 @@ function Shell() {
 
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [marketInstalls, setMarketInstalls] = useState<MarketInstall[]>([]);
@@ -221,7 +228,7 @@ function Shell() {
 
   const loadGlobal = React.useCallback(async () => {
     try {
-      const [cl, tm, sp, pl, rg, rq, mi] = await Promise.all([
+      const [cl, tm, sp, pl, rg, rq, mi, mb] = await Promise.all([
         api.listClusters(),
         api.listTeams(),
         api.listSpaces(),
@@ -229,6 +236,7 @@ function Shell() {
         api.listRegistries(),
         api.listRequests({ status: 'pending' }),
         market.listInstalls({ enabledOnly: true }).catch(() => ({ items: [] })),
+        api.listMembers().catch(() => ({ items: [] })),
       ]);
       setClusters(cl.items || []);
       setTeams(tm.items || []);
@@ -237,6 +245,7 @@ function Shell() {
       setMarketInstalls(mi.items || []);
       setRegistries(rg.items || []);
       setPendingRequests(rq.items || []);
+      setMembers(mb.items || []);
       setGlobalError(false);
     } catch {
       setGlobalError(true);
@@ -401,6 +410,18 @@ function Shell() {
     </section>
   );
   const zh = lang === 'zh';
+  const memberNames = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const m of members) {
+      if (!m.username) continue;
+      let dn = (m.displayName || '').trim();
+      if (zh && dn === 'Platform Admin') dn = '平台管理员';
+      if (!zh && dn === '平台管理员') dn = 'Platform Admin';
+      map[m.username] = dn || m.username;
+    }
+    return map;
+  }, [members, zh]);
+
   const componentPage = activeTab === 'clusters' && route.tab === 'clusters' && route.panel === 'components';
   const componentIds = componentPage ? route.query?.getAll('cluster') : undefined;
   const componentId = componentIds?.length === 1 ? componentIds[0] : '';
@@ -611,6 +632,7 @@ function Shell() {
                     clusters={clusters}
                     spaces={spaces}
                     pendingRequests={pendingRequests}
+                    memberNames={memberNames}
                     admin={isGlobalAdmin}
                     dataError={globalError}
                     teams={teams}
@@ -624,11 +646,13 @@ function Shell() {
                     selectedClusterId={selectedClusterId}
                     clusters={clusters}
                     teams={teams}
+                    memberNames={memberNames}
                     plugins={plugins}
                     marketInstalls={marketInstalls}
                     registries={registries}
                     initialSpaceId={jumpSpaceId}
                     routeSpaceId={route.spaceId}
+                    initialTab={route.panel === 'templates' ? 'templates' : 'spaces'}
                     onClearInitialSpace={() => setJumpSpaceId(undefined)}
                     onGoIssuePack={(spaceId) => {
                       setPreselectSpaceForPack(spaceId);
@@ -655,6 +679,7 @@ function Shell() {
                     initialHistory={route.panel === 'history'}
                     initialQuery={route.query?.get('q') || ''}
                     selectedClusterId={selectedClusterId}
+                    memberNames={memberNames}
                     clusters={clusters}
                     plugins={plugins}
                     onRefreshGlobal={loadGlobal}
@@ -691,7 +716,6 @@ function Shell() {
                 {activeTab === 'teams' && (
                   <TeamsAccessView
                     initialTab={
-                      route.panel === 'templates' ||
                       route.panel === 'teams' ||
                       route.panel === 'members' ||
                       route.panel === 'invites' ||
@@ -738,6 +762,7 @@ function Shell() {
                     initialEvent={route.query?.get('event') || undefined}
                     key={route.query?.toString()}
                     selectedClusterId={selectedClusterId}
+                    memberNames={memberNames}
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialDenied={route.query?.get('denied') === '1'}
                   />

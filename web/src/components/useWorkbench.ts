@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, AuditEvent, Cluster, ProductionStatus, ReleaseTrack, Space, SpaceTemplate } from '../api';
+import { api, AuditEvent, Cluster, KubeconfigToken, ProductionStatus, ReleaseTrack, Space, SpaceTemplate } from '../api';
 import { LiveStatus } from './workbench';
 
 interface Sample {
@@ -9,11 +9,12 @@ interface Sample {
   audit?: AuditEvent[] | null;
   tracks?: ReleaseTrack[] | null;
   templates?: SpaceTemplate[] | null;
+  tokens?: KubeconfigToken[] | null;
   live: LiveStatus;
-  serviceReports: Record<string,ProductionStatus|undefined>;
+  serviceReports: Record<string, ProductionStatus | undefined>;
   gateways: Record<string, 'missing' | 'unavailable' | 'ok'>;
 }
-const blank = (key: string): Sample => ({ key, busy: true, live: {}, serviceReports:{}, gateways: {} });
+const blank = (key: string): Sample => ({ key, busy: true, live: {}, serviceReports: {}, gateways: {} });
 
 export function useWorkbench(
   selectedClusterId: string,
@@ -64,6 +65,10 @@ export function useWorkbench(
         .listReleaseTracks()
         .then((res) => update({ tracks: res.items || [] }))
         .catch(() => update({ tracks: null })),
+      api
+        .listTokens()
+        .then((res) => update({ tokens: res.items || [] }))
+        .catch(() => update({ tokens: null })),
     ];
     if (firstRun)
       tasks.push(
@@ -76,8 +81,8 @@ export function useWorkbench(
       tasks.push(
         api
           .productionWorkloads(sp.id)
-          .then((res) => update((prev) => ({ live: { ...prev.live, [sp.id]: res.items || [] },serviceReports:{...prev.serviceReports,[sp.id]:res} })))
-          .catch(() => update((prev) => ({ live: { ...prev.live, [sp.id]: null },serviceReports:{...prev.serviceReports,[sp.id]:undefined} })))
+          .then((res) => update((prev) => ({ live: { ...prev.live, [sp.id]: res.items || [] }, serviceReports: { ...prev.serviceReports, [sp.id]: res } })))
+          .catch(() => update((prev) => ({ live: { ...prev.live, [sp.id]: null }, serviceReports: { ...prev.serviceReports, [sp.id]: undefined } })))
       );
     for (const c of gateways.slice(0, 4))
       tasks.push(

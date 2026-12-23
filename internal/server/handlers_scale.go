@@ -1172,6 +1172,10 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "template has invalid workload rules; ask an administrator to update it")
 		return
 	}
+	if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, "", sp.Quota); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	sp.Guardrails.EgressPolicyStatus = ""
 	if err := s.k8sMgr.EnsureSpaceNamespace(r.Context(), cluster, sp); err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("provision sandbox namespace: %v", err))

@@ -49,6 +49,8 @@ import { ArrowRight, Search } from 'lucide-react';
 import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
+import { SpaceTemplatesPanel } from './SpaceTemplatesPanel';
+import { formatMemberLabel } from '../memberDisplay';
 import type { MarketInstall } from '../market';
 import { MarketExtensionFrame } from './MarketExtensionFrame';
 
@@ -57,11 +59,13 @@ interface Props {
   selectedClusterId: string;
   clusters: Cluster[];
   teams: Team[];
+  memberNames?: Record<string, string>;
   plugins: Plugin[];
   marketInstalls?: MarketInstall[];
   registries: RegistryConfig[];
   initialSpaceId?: string;
   routeSpaceId?: string;
+  initialTab?: 'spaces' | 'templates';
   onClearInitialSpace?: () => void;
   onGoIssuePack: (spaceId: string) => void;
   onRefreshGlobal: () => void;
@@ -72,11 +76,13 @@ export const SpacesView: React.FC<Props> = ({
   canExecute,
   clusters,
   teams,
+  memberNames,
   plugins,
   marketInstalls = [],
   registries,
   initialSpaceId,
   routeSpaceId,
+  initialTab = 'spaces',
   onClearInitialSpace,
   onGoIssuePack,
   onRefreshGlobal,
@@ -86,9 +92,17 @@ export const SpacesView: React.FC<Props> = ({
   const [spaceSearch,setSpaceSearch]=useState('');
   const [spaceError,setSpaceError]=useState('');
   const listGeneration=React.useRef(0);
-  const visibleSpaces=spaces.filter(s=>[s.name,s.namespace,s.clusterName,s.teamName,s.ownerUsername].some(x=>x?.toLowerCase().includes(spaceSearch.trim().toLowerCase())));
+  const visibleSpaces=spaces.filter(s=>[s.name,s.namespace,s.clusterName,s.teamName,s.ownerUsername,s.ownerUsername && memberNames?.[s.ownerUsername]].some(x=>x?.toLowerCase().includes(spaceSearch.trim().toLowerCase())));
   const [teamFilter, setTeamFilter] = useState('');
+  const [listTab, setListTab] = useState<'spaces' | 'templates'>(initialTab);
+  const [templateCount, setTemplateCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    setListTab(initialTab);
+  }, [initialTab]);
+  useEffect(() => {
+    api.listSpaceTemplates().then((r) => setTemplateCount((r.items || []).length)).catch(() => {});
+  }, []);
   const [activeSpace, setActiveSpace] = useState<Space | null>(null);
   const [spaceTab, setSpaceTab] = useState<string>('overview');
 
@@ -990,7 +1004,7 @@ export const SpacesView: React.FC<Props> = ({
                                   </span>
                                 </td>
                                 <td className="py-2.5 pr-3 kb-mono text-indigo-600 dark:text-indigo-400">
-                                  {it.createdByUser ? `@${it.createdByUser}` : '-'}
+                                  {it.createdByUser ? formatMemberLabel(it.createdByUser, memberNames) : '-'}
                                 </td>
                                 <td className="py-2.5 text-right">
                                   {it.kind === 'Pod' && (
@@ -1269,7 +1283,7 @@ export const SpacesView: React.FC<Props> = ({
                       >
                         {ev.denied ? (zh?'已拦截':'Blocked') : zh ? ({create:'创建',delete:'删除',update:'更新',patch:'修改',restart:'滚动重启',restore:'恢复配置',scale:'调整副本'} as Record<string,string>)[ev.verb] || ev.verb : ev.verb.toUpperCase()}
                       </span>
-                      <span className="kb-mono text-slate-800 dark:text-zinc-200 shrink-0">@{ev.username}</span>
+                      <span className="text-slate-800 dark:text-zinc-200 shrink-0 font-medium">{formatMemberLabel(ev.username, memberNames)}</span>
                       <span className="kb-mono text-slate-500 dark:text-zinc-400 shrink-0">{ev.resource}</span>
                       {ev.detail && <span className="text-slate-400 truncate flex-1">{ev.detail}</span>}
                     </div>
@@ -1695,21 +1709,57 @@ export const SpacesView: React.FC<Props> = ({
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">{t.spaces.title}</h1>
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.spaces.subtitle}</p>
         </div>
-        <div className="flex items-center gap-2">
-          <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
-            <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
-            {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
-          </select>
-          {spaces.length > 0 && (
-            <button onClick={openCreate} className="kb-btn-primary">
-              <Plus className="w-4 h-4" />
-              {t.spaces.createBtn}
-            </button>
-          )}
-        </div>
+        {listTab === 'spaces' && (
+          <div className="flex items-center gap-2">
+            <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
+              <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
+              {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
+            </select>
+            {spaces.length > 0 && (
+              <button onClick={openCreate} className="kb-btn-primary">
+                <Plus className="w-4 h-4" />
+                {t.spaces.createBtn}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {loading ? (
+      <div className="kb-section-tabs">
+        <button
+          aria-pressed={listTab === 'spaces'}
+          onClick={() => {
+            setListTab('spaces');
+            window.location.hash = '#/spaces';
+          }}
+        >
+          {zh ? `项目空间 (${spaces.length})` : `Spaces (${spaces.length})`}
+        </button>
+        <button
+          aria-pressed={listTab === 'templates'}
+          onClick={() => {
+            setListTab('templates');
+            window.location.hash = '#/spaces/templates';
+          }}
+        >
+          {zh
+            ? `自助空间模板${templateCount !== null ? ` (${templateCount})` : ''}`
+            : `Self-service Templates${templateCount !== null ? ` (${templateCount})` : ''}`}
+        </button>
+      </div>
+
+      {listTab === 'templates' ? (
+        <SpaceTemplatesPanel
+          clusters={clusters}
+          teams={teams}
+          registries={registries}
+          onRefreshGlobal={() => {
+            loadSpaces();
+            onRefreshGlobal();
+          }}
+          onCountChange={setTemplateCount}
+        />
+      ) : loading ? (
         <div className="text-sm text-slate-400 py-12 text-center">{t.common.loading}</div>
       ) : spaceError ? (
         <div role="alert" className="kb-card p-5 space-y-3"><p>{spaceError}</p><button className="kb-btn-secondary" onClick={loadSpaces}>{t.common.refresh}</button></div>
@@ -1757,7 +1807,7 @@ export const SpacesView: React.FC<Props> = ({
                 </div>
               </div>
               <div><strong>{teamDisplayName(sp.teamName, sp.teamId)}</strong>
-                <p>{sp.ownerUsername?'@'+sp.ownerUsername:zh?'未指定负责人':'No owner'}</p></div>
+                <p>{sp.ownerUsername?formatMemberLabel(sp.ownerUsername, memberNames):zh?'未指定负责人':'No owner'}</p></div>
               <div>
                 <span className="kb-space-policy"><Icon size={14}/>{status}</span>
                 <p>{prod?(zh?'限制工具直接写入':'Direct writes restricted'):(zh?'用途 · ':'Purpose · ')+purpose(sp)}</p>

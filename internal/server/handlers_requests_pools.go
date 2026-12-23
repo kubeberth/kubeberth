@@ -643,18 +643,24 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		if opts.TargetQuota != nil {
 			newQuota = *opts.TargetQuota
 		}
+		proposed := sp.Quota
 		if newQuota.CPULimit != "" {
-			sp.Quota.CPULimit = newQuota.CPULimit
+			proposed.CPULimit = newQuota.CPULimit
 		}
 		if newQuota.MemoryLimit != "" {
-			sp.Quota.MemoryLimit = newQuota.MemoryLimit
+			proposed.MemoryLimit = newQuota.MemoryLimit
 		}
 		if newQuota.StorageLimit != "" {
-			sp.Quota.StorageLimit = newQuota.StorageLimit
+			proposed.StorageLimit = newQuota.StorageLimit
 		}
 		if newQuota.MaxPods > 0 {
-			sp.Quota.MaxPods = newQuota.MaxPods
+			proposed.MaxPods = newQuota.MaxPods
 		}
+		if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, sp.ID, proposed); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		sp.Quota = proposed
 		if cc != nil {
 			if err := s.k8sMgr.SyncSpaceQuota(r.Context(), c, sp.Namespace, sp.Quota); err != nil {
 				writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync space quota: %v", err))

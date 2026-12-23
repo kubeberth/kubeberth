@@ -1088,6 +1088,10 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid environment")
 		return
 	}
+	if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, "", sp.Quota); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if store.ProductionEnv(c.Env) || store.ProductionEnv(sp.Environment) {
 		if !isGlobalAdmin(me) {
 			writeErr(w, 403, "production space creation requires administrator or operations role")
@@ -1237,6 +1241,10 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		sp.AutoSleepSchedule = strings.TrimSpace(*req.AutoSleepSchedule)
 	}
 	if req.Quota != nil {
+		if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, sp.ID, *req.Quota); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		sp.Quota = *req.Quota
 		if c, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil {
 			_ = s.k8sMgr.SyncSpaceQuota(r.Context(), c, sp.Namespace, sp.Quota)
@@ -1463,6 +1471,8 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	if isTeamLead(me) {
 		teamID = me.TeamID
 	}
+	usernameQuery := strings.TrimSpace(q.Get("username"))
+	matchedUsers := s.resolveFuzzyAuditUsernames(r.Context(), teamID, usernameQuery)
 	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
 		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: q.Get("onlyDenied") == "true",
 		ClusterID: q.Get("clusterId"),
@@ -1470,7 +1480,8 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		SpaceID:   q.Get("spaceId"),
 		Namespace: q.Get("namespace"),
 		MemberID:  q.Get("memberId"),
-		Username:  q.Get("username"),
+		Username:  usernameQuery,
+		Usernames: matchedUsers,
 		Verb:      q.Get("verb"),
 		OnlyExec:  q.Get("onlyExec") == "true",
 		Limit:     limit,
@@ -1483,6 +1494,27 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		items = []*store.AuditEvent{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) resolveFuzzyAuditUsernames(ctx context.Context, teamID, rawQuery string) []string {
+	q := strings.ToLower(strings.TrimSpace(rawQuery))
+	if q == "" {
+		return nil
+	}
+	members, err := s.store.ListMembers(ctx, teamID)
+	if err != nil || len(members) == 0 {
+		return nil
+	}
+	out := make([]string, 0)
+	for _, m := range members {
+		if m == nil || m.Username == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(m.DisplayName), q) || strings.Contains(strings.ToLower(m.Username), q) {
+			out = append(out, m.Username)
+		}
+	}
+	return out
 }
 
 // --- Plugins (KBPlugin CRDs) ---

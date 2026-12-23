@@ -91,13 +91,15 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 		teamID = me.TeamID
 	}
 	onlyDenied := q.Get("onlyDenied") == "true"
+	usernameQuery := strings.TrimSpace(q.Get("username"))
 	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
 		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: onlyDenied,
 		ClusterID: q.Get("clusterId"),
 		TeamID:    teamID,
 		SpaceID:   q.Get("spaceId"),
 		Namespace: q.Get("namespace"),
-		Username:  q.Get("username"),
+		Username:  usernameQuery,
+		Usernames: s.resolveFuzzyAuditUsernames(r.Context(), teamID, usernameQuery),
 		Verb:      q.Get("verb"),
 		OnlyExec:  q.Get("onlyExec") == "true",
 		Limit:     2000,

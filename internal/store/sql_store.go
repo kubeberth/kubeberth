@@ -1373,9 +1373,21 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 		conds = append(conds, "member_id=?")
 		args = append(args, f.MemberID)
 	}
-	if f.Username != "" {
-		conds = append(conds, "username=?")
-		args = append(args, f.Username)
+	if uq := strings.TrimSpace(f.Username); uq != "" || len(f.Usernames) > 0 {
+		var uConds []string
+		if uq != "" {
+			uConds = append(uConds, "LOWER(username) LIKE ?")
+			args = append(args, "%"+strings.ToLower(uq)+"%")
+		}
+		if len(f.Usernames) > 0 {
+			placeholders := make([]string, len(f.Usernames))
+			for i, name := range f.Usernames {
+				placeholders[i] = "?"
+				args = append(args, name)
+			}
+			uConds = append(uConds, "username IN ("+strings.Join(placeholders, ",")+")")
+		}
+		conds = append(conds, "("+strings.Join(uConds, " OR ")+")")
 	}
 	if f.Verb != "" {
 		conds = append(conds, "verb=?")

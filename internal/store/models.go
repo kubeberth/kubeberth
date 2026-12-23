@@ -405,6 +405,7 @@ type AuditFilter struct {
 	Namespace  string
 	MemberID   string
 	Username   string
+	Usernames  []string
 	Verb       string
 	OnlyExec   bool
 	Limit      int

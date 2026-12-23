@@ -1,0 +1,131 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/kubeberth/kubeberth/internal/store"
+)
+
+// checkTeamQuotaBudget enforces a team's aggregate resource budget across all spaces in the team.
+// Any empty or non-positive team quota field is treated as unlimited for that dimension.
+func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceID string, next store.ResourceQuotaSpec) error {
+	if strings.TrimSpace(teamID) == "" {
+		return nil
+	}
+	team, err := s.store.GetTeam(ctx, teamID)
+	if err != nil || team == nil {
+		return nil
+	}
+
+	limitCPU, hasCPU, err := parsePositiveQuota(team.Quota.CPULimit, "CPU")
+	if err != nil {
+		return err
+	}
+	limitMem, hasMem, err := parsePositiveQuota(team.Quota.MemoryLimit, "memory")
+	if err != nil {
+		return err
+	}
+	limitStorage, hasStorage, err := parsePositiveQuota(team.Quota.StorageLimit, "storage")
+	if err != nil {
+		return err
+	}
+	hasPods := team.Quota.MaxPods > 0
+	if !hasCPU && !hasMem && !hasStorage && !hasPods {
+		return nil
+	}
+
+	spaces, err := s.store.ListSpaces(ctx, "", teamID)
+	if err != nil {
+		return fmt.Errorf("list team spaces: %w", err)
+	}
+
+	var usedCPU, usedMem, usedStorage resource.Quantity
+	usedPods := 0
+	for _, sp := range spaces {
+		if sp == nil || sp.ID == excludeSpaceID {
+			continue
+		}
+		if hasCPU && strings.TrimSpace(sp.Quota.CPULimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.CPULimit)); qErr == nil {
+				usedCPU.Add(q)
+			}
+		}
+		if hasMem && strings.TrimSpace(sp.Quota.MemoryLimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.MemoryLimit)); qErr == nil {
+				usedMem.Add(q)
+			}
+		}
+		if hasStorage && strings.TrimSpace(sp.Quota.StorageLimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.StorageLimit)); qErr == nil {
+				usedStorage.Add(q)
+			}
+		}
+		if hasPods && sp.Quota.MaxPods > 0 {
+			usedPods += sp.Quota.MaxPods
+		}
+	}
+
+	if hasCPU && strings.TrimSpace(next.CPULimit) != "" {
+		addCPU, err := resource.ParseQuantity(strings.TrimSpace(next.CPULimit))
+		if err != nil {
+			return fmt.Errorf("invalid CPU quota %q: %w", next.CPULimit, err)
+		}
+		total := usedCPU.DeepCopy()
+		total.Add(addCPU)
+		if total.Cmp(limitCPU) > 0 {
+			return fmt.Errorf("team CPU budget exceeded: already allocated %s, requested %s (total %s > team limit %s)", usedCPU.String(), addCPU.String(), total.String(), limitCPU.String())
+		}
+	}
+
+	if hasMem && strings.TrimSpace(next.MemoryLimit) != "" {
+		addMem, err := resource.ParseQuantity(strings.TrimSpace(next.MemoryLimit))
+		if err != nil {
+			return fmt.Errorf("invalid memory quota %q: %w", next.MemoryLimit, err)
+		}
+		total := usedMem.DeepCopy()
+		total.Add(addMem)
+		if total.Cmp(limitMem) > 0 {
+			return fmt.Errorf("team memory budget exceeded: already allocated %s, requested %s (total %s > team limit %s)", usedMem.String(), addMem.String(), total.String(), limitMem.String())
+		}
+	}
+
+	if hasStorage && strings.TrimSpace(next.StorageLimit) != "" {
+		addStorage, err := resource.ParseQuantity(strings.TrimSpace(next.StorageLimit))
+		if err != nil {
+			return fmt.Errorf("invalid storage quota %q: %w", next.StorageLimit, err)
+		}
+		total := usedStorage.DeepCopy()
+		total.Add(addStorage)
+		if total.Cmp(limitStorage) > 0 {
+			return fmt.Errorf("team storage budget exceeded: already allocated %s, requested %s (total %s > team limit %s)", usedStorage.String(), addStorage.String(), total.String(), limitStorage.String())
+		}
+	}
+
+	if hasPods && next.MaxPods > 0 {
+		totalPods := usedPods + next.MaxPods
+		if totalPods > team.Quota.MaxPods {
+			return fmt.Errorf("team pod budget exceeded: already allocated %d, requested %d (total %d > team limit %d)", usedPods, next.MaxPods, totalPods, team.Quota.MaxPods)
+		}
+	}
+
+	return nil
+}
+
+func parsePositiveQuota(raw, label string) (resource.Quantity, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0" {
+		return resource.Quantity{}, false, nil
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return resource.Quantity{}, false, fmt.Errorf("invalid team %s limit %q: %w", label, raw, err)
+	}
+	if q.Sign() <= 0 {
+		return resource.Quantity{}, false, nil
+	}
+	return q, true, nil
+}

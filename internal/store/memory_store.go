@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -844,8 +845,22 @@ func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 		if f.MemberID != "" && e.MemberID != f.MemberID {
 			continue
 		}
-		if f.Username != "" && e.Username != f.Username {
-			continue
+		if uq := strings.TrimSpace(f.Username); uq != "" || len(f.Usernames) > 0 {
+			matched := false
+			if uq != "" && strings.Contains(strings.ToLower(e.Username), strings.ToLower(uq)) {
+				matched = true
+			}
+			if !matched && len(f.Usernames) > 0 {
+				for _, name := range f.Usernames {
+					if strings.EqualFold(e.Username, name) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		if f.Verb != "" && e.Verb != f.Verb {
 			continue

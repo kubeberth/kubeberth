@@ -21,11 +21,13 @@ import {
 import { useI18n } from '../i18n';
 import { ProductionReview, changeLabel, isProduction } from './ProductionReview';
 import { formatTime } from '../utils';
+import { formatMemberLabel } from '../memberDisplay';
 
 interface Props {
   spaces: Space[];
   canExecute: boolean;
   currentUsername?: string;
+  memberNames?: Record<string, string>;
   initialHistory?: boolean;
   initialQuery?: string;
   selectedClusterId: string;
@@ -36,7 +38,7 @@ interface Props {
 
 export const ApprovalsView: React.FC<Props> = ({
   selectedClusterId,
-  spaces, canExecute, currentUsername, initialHistory, initialQuery,
+  spaces, canExecute, currentUsername, memberNames, initialHistory, initialQuery,
   clusters,
   plugins,
   onRefreshGlobal,
@@ -331,7 +333,7 @@ export const ApprovalsView: React.FC<Props> = ({
   const scopedHasAutoStorage = Boolean(!scopedNonDevManual && (scopedPol?.autoApproveStorageMaxGi ?? 0) > 0);
   const scopedHasAutoRoute = Boolean(!scopedNonDevManual && scopedPol?.autoApproveDevHttpRoute);
 
-  const searchFiltered = requests.filter(r => !query.trim() || [r.id,r.username,r.spaceName,r.namespace,r.volumeName,r.resourceName,r.trackName,r.releaseVersion,r.reason,r.serviceName,r.status,typeLabel(r)].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
+  const searchFiltered = requests.filter(r => !query.trim() || [r.id,r.username,r.username && memberNames?.[r.username],r.spaceName,r.namespace,r.volumeName,r.resourceName,r.trackName,r.releaseVersion,r.reason,r.serviceName,r.status,typeLabel(r)].some(v=>v?.toLowerCase().includes(query.trim().toLowerCase())));
   const matched = tab === 'pending'
     ? searchFiltered.filter((r) => {
         if (pendingScope === 'actionable') return canActOn(r);
@@ -522,7 +524,7 @@ export const ApprovalsView: React.FC<Props> = ({
                   <div className="kb-request-meta">
                     {tab!=='history' && <span>{r.id}</span>}
                     <span>{r.clusterName || r.clusterId} · {r.spaceName || r.namespace}</span>
-                    <span>@{r.username}</span>
+                    <span>{formatMemberLabel(r.username, memberNames)}</span>
                     <span>{formatTime(r.createdAt)}</span>
                     {r.expiresAt && (
                       <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
@@ -545,8 +547,8 @@ export const ApprovalsView: React.FC<Props> = ({
                     <details><summary className="cursor-pointer text-xs text-slate-600 dark:text-zinc-300">{zh?'查看处理过程':'View timeline'}</summary>
                     <p className="kb-request-meta">{zh?'申请编号':'Request ID'} · {r.id}　{zh?'命名空间':'Namespace'} · {r.namespace}</p>
                     <ol className="mt-3 border-l border-slate-200 dark:border-white/15 pl-3 space-y-2 text-xs text-slate-600 dark:text-zinc-300" aria-label={lang === 'zh' ? '申请时间线' : 'Request timeline'}>
-                      <li>{formatTime(r.createdAt)} · @{r.username || '—'} · {lang === 'zh' ? '提交申请' : 'Requested'} · {r.id}</li>
-                      {r.reviewedAt && <li>{formatTime(r.reviewedAt)} · {r.autoApproved ? (lang === 'zh' ? '系统自动审批' : 'Automatic approval') : `@${r.reviewedBy || (lang === 'zh' ? '未记录' : 'Not recorded')}`} · {r.status === 'rejected' ? (lang === 'zh' ? '拒绝' : 'Rejected') : (r.status === 'approved' || r.status === 'expired') ? (lang === 'zh' ? '批准' : 'Approved') : r.status}</li>}
+                      <li>{formatTime(r.createdAt)} · {formatMemberLabel(r.username, memberNames)} · {lang === 'zh' ? '提交申请' : 'Requested'} · {r.id}</li>
+                      {r.reviewedAt && <li>{formatTime(r.reviewedAt)} · {r.autoApproved ? (lang === 'zh' ? '系统自动审批' : 'Automatic approval') : formatMemberLabel(r.reviewedBy, memberNames)} · {r.status === 'rejected' ? (lang === 'zh' ? '拒绝' : 'Rejected') : (r.status === 'approved' || r.status === 'expired') ? (lang === 'zh' ? '批准' : 'Approved') : r.status}</li>}
                       {!r.reviewedAt && r.status !== 'pending' && <li>{lang === 'zh' ? '历史记录未提供审核时间' : 'Review time was not recorded'}</li>}
                       {r.status === 'expired' && <li>{r.expiresAt ? <>{formatTime(r.expiresAt)} · {lang === 'zh' ? '租约到期' : 'Lease expired'}</> : (lang === 'zh' ? '租约到期时间未记录' : 'Lease expiry time was not recorded')}</li>}
                       <li>{lang === 'zh' ? '已有结果' : 'Recorded result'}: {[r.claimName && `PVC: ${r.claimName}`, r.resourceName !== r.claimName && r.resourceName, r.allocatedHost, r.allocatedPort && `Port: ${r.allocatedPort}`, r.accessUrl, r.rejectReason].filter(Boolean).join(' · ') || (lang === 'zh' ? '未记录资源结果；审批状态不代表运行健康' : 'No resource result recorded; approval does not imply runtime health')}</li>
@@ -681,7 +683,7 @@ export const ApprovalsView: React.FC<Props> = ({
               <ol className="space-y-3 text-xs">
                 {auditEvents.map(ev => (
                   <li key={ev.id} className="border-l border-slate-200 dark:border-white/15 pl-3 space-y-1">
-                    <div>{formatTime(ev.createdAt)} · @{ev.username || '—'} · {ev.tokenName || ''}</div>
+                    <div>{formatTime(ev.createdAt)} · {formatMemberLabel(ev.username, memberNames)} · {ev.tokenName || ''}</div>
                     <div>
                       {ev.verb} · {ev.resource}{ev.name ? `/${ev.name}` : ''} ·
                       {ev.denied ? (lang === 'zh' ? '已拦截' : 'Blocked')
