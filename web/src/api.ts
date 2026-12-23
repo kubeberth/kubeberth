@@ -779,6 +779,16 @@ export interface PortalReviewRelease {
   updatedAt: string;
 }
 
+export interface PortalSpaceOverviewResponse {
+  space: Space;
+  resources: ResourceItem[];
+  clusterError?: string;
+  accessUrls: string[];
+  requests: ResourceRequest[];
+  blockedEvents: AuditEvent[];
+  recentEvents: AuditEvent[];
+}
+
 export interface PortalMeResponse {
   user: Identity;
   team?: Team;
@@ -1260,6 +1270,13 @@ export const api = {
   portalJoin: (body: { inviteCode: string; username: string; displayName?: string; password?: string }) =>
     req<{ token: string; user: Identity; team?: Team }>('/portal/join', { method: 'POST', body: JSON.stringify(body) }),
   portalMe: () => req<PortalMeResponse>('/portal/me'),
+  portalSpaceOverview: (spaceId: string) =>
+    req<PortalSpaceOverviewResponse>(`/portal/spaces/${encodeURIComponent(spaceId)}/overview`),
+  portalPodLogs: (spaceId: string, pod: string, container = '', tail = 200) => {
+    const q = new URLSearchParams({ tail: String(tail) });
+    if (container) q.set('container', container);
+    return req<{ logs: string }>(`/portal/spaces/${encodeURIComponent(spaceId)}/pods/${encodeURIComponent(pod)}/logs?${q}`);
+  },
   portalVendSpace: (body: { templateId: string; name: string; description?: string }) =>
     req<IssueTokenResponse & { space: Space }>('/portal/spaces', { method: 'POST', body: JSON.stringify(body) }),
   portalRenewToken: (id: string) =>

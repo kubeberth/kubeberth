@@ -27,6 +27,7 @@ import { api, Cluster, Identity, Member, Plugin, RegistryConfig, ResourceRequest
 import { market, MarketInstall } from './market';
 import { MarketExtensionFrame } from './components/MarketExtensionFrame';
 import { I18nProvider, useI18n } from './i18n';
+import { formatRoleLabel } from './roles';
 import { ThemeProvider, useTheme } from './theme';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
@@ -429,9 +430,7 @@ function Shell() {
   const componentCluster = componentId ? clusters.find(c => c.id === componentId) : undefined;
   const componentMissing = componentPage && !componentCluster;
   const acrossClusters = !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins'].includes(activeTab);
-  const roleLabel = zh
-    ? ({ admin: '管理员', ops: '运维', lead: '团队负责人' } as Record<string, string>)[user.role]
-    : user.role;
+  const roleLabel = formatRoleLabel(user.role, zh);
   const extensions = [
     ...(morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
       id: 'plugin:' + p.id,

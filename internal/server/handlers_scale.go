@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1068,6 +1069,146 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 		"openApiUrl":     pub + "/openapi/v1",
 		"mcpUrl":         pub + "/mcp",
 	})
+}
+
+func (s *Server) canReadPortalSpace(ctx context.Context, me *ext.Identity, sp *store.Space) bool {
+	if me == nil || sp == nil {
+		return false
+	}
+	if canViewTeam(me, sp.TeamID) {
+		return true
+	}
+	if me.UserID != "" && sp.OwnerMemberID == me.UserID {
+		return true
+	}
+	if me.Username != "" && sp.OwnerUsername == me.Username && (me.TeamID == "" || me.TeamID == sp.TeamID) {
+		return true
+	}
+	if me.UserID == "" {
+		return false
+	}
+	tokens, err := s.store.ListKubeconfigTokens(ctx, me.UserID, "")
+	if err != nil {
+		return false
+	}
+	now := time.Now()
+	for _, tk := range tokens {
+		if tk.Revoked {
+			continue
+		}
+		if tk.ExpiresAt != nil && !tk.ExpiresAt.After(now) {
+			continue
+		}
+		if store.GrantMatchesSpace(tk, sp) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handlePortalSpaceOverview(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	spaceID := chi.URLParam(r, "id")
+	sp, err := s.store.GetSpace(r.Context(), spaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	if !s.canReadPortalSpace(r.Context(), me, sp) {
+		writeErr(w, http.StatusForbidden, "space access denied")
+		return
+	}
+	c, _ := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if c != nil {
+		sp.ClusterName = c.Name
+	}
+
+	resources := make([]k8s.ResourceItem, 0)
+	clusterErr := ""
+	if s.k8sMgr != nil && c != nil {
+		attrs, _ := s.store.ListResourceAttributions(r.Context(), c.ID, sp.Namespace, "")
+		if items, err := s.k8sMgr.ListResources(r.Context(), c, sp.Namespace, attrs); err == nil {
+			resources = items
+		} else {
+			clusterErr = err.Error()
+		}
+	}
+
+	reqs, err := s.store.ListResourceRequests(r.Context(), "", sp.ID, "")
+	if err != nil || reqs == nil {
+		reqs = []*store.ResourceRequest{}
+	}
+	accessURLs := make([]string, 0)
+	seenURL := map[string]bool{}
+	for _, rq := range reqs {
+		if rq.Type == "route" && rq.Status == "approved" && rq.AccessURL != "" && !seenURL[rq.AccessURL] {
+			seenURL[rq.AccessURL] = true
+			accessURLs = append(accessURLs, rq.AccessURL)
+		}
+	}
+
+	blockedEvents, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
+		SpaceID:    sp.ID,
+		OnlyDenied: true,
+		Limit:      15,
+	})
+	if err != nil || blockedEvents == nil {
+		blockedEvents = []*store.AuditEvent{}
+	}
+	recentEvents, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
+		SpaceID: sp.ID,
+		Limit:   15,
+	})
+	if err != nil || recentEvents == nil {
+		recentEvents = []*store.AuditEvent{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"space":         sp,
+		"resources":     resources,
+		"clusterError":  clusterErr,
+		"accessUrls":    accessURLs,
+		"requests":      reqs,
+		"blockedEvents": blockedEvents,
+		"recentEvents":  recentEvents,
+	})
+}
+
+func (s *Server) handlePortalPodLogs(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	spaceID := chi.URLParam(r, "id")
+	sp, err := s.store.GetSpace(r.Context(), spaceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	if !s.canReadPortalSpace(r.Context(), me, sp) {
+		writeErr(w, http.StatusForbidden, "log access denied")
+		return
+	}
+	if s.k8sMgr == nil {
+		writeErr(w, http.StatusServiceUnavailable, "cluster manager unavailable")
+		return
+	}
+	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	pod := chi.URLParam(r, "pod")
+	container := r.URL.Query().Get("container")
+	tail, _ := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64)
+	if tail <= 0 {
+		tail = 200
+	} else if tail > 500 {
+		tail = 500
+	}
+	logs, err := s.k8sMgr.GetPodLogs(r.Context(), c, sp.Namespace, pod, container, tail)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 }
 
 func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {

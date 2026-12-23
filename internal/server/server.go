@@ -133,8 +133,10 @@ func (s *Server) setupRoutes() {
 			authed.Get("/auth/me", s.handleMe)
 			authed.Post("/auth/change-password", s.handleChangePassword)
 
-			// Employee Self-Service Portal (accessible to dev/pm/qa/lead/admin)
+			// Employee Self-Service Portal (accessible to members/leads/admins)
 			authed.Get("/portal/me", s.handlePortalMe)
+			authed.Get("/portal/spaces/{id}/overview", s.handlePortalSpaceOverview)
+			authed.Get("/portal/spaces/{id}/pods/{pod}/logs", s.handlePortalPodLogs)
 			authed.Post("/portal/spaces", s.handlePortalVendSpace)
 			authed.Post("/portal/tokens/{id}/renew", s.handlePortalRenewToken)
 

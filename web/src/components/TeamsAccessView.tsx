@@ -33,6 +33,7 @@ import {
   TeamInvite,
 } from '../api';
 import { useI18n } from '../i18n';
+import { formatRoleLabel, normalizeRole, ROLE_OPTIONS, roleDescription } from '../roles';
 import { isProduction } from './ProductionReview';
 import { copyToClipboard, formatTime } from '../utils';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
@@ -103,23 +104,9 @@ export const TeamsAccessView: React.FC<Props> = ({
 }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
-  const roles: Record<string, string> = {
-    admin: '管理员',
-    administrator: '管理员',
-    ops: '运维',
-    operator: '运维',
-    lead: '团队负责人',
-    dev: '开发',
-    developer: '开发',
-    qa: '测试',
-    pm: '产品经理',
-  };
   const environments: Record<string, string> = { dev: '开发', test: '测试', staging: '预发布', prod: '生产' };
   const envLabel = (env?: string) => (env ? (zh ? environments[env] || env : env) : zh ? '未指定' : 'Unspecified');
-  const roleLabel = (role: string) => {
-    const key = (role || '').trim().toLowerCase();
-    return zh ? roles[key] || role : role.toUpperCase();
-  };
+  const roleLabel = (role: string) => formatRoleLabel(role, zh);
   const teamDisplayName = (name?: string, id?: string) => {
     if (zh && (name === 'Default Team' || (!name && id === 'default'))) return '默认团队';
     if (!zh && (name === '默认团队' || (!name && id === 'default'))) return 'Default Team';
@@ -752,7 +739,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                         <div className="bg-slate-50 dark:bg-white/[0.03] border border-slate-200/75 dark:border-white/10 rounded-xl p-2.5 text-xs space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-500 dark:text-zinc-400 font-medium">
-                              {zh ? '团队负责人' : 'Team lead'}
+                              {zh ? '团队管理员' : 'Team admin'}
                             </span>
                             {tmLeads.length === 0 && (
                               <button
@@ -1202,10 +1189,8 @@ export const TeamsAccessView: React.FC<Props> = ({
                 </div>
                 <div>
                   <label className="kb-label">{zh ? '加入后角色' : 'Role'}</label>
-                  <select value={invForm.role} onChange={(e) => setInvForm({ ...invForm, role: e.target.value })} className="kb-input">
+                  <select value="dev" disabled className="kb-input opacity-80">
                     <option value="dev">{roleLabel('dev')}</option>
-                    <option value="qa">{roleLabel('qa')}</option>
-                    <option value="pm">{roleLabel('pm')}</option>
                   </select>
                 </div>
                 <div>
@@ -1517,23 +1502,13 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
               <div>
                 <label className="kb-label">{zh ? '角色' : 'Role'}</label>
-                <select value={memForm.role} onChange={(e) => setMemForm({ ...memForm, role: e.target.value })} className="kb-input">
-                  <option value="dev">{roleLabel('dev')}</option>
-                  <option value="pm">{roleLabel('pm')}</option>
-                  <option value="qa">{roleLabel('qa')}</option>
-                  <option value="lead">{roleLabel('lead')}</option>
-                  <option value="ops">{roleLabel('ops')}</option>
-                  <option value="admin">{roleLabel('admin')}</option>
+                <select value={normalizeRole(memForm.role)} onChange={(e) => setMemForm({ ...memForm, role: e.target.value })} className="kb-input">
+                  {ROLE_OPTIONS.map((r) => (
+                    <option key={r} value={r}>{roleLabel(r)}</option>
+                  ))}
                 </select>
                 <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
-                  {({
-                    dev: zh ? '进入「我的工作空间」查看分配的项目空间、获取 AI 接入包或领取个人沙盒。' : 'Uses My Workspace to access assigned spaces, AI packs, or personal sandboxes.',
-                    pm: zh ? '进入「我的工作空间」体验已部署的预览版本，可按需领取个人临时沙盒。' : 'Uses My Workspace to preview deployed releases and optionally claim a sandbox.',
-                    qa: zh ? '进入「我的工作空间」查看待验收版本、测试地址与反馈联系人。' : 'Uses My Workspace to review pending QA releases, URLs, and feedback contacts.',
-                    lead: zh ? '可登录控制台管理本团队空间、成员、空间模板与 AI 授权分发，不可越权审批生产变更。' : 'Can manage team spaces, members, templates, and AI grants within team budget; cannot approve prod changes.',
-                    ops: zh ? '可登录控制台管理集群、审批生产发布与高危资源申请，查看全盘审计。' : 'Manages clusters, approves production releases and high-risk requests, views full audit log.',
-                    admin: zh ? '拥有平台全部管理权限，包括团队预算、全局审批规则、集群与角色授权。' : 'Full platform control including team budgets, guardrails, clusters, and role assignments.',
-                  } as Record<string, string>)[memForm.role] || ''}
+                  {roleDescription(memForm.role, zh)}
                 </p>
               </div>
             </div>
