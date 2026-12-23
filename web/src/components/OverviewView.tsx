@@ -30,6 +30,7 @@ import { resourceLabels, shortLabel, verbLabels } from './auditLabels';
 import { auditOutcome, buildReminders, pendingForScope, Reminder, shortTime, stageStatus, tracksForScope } from './workbench';
 import { useWorkbench } from './useWorkbench';
 import { formatMemberLabel } from '../memberDisplay';
+import { formatEnvLabel } from '../envLabel';
 
 interface Props {
   selectedClusterId: string;
@@ -408,20 +409,22 @@ function SpaceDistributionCard({
   const shown = filtered.slice(0, 6);
 
   const envBadge = (sp: Space) => {
+    const label = formatEnvLabel(sp.environment || sp.clusterEnv, zh);
     if (isProduction(sp)) {
       return {
-        label: text('生产保护', 'Protected prod'),
+        label: zh ? `生产保护` : 'Protected prod',
         cls: 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-400/20',
       };
     }
-    if (sp.environment === 'test' || sp.environment === 'staging') {
+    const raw = (sp.environment || sp.clusterEnv || '').trim().toLowerCase();
+    if (raw === 'test' || raw === 'staging' || raw === 'uat') {
       return {
-        label: text('测试环境', 'Test / Staging'),
+        label,
         cls: 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-200/70 dark:border-cyan-400/20',
       };
     }
     return {
-      label: text('开发空间', 'Dev space'),
+      label,
       cls: 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-400/20',
     };
   };
@@ -437,7 +440,7 @@ function SpaceDistributionCard({
         <div className="flex items-center gap-4 shrink-0">
           <a className="kb-text-link text-xs" href="#/portal">
             <Sparkles size={13} />
-            {text('领开发空间', 'Claim dev space')}
+            {text('个人沙盒', 'Personal sandbox')}
           </a>
           <a className="kb-text-link text-xs" href="#/spaces">
             {text('全部空间', 'All spaces')}

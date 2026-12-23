@@ -26,6 +26,7 @@ import {
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { copyToClipboard, formatTime } from '../utils';
+import { formatEnvLabel } from '../envLabel';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
@@ -226,7 +227,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               hasActiveGrant?
               (zh?'查看已授权的空间和有效期，按需连接开发工具。':'Review active grants and connect your tools.'):
               needsGrant ? (zh ? '当前没有生效的接入授权，请联系管理员为已有空间重新授权。' : 'No active grants. Ask an administrator for a new grant to your existing space.') :
-              (zh?'先申请开发空间，再用接入包配置开发工具。':'Request a development space, then use its access pack to configure your tools.')}</p>
+              (zh?'查看已分配给你的项目空间、连接 AI 工具或验收版本；也可按需领取个人临时沙盒。':'Access assigned project spaces, connect AI tools, or review releases—or claim a personal sandbox when needed.')}</p>
             <a href={guideURL(zh,hasActiveGrant?'first-deployment#verify':needsGrant?'admin-handbook':'first-deployment#claim')} className="kb-text-link" target="_blank" rel="noopener noreferrer">
               {!hasActiveGrant&&needsGrant?(zh?'查看授权说明':'Access grant guidance'):(zh?'查看接入和部署示例':'Access and deployment guide')} →
             </a>
@@ -332,8 +333,21 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   {portalData.user.displayName || portalData.user.username}{' '}
                   {portalData.user.displayName && portalData.user.displayName!==portalData.user.username && <span className="kb-mono text-xs text-slate-400">@{portalData.user.username}</span>}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-zinc-400">
-                  {t.common.team} {teamDisplayName(portalData.team?.name, portalData.user.teamId)} · {zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}
+                <div className="text-xs text-slate-500 dark:text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span>{t.common.team} {teamDisplayName(portalData.team?.name, portalData.user.teamId)}</span>
+                  <span>·</span>
+                  <span>{zh ? '角色' : 'Role'} {roleLabel(portalData.user.role)}</span>
+                  <span>·</span>
+                  <span>
+                    {zh ? '团队负责人：' : 'Team lead: '}
+                    {portalData.teamLeads && portalData.teamLeads.length > 0
+                      ? portalData.teamLeads
+                          .map((l) => (l.displayName && l.displayName !== l.username ? `${l.displayName} (@${l.username})` : `@${l.username}`))
+                          .join('、')
+                      : zh
+                        ? '管理员代管'
+                        : 'Platform admin'}
+                  </span>
                 </div>
               </div>
               {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (
@@ -377,25 +391,53 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               <HolographicAccessCard pack={issuedPack} onClose={() => setIssuedPack(null)} />
             )}
 
-            {(portalData.mySpaces.length > 0 || myGrants.length > 0) && (() => {
+            {(() => {
               const mySpaceIds = new Set(portalData.mySpaces.map((sp) => sp.id));
               const grantForSpace = (spaceId: string) => {
                 const matching = myGrants.filter((tk) => tk.spaceId === spaceId);
                 return matching.find((tk) => grantActive(tk, now)) || matching[0];
               };
               const extraGrants = myGrants.filter((tk) => !tk.spaceId || !mySpaceIds.has(tk.spaceId));
-              return (
+              const projectSpacesCard = (
                 <div className="kb-card p-5 space-y-3">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-indigo-500" />
-                    {zh ? '我的开发空间与接入授权' : 'My dev spaces & access grants'} ({portalData.mySpaces.length})
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                      <Layers className="w-4 h-4 text-indigo-500" />
+                      {zh ? '我参与的项目空间与 AI 接入包' : 'My Project Spaces & AI Packs'} ({portalData.mySpaces.length})
+                    </h3>
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      {zh ? '包含团队分配的正式项目与你领取的个人沙盒' : 'Includes team-assigned projects and personal sandboxes'}
+                    </span>
+                  </div>
+                  {portalData.mySpaces.length === 0 && extraGrants.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/15 bg-slate-50/70 dark:bg-white/[0.02] p-4 text-xs text-slate-600 dark:text-zinc-300 space-y-1.5">
+                      <p className="font-medium text-slate-800 dark:text-zinc-100">
+                        {zh ? '目前还没有分配给你的项目空间' : 'No project spaces assigned to you yet'}
+                      </p>
+                      <p>
+                        {zh
+                          ? '正式业务项目由团队负责人创建并签发 AI 接入授权后会自动出现在这里。'
+                          : 'Team project spaces appear here once your Team Lead creates them and issues an AI access grant.'}
+                        {portalData.templates.length > 0
+                          ? (zh ? '如果你只是想做个人实验或原型验证，可以直接在下方「个人临时沙盒」自助领取。' : ' If you need a temporary workspace for experiments, claim a personal sandbox below.')
+                          : (portalData.teamLeads && portalData.teamLeads.length > 0
+                              ? (zh ? ` 可联系团队负责人：${portalData.teamLeads.map((l) => l.displayName || l.username).join('、')}。` : ` Contact your Team Lead: ${portalData.teamLeads.map((l) => l.displayName || l.username).join(', ')}.`)
+                              : '')}
+                      </p>
+                    </div>
+                  ) : null}
                   {portalData.mySpaces.length > 0 && (
                     <div className="space-y-2.5">
                       {portalData.mySpaces.map((sp) => {
                         const grant = grantForSpace(sp.id);
                         const active = grant ? grantActive(grant, now) : false;
                         const guideOpen = openGuideSpaceId === sp.id;
+                        const isOwnedSandbox = sp.ownerMemberId === portalData.user.id || sp.ownerUsername === portalData.user.username;
+                        const provenance = isOwnedSandbox && !sp.ttlExpiresAt
+                          ? { label: zh ? '我创建的空间' : 'Created by me', cls: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/70 dark:border-sky-400/25' }
+                          : isOwnedSandbox
+                            ? { label: zh ? '个人自助沙盒' : 'Personal sandbox', cls: 'bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-200/70 dark:border-violet-400/25' }
+                            : { label: zh ? '团队分配项目' : 'Team assigned', cls: 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-200/70 dark:border-cyan-400/25' };
                         return (
                           <div
                             key={sp.id}
@@ -405,6 +447,12 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="text-sm font-semibold text-slate-900 dark:text-white">{sp.name}</span>
+                                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${provenance.cls}`}>
+                                    {provenance.label}
+                                  </span>
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-slate-200/70 dark:bg-white/10 text-slate-700 dark:text-zinc-200">
+                                    {formatEnvLabel(sp.environment || sp.clusterEnv, zh)}
+                                  </span>
                                   <span className="text-[10px] kb-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                                     {sp.quota.cpuLimit} CPU / {sp.quota.memoryLimit}
                                   </span>
@@ -524,6 +572,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                   )}
                 </div>
               );
+              return !isReviewerRole ? projectSpacesCard : null;
             })()}
 
             {isReviewerRole && (
@@ -600,25 +649,78 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
               </SpotlightCard>
             )}
 
+            {isReviewerRole && (portalData.mySpaces.length > 0 || myGrants.length > 0) && (() => {
+              const mySpaceIds = new Set(portalData.mySpaces.map((sp) => sp.id));
+              const grantForSpace = (spaceId: string) => {
+                const matching = myGrants.filter((tk) => tk.spaceId === spaceId);
+                return matching.find((tk) => grantActive(tk, now)) || matching[0];
+              };
+              return (
+                <div className="kb-card p-5 space-y-3">
+                  <h3 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                    <Layers className="w-4 h-4 text-indigo-500" />
+                    {zh ? '我参与的项目空间与 AI 接入包' : 'My Project Spaces & AI Packs'} ({portalData.mySpaces.length})
+                  </h3>
+                  <div className="space-y-2.5">
+                    {portalData.mySpaces.map((sp) => {
+                      const grant = grantForSpace(sp.id);
+                      const active = grant ? grantActive(grant, now) : false;
+                      const isOwnedSandbox = sp.ownerMemberId === portalData.user.id || sp.ownerUsername === portalData.user.username;
+                      return (
+                        <div key={sp.id} className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm text-slate-900 dark:text-white">{sp.name}</span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
+                              {isOwnedSandbox ? (zh ? '个人自助沙盒' : 'Personal sandbox') : (zh ? '团队分配项目' : 'Team assigned')}
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-white/10 text-slate-700 dark:text-zinc-200">
+                              {formatEnvLabel(sp.environment || sp.clusterEnv, zh)}
+                            </span>
+                          </div>
+                          {grant && (
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full ${active ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+                              {active ? (zh ? '授权生效中' : 'Active') : (zh ? '授权已过期' : 'Expired')}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {myGrants.filter((tk) => !tk.spaceId || !mySpaceIds.has(tk.spaceId)).length > 0 && (
+                      <div className="text-[11px] text-slate-500">{zh ? '另有其他临时授权已关联到当前账号。' : 'Additional grants are attached to this account.'}</div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Self-Service Sandbox Vending */}
             {(() => {
               const vendingBody = (
               <div className="space-y-4">
-                <div className="flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-indigo-500" />
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">{t.portal.vendBtn}</h2>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Plus className="w-4 h-4 text-indigo-500" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      {zh ? '个人临时沙盒（按需自助领取）' : 'Personal Temporary Sandbox (Self-service)'}
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                    {zh
+                      ? '适合个人原型验证与临时特性调试，带有效期自动回收，不影响团队正式项目空间。'
+                      : 'Best for quick prototypes and isolated experiments. Automatically expires and reclaims resources without affecting team project spaces.'}
+                  </p>
                 </div>
 
                 {portalData.templates.length === 0 ? (
                   <div className="kb-portal-empty text-sm text-slate-600 dark:text-zinc-300">
-                    <p>{zh ? '当前团队还没有可申请的开发环境。' : 'Your team has no development environments available to request.'}</p>
+                    <p>{zh ? '当前团队尚未开启个人临时沙盒模板。' : 'Your team has not enabled personal sandbox templates yet.'}</p>
                     {canCreateTemplate ? (
-                      <a href="#/teams/templates" className="kb-btn-primary">
-                        {zh ? '前往创建模板' : 'Create a template'}
+                      <a href="#/spaces/templates" className="kb-btn-primary">
+                        {zh ? '前往配置自助空间模板' : 'Configure sandbox templates'}
                       </a>
                     ) : (
                       <p>
-                        {zh ? '请联系团队管理员创建模板。' : 'Ask your team administrator to create a template.'}
+                        {zh ? '如需临时沙盒，请联系团队负责人或管理员开启模板。' : 'Ask your Team Lead or administrator to enable a template.'}
                         {(portalData.team?.approverName || portalData.team?.approverContact) && (
                           <span className="block mt-1 break-words">
                             {zh ? '团队审批人' : 'Team approver'} {[portalData.team.approverName, portalData.team.approverContact].filter(Boolean).join(' · ')}

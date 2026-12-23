@@ -785,6 +785,7 @@ export interface PortalMeResponse {
   templates: SpaceTemplate[];
   mySpaces: Space[];
   myTokens: KubeconfigToken[];
+  teamLeads?: { id: string; username: string; displayName: string }[];
   reviewReleases?: PortalReviewRelease[];
   publicUrl: string;
   openApiUrl: string;

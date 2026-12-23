@@ -26,7 +26,7 @@ func LoadProductionTargets(ctx context.Context, repo Repository) (ProductionTarg
 
 func ProductionEnv(env string) bool {
 	switch strings.ToLower(strings.TrimSpace(env)) {
-	case "prod", "production":
+	case "prod", "production", "生产":
 		return true
 	}
 	return false

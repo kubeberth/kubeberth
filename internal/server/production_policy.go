@@ -6,6 +6,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -16,11 +18,19 @@ func canViewTeam(me *ext.Identity, teamID string) bool {
 }
 
 func validEnvironment(env string) bool {
-	switch env {
-	case "", "dev", "test", "staging", "prod":
+	env = strings.TrimSpace(env)
+	if env == "" {
 		return true
 	}
-	return false
+	if utf8.RuneCountInString(env) > 24 {
+		return false
+	}
+	for _, r := range env {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // Make an explicit distinction between the release destination, environment,

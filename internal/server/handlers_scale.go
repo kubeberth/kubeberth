@@ -925,20 +925,40 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 		tpl.ClusterName = cNames[tpl.ClusterID]
 	}
 
+	myTokens, _ := s.store.ListKubeconfigTokens(r.Context(), me.UserID, "")
+	if myTokens == nil {
+		myTokens = []*store.KubeconfigToken{}
+	}
+	authorizedSpaces := map[string]bool{}
+	for _, tk := range myTokens {
+		if !tk.Revoked && tk.SpaceID != "" {
+			authorizedSpaces[tk.SpaceID] = true
+		}
+	}
+
 	allSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
 	mySpaces := make([]*store.Space, 0)
 	for _, sp := range allSpaces {
-		if sp.OwnerMemberID == me.UserID || sp.OwnerUsername == me.Username {
+		if sp.OwnerMemberID == me.UserID || sp.OwnerUsername == me.Username || authorizedSpaces[sp.ID] {
 			sp.ClusterName = cNames[sp.ClusterID]
 			mySpaces = append(mySpaces, sp)
 		}
 	}
-	myTokens, _ := s.store.ListKubeconfigTokens(r.Context(), me.UserID, "")
 	if tpls == nil {
 		tpls = []*store.SpaceTemplate{}
 	}
-	if myTokens == nil {
-		myTokens = []*store.KubeconfigToken{}
+
+	teamLeads := make([]map[string]string, 0)
+	if teamMembers, err := s.store.ListMembers(r.Context(), me.TeamID); err == nil {
+		for _, m := range teamMembers {
+			if m.Role == "lead" && !m.Disabled {
+				teamLeads = append(teamLeads, map[string]string{
+					"id":          m.ID,
+					"username":    m.Username,
+					"displayName": m.DisplayName,
+				})
+			}
+		}
 	}
 
 	// Lightweight read-only review/preview releases for QA / PM roles (and anyone on the team).
@@ -1042,6 +1062,7 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 		"templates":      tpls,
 		"mySpaces":       mySpaces,
 		"myTokens":       myTokens,
+		"teamLeads":      teamLeads,
 		"reviewReleases": reviewReleases,
 		"publicUrl":      pub,
 		"openApiUrl":     pub + "/openapi/v1",

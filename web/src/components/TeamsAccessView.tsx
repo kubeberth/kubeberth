@@ -746,6 +746,49 @@ export const TeamsAccessView: React.FC<Props> = ({
                       </span>
                     </div>
 
+                    {(() => {
+                      const tmLeads = tmMembers.filter((m) => m.role === 'lead' && !m.disabled);
+                      return (
+                        <div className="bg-slate-50 dark:bg-white/[0.03] border border-slate-200/75 dark:border-white/10 rounded-xl p-2.5 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 dark:text-zinc-400 font-medium">
+                              {zh ? '团队负责人' : 'Team lead'}
+                            </span>
+                            {tmLeads.length === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setTab('members')}
+                                className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                              >
+                                {zh ? '去成员管理指定 →' : 'Assign in Members →'}
+                              </button>
+                            )}
+                          </div>
+                          {tmLeads.length > 0 ? (
+                            <>
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                {tmLeads.map((ld) => (
+                                  <span
+                                    key={ld.id}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium text-[11px]"
+                                  >
+                                    {ld.displayName && ld.displayName !== ld.username ? `${ld.displayName} (@${ld.username})` : `@${ld.username}`}
+                                  </span>
+                                ))}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                {zh ? '可在团队预算内创建空间、管理成员与分发 AI 授权' : 'Can manage spaces, members, and AI grants within team budget'}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-slate-700 dark:text-zinc-200 font-medium">
+                              {zh ? '暂由平台管理员代管' : 'Managed by platform admin'}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-400/20 rounded-xl p-2.5 text-xs">
                       <div className="text-slate-500 dark:text-zinc-400">{zh ? '审批提醒联系人（展示用）：' : 'Approver contact (display):'}</div>
                       <div className="font-medium text-slate-800 dark:text-zinc-100 mt-0.5">
@@ -1482,6 +1525,16 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <option value="ops">{roleLabel('ops')}</option>
                   <option value="admin">{roleLabel('admin')}</option>
                 </select>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+                  {({
+                    dev: zh ? '进入「我的工作空间」查看分配的项目空间、获取 AI 接入包或领取个人沙盒。' : 'Uses My Workspace to access assigned spaces, AI packs, or personal sandboxes.',
+                    pm: zh ? '进入「我的工作空间」体验已部署的预览版本，可按需领取个人临时沙盒。' : 'Uses My Workspace to preview deployed releases and optionally claim a sandbox.',
+                    qa: zh ? '进入「我的工作空间」查看待验收版本、测试地址与反馈联系人。' : 'Uses My Workspace to review pending QA releases, URLs, and feedback contacts.',
+                    lead: zh ? '可登录控制台管理本团队空间、成员、空间模板与 AI 授权分发，不可越权审批生产变更。' : 'Can manage team spaces, members, templates, and AI grants within team budget; cannot approve prod changes.',
+                    ops: zh ? '可登录控制台管理集群、审批生产发布与高危资源申请，查看全盘审计。' : 'Manages clusters, approves production releases and high-risk requests, views full audit log.',
+                    admin: zh ? '拥有平台全部管理权限，包括团队预算、全局审批规则、集群与角色授权。' : 'Full platform control including team budgets, guardrails, clusters, and role assignments.',
+                  } as Record<string, string>)[memForm.role] || ''}
+                </p>
               </div>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer pt-1">

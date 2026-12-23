@@ -484,13 +484,10 @@ function Shell() {
           type="button"
           className="kb-portal-switch"
           onClick={() => setActiveTab('portal')}
-          title={zh ? '切换到开发者视角，亲自体验领取开发空间与获取 AI 接入包' : 'Switch to Developer Portal to claim a space and get an AI Access Pack'}
+          title={zh ? '切换到普通成员视角（查看已分配项目空间或领个人临时沙盒）' : 'Switch to member perspective (view assigned project spaces or personal sandboxes)'}
         >
-          <Sparkles size={17} className="text-cyan-300 shrink-0" />
-          <div className="min-w-0">
-            <strong>{t.nav.portal}</strong>
-            <span>{zh ? '申请空间 · 获取接入包' : 'Request space · Access pack'}</span>
-          </div>
+          <Sparkles size={14} className="shrink-0 opacity-75" />
+          <span className="truncate">{zh ? `成员视角 · ${t.nav.portal}` : `Member View · ${t.nav.portal}`}</span>
         </button>
         <footer>
           <span className="kb-avatar" aria-hidden="true">

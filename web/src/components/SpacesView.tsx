@@ -51,6 +51,7 @@ import { isProduction, ProductionReview } from './ProductionReview';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
 import { SpaceTemplatesPanel } from './SpaceTemplatesPanel';
 import { formatMemberLabel } from '../memberDisplay';
+import { ENV_PRESETS, envNamespacePrefix, formatEnvLabel, isProdEnvValue } from '../envLabel';
 import type { MarketInstall } from '../market';
 import { MarketExtensionFrame } from './MarketExtensionFrame';
 
@@ -184,18 +185,13 @@ export const SpacesView: React.FC<Props> = ({
     setErrMsg('');
     const targetClusterId = selectedClusterId || clusters[0]?.id || '';
     const targetClusterEnv = clusters.find(c => c.id === targetClusterId)?.env || 'dev';
-    const defaultEnv = targetClusterEnv === 'prod' && !canExecute ? 'dev' : targetClusterEnv;
+    const defaultEnv = isProdEnvValue(targetClusterEnv) && !canExecute ? 'dev' : targetClusterEnv;
     setForm({...defaults, environment: defaultEnv, teamId:teamFilter || teams[0]?.id || '', clusterId: targetClusterId});
     setShowCreate(true);
   };
-  const environmentChoices = [
-    ['',zh?'跟随集群':'Follow cluster'], ['dev',zh?'开发':'Development'], ['test',zh?'测试':'Test'],
-    ['staging',zh?'预发布':'Staging'], ['prod',zh?'生产':'Production'],
-  ];
-  const purpose = (space:Space) => {
-    if (isProduction(space)) return zh ? '生产' : 'Production';
-    const key = space.environment || space.clusterEnv || 'dev';
-    return environmentChoices.find(([k]) => k === key)?.[1] || key;
+  const purpose = (space: Space) => {
+    if (isProduction(space)) return formatEnvLabel(space.environment || 'prod', zh);
+    return formatEnvLabel(space.environment || space.clusterEnv, zh);
   };
   const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
@@ -581,7 +577,7 @@ export const SpacesView: React.FC<Props> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSpace) return;
-    if ((environment === 'prod' || activeSpace.environment === 'prod') && environment !== (activeSpace.environment || '') &&
+    if ((isProdEnvValue(environment) || isProdEnvValue(activeSpace.environment)) && environment !== (activeSpace.environment || '') &&
         !confirm(zh ? '确认更改此空间的生产用途？生产集群或发布目标仍会受到保护。' : 'Change the explicit production setting? Cluster and track protection still apply.')) return;
     setSaving(true);
     setSettingsSaved(false);
@@ -656,6 +652,9 @@ export const SpacesView: React.FC<Props> = ({
                 </span>
                 <span className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                   {activeSpace.clusterName || activeSpace.clusterId}
+                </span>
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200/70 dark:border-cyan-400/20">
+                  {purpose(activeSpace)}
                 </span>
                 {(activeSpace.frozen || production) && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
@@ -1298,11 +1297,52 @@ export const SpacesView: React.FC<Props> = ({
         {/* Tab 7: Guardrails, Quota & Registry */}
         {spaceTab === 'settings' && (
           <form onSubmit={handleSaveSettings} className="kb-card p-5 space-y-5 max-w-2xl">
-            {canExecute && <div><label className="kb-label">{zh?'空间用途':'Environment'}
-              <select className="kb-input" value={environment} onChange={e=>setEnvironment(e.target.value)}>
-                {environmentChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
-              </select>
-            </label><p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'明确指定生产、发布通道的生产目标，以及生产集群内的空间均受保护。':'Manual designation, release destinations and production clusters all confer protection.'}</p></div>}
+            {canExecute && (
+              <div className="space-y-2">
+                <label className="kb-label">{zh ? '环境标签（常用预设或自定义）' : 'Environment label (preset or custom)'}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEnvironment('')}
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+                      !environment
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 dark:bg-white/5 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-white/10 hover:border-indigo-400'
+                    }`}
+                  >
+                    {zh ? '跟随集群' : 'Follow cluster'}
+                  </button>
+                  {ENV_PRESETS.map((p) => (
+                    <button
+                      type="button"
+                      key={p.key}
+                      onClick={() => setEnvironment(p.key)}
+                      className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+                        environment.trim().toLowerCase() === p.key
+                          ? isProdEnvValue(p.key)
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-slate-50 dark:bg-white/5 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-white/10 hover:border-indigo-400'
+                      }`}
+                    >
+                      {zh ? p.zh : p.en}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="kb-input"
+                  maxLength={24}
+                  value={environment}
+                  onChange={(e) => setEnvironment(e.target.value)}
+                  placeholder={zh ? '如 dev、uat、联调、灰度（留空跟随集群）' : 'e.g. dev, uat, canary, demo'}
+                />
+                <p className="text-xs text-slate-600 dark:text-zinc-300">
+                  {isProdEnvValue(environment)
+                    ? (zh ? '已标记为生产空间：禁止 AI 直写，变更需审批。' : 'Marked as production: direct AI writes disabled, changes require approval.')
+                    : (zh ? '常规护栏空间：环境名称可自由定义；明确标记为生产、发布通道的生产目标或生产集群内的空间均受写入保护。' : 'Standard guarded space: customize the label freely. Production labels, release targets, and prod clusters enforce write protection.')}
+                </p>
+              </div>
+            )}
 
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
@@ -1810,7 +1850,7 @@ export const SpacesView: React.FC<Props> = ({
                 <p>{sp.ownerUsername?formatMemberLabel(sp.ownerUsername, memberNames):zh?'未指定负责人':'No owner'}</p></div>
               <div>
                 <span className="kb-space-policy"><Icon size={14}/>{status}</span>
-                <p>{prod?(zh?'限制工具直接写入':'Direct writes restricted'):(zh?'用途 · ':'Purpose · ')+purpose(sp)}</p>
+                <p>{prod?(zh?`环境 · ${purpose(sp)} · 限制工具直接写入`:`${purpose(sp)} · Direct writes restricted`):(zh?'环境 · ':'Environment · ')+purpose(sp)}</p>
               </div>
               <div>
                 <strong>{[sp.quota?.cpuLimit && 'CPU ≤ '+sp.quota.cpuLimit, sp.quota?.memoryLimit && (zh?'内存':'Memory')+' ≤ '+sp.quota.memoryLimit].filter(Boolean).join(' · ')|| (zh?'未设置计算配额':'No compute quota set')}</strong>
@@ -1856,13 +1896,60 @@ export const SpacesView: React.FC<Props> = ({
                   {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
                 </select>
               </div>
-              <div>
-                <label className="kb-label">{zh?'空间用途':'Environment'}</label>
-                <select className="kb-input" value={form.environment} onChange={e=>setForm({...form,environment:e.target.value,autoSleepSchedule:e.target.value==='prod'?'':form.autoSleepSchedule})}>
-                  {environmentChoices.filter(([id])=>id && (id!=='prod'||canExecute)).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-                </select>
+              <div className="sm:col-span-2 space-y-2">
+                <label className="kb-label">{zh ? '环境标签（常用预设或自定义）' : 'Environment label (preset or custom)'}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {ENV_PRESETS.filter((p) => !isProdEnvValue(p.key) || canExecute).map((p) => (
+                    <button
+                      type="button"
+                      key={p.key}
+                      onClick={() => {
+                        const slug = form.name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+                        const nextPrefix = envNamespacePrefix(p.key);
+                        setForm({
+                          ...form,
+                          environment: p.key,
+                          autoSleepSchedule: isProdEnvValue(p.key) ? '' : form.autoSleepSchedule,
+                          namespace: nsManual ? form.namespace : (slug ? `${nextPrefix}-${slug}` : ''),
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+                        form.environment.trim().toLowerCase() === p.key
+                          ? isProdEnvValue(p.key)
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-slate-50 dark:bg-white/5 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-white/10 hover:border-indigo-400'
+                      }`}
+                    >
+                      {zh ? p.zh : p.en}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="kb-input"
+                  maxLength={24}
+                  value={form.environment}
+                  onChange={(e) => {
+                    const nextEnv = e.target.value;
+                    const slug = form.name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+                    const clusterEnv = clusters.find((c) => c.id === form.clusterId)?.env || 'dev';
+                    const nextPrefix = envNamespacePrefix(nextEnv || clusterEnv);
+                    setForm({
+                      ...form,
+                      environment: nextEnv,
+                      autoSleepSchedule: isProdEnvValue(nextEnv) ? '' : form.autoSleepSchedule,
+                      namespace: nsManual ? form.namespace : (slug ? `${nextPrefix}-${slug}` : ''),
+                    });
+                  }}
+                  placeholder={zh ? '如 dev、uat、联调、灰度' : 'e.g. dev, uat, canary, demo'}
+                />
+                <p className={`text-[11px] ${isProdEnvValue(form.environment) ? 'text-rose-600 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-zinc-400'}`}>
+                  {isProdEnvValue(form.environment)
+                    ? (zh ? '受保护生产空间：禁止 AI 直写，变更需审批。' : 'Protected production space: direct AI writes disabled, changes require approval.')
+                    : (zh ? '常规护栏空间：环境标签支持自定义；中文标签会自动使用安全前缀生成命名空间（如 dev-xxx）。' : 'Standard guarded space: custom labels supported; non-ASCII labels safely fall back to dev- prefix for namespaces.')}
+                </p>
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="kb-label">{t.spaces.fieldName}</label>
                 <input
                   required
@@ -1870,7 +1957,8 @@ export const SpacesView: React.FC<Props> = ({
                   onChange={(e) => {
                     const name = e.target.value;
                     const slug = name.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
-                    setForm({ ...form, name, namespace: nsManual ? form.namespace : slug ? (form.environment || clusters.find(c=>c.id===form.clusterId)?.env || 'dev')+'-'+slug : '' });
+                    const clusterEnv = clusters.find((c) => c.id === form.clusterId)?.env || 'dev';
+                    setForm({ ...form, name, namespace: nsManual ? form.namespace : slug ? envNamespacePrefix(form.environment || clusterEnv) + '-' + slug : '' });
                   }}
                   className="kb-input"
                   placeholder={t.spaces.fieldNamePh}
@@ -1904,7 +1992,7 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               <div className="sm:col-span-2">
                 <label className="kb-label">{zh?'定时休眠（每天到点暂停省资源，次日可在空间页一键恢复）':'Auto-sleep schedule (HH:MM, optional)'}</label>
-                <input placeholder={zh?'例如 22:00（留空不自动休眠）':'22:00 (optional)'} disabled={form.environment==='prod'||clusters.some(c=>c.id===form.clusterId&&c.env==='prod')} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
+                <input placeholder={zh?'例如 22:00（留空不自动休眠）':'22:00 (optional)'} disabled={isProdEnvValue(form.environment)||clusters.some(c=>c.id===form.clusterId&&isProdEnvValue(c.env))} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
             <div className="grid grid-cols-4 gap-2">
