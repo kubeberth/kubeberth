@@ -227,7 +227,7 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
                     className="kb-btn-secondary w-full py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-cyan-500" />
-                    {lang === 'zh' ? '我是开发/测试成员：进入「我的开发环境」领空间' : t.setup.portalLink}
+                    {lang === 'zh' ? '我是团队成员：进入「我的工作空间」' : t.setup.portalLink}
                   </button>
                 </div>
               )}

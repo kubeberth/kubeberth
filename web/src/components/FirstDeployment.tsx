@@ -76,7 +76,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
       icon: Sparkles,
       label: text('第 4 步 · 领取开发空间，拿到 AI 接入包', 'Step 4 · Claim a space & get AI Access Pack'),
       ready: false,
-      info: text('去「我的开发环境」选模板一键领取，拿到可直接给 Cursor / Claude Code 用的 MCP 与 SKILL.md', 'Open My Dev Spaces to claim a space and copy your MCP / SKILL.md pack'),
+      info: text('去「我的工作空间」选模板领取个人沙盒，拿到可直接给 Cursor / Claude Code 用的 MCP 与 SKILL.md', 'Open My Workspace to claim a sandbox and copy your MCP / SKILL.md pack'),
       href: '#/portal',
     },
   ];
@@ -93,7 +93,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
           <h2>{text('按顺序走完 4 步，拿到 AI 安全接入包', 'Follow 4 steps to get your AI Access Pack')}</h2>
           <p>
             {text(
-              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的开发环境」申请一个独立空间，把生成的接入包配进 Cursor / Claude Code / Codex 即可在授权范围内部署应用。',
+              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的工作空间」申请一个独立沙盒，把生成的接入包配进 Cursor / Claude Code / Codex 即可在授权范围内部署应用。',
               'Never hand cluster-admin credentials to an agent. Set quota & guardrails, claim a scoped dev space, and connect Cursor or Claude Code safely.'
             )}
           </p>
@@ -124,7 +124,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
         {nextStep?.href ? (
           <a href={nextStep.href} className="kb-btn-primary">
             {next === 3
-              ? text('去「我的开发环境」领取空间', 'Open My Dev Spaces')
+              ? text('去「我的工作空间」领取空间', 'Open My Workspace')
               : text(`继续：${nextStep.label.replace(/^第 \d+ 步 · /, '')}`, `Continue: ${nextStep.label}`)}
             <ArrowRight size={15} />
           </a>
@@ -181,7 +181,7 @@ export function SpacesWithoutTracks({
           <h2>{title}</h2>
           <p>
             {!spaces.length
-              ? text('去「我的开发环境」一键领取，或在「项目空间」手动新建一个空间。', 'Claim one in My Dev Spaces or create one in Spaces.')
+              ? text('去「我的工作空间」一键领取，或在「项目空间」手动新建一个空间。', 'Claim one in My Workspace or create one in Spaces.')
               : text(
                   '点进下方空间可查看运行状态、实时拓扑或为成员签发授权；应用验证通过后，去「版本发布」推进测试与生产上线。',
                   'Open a space below to inspect live workloads, view topology, or issue member grants. Once verified in dev, create a Release Track to promote to test and production.'
@@ -218,7 +218,7 @@ export function SpacesWithoutTracks({
       <div className="kb-start-footer">
         {spaces.length === 0 ? (
           <a href="#/portal" className="kb-btn-primary">
-            {text('去「我的开发环境」领取空间', 'Claim a dev space')}
+            {text('去「我的工作空间」领取空间', 'Claim a sandbox')}
             <ArrowRight size={15} />
           </a>
         ) : (
@@ -246,7 +246,7 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const steps = [
     {
-      label: text('1. 在「我的开发环境」申请开发空间', '1. Request a dev space in the portal'),
+      label: text('1. 在「我的工作空间」申请开发沙盒', '1. Request a sandbox in My Workspace'),
       desc: text(
         '选好模板、填个应用名，立刻拿到包含 MCP 配置、SKILL.md 和受限 kubeconfig 的安全接入包。',
         'Pick a template, name your app, and get an access pack with MCP config, SKILL.md and scoped kubeconfig.'
@@ -304,12 +304,12 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
         <strong>{text('想马上自己试一遍？', 'Want to try it yourself right now?')}</strong>
         <p>
           {text(
-            '管理员也可以直接进入「我的开发环境」，像普通开发者一样亲自体验领空间和导出 AI 接入包。',
+            '管理员也可以直接进入「我的工作空间」，像普通成员一样亲自体验查看服务状态与领取个人沙盒。',
             'Admins can also open My Dev Spaces directly to experience claiming a space and generating an AI Access Pack.'
           )}
         </p>
         <a className="kb-text-link" href="#/portal">
-          {text('立即进入我的开发环境', 'Open My Dev Spaces')}
+          {text('立即进入我的工作空间', 'Open My Workspace')}
           <ArrowRight size={14} />
         </a>
       </div>

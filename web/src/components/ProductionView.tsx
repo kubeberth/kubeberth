@@ -179,7 +179,7 @@ function SpaceMeta({ space }: { space: Space }) {
       </p>
       <p>
         {zh ? '生产依据' : 'Protected by'}　{(space.productionReasons || []).map((r) => labels[r] || r).join(' / ') || (space.environment==='prod'?labels.space : labels.cluster)}
-        {' · '}{zh ? '空间负责人' : 'Space owner'}　{space.ownerUsername || (zh ? '未指定' : 'Not assigned')}
+        {' · '}{zh ? '空间负责人' : 'Space owner'}　{space.ownerUsername ? (space.ownerUsername === 'admin' && zh ? '平台管理员 (@admin)' : `@${space.ownerUsername}`) : (zh ? '未指定' : 'Not assigned')}
       </p>
       {env === 'dev' && (
         <p className="text-amber-800 dark:text-amber-300">

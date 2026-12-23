@@ -468,7 +468,7 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, memberNames, ini
               </button>
             ) : (
               <a href="#/portal" className="kb-text-link text-xs">
-                {zh ? '去「我的开发环境」领取空间并体验 AI 部署 →' : 'Open My Dev Spaces to try a deployment →'}
+                {zh ? '去「我的工作空间」领取沙盒并体验 AI 部署 →' : 'Open My Workspace to try a deployment →'}
               </a>
             )}
           </div>

@@ -910,13 +910,13 @@ export const SpacesView: React.FC<Props> = ({
                     </p>
                   </div>
                   <ol className="space-y-2 text-xs text-slate-700 dark:text-zinc-300 list-decimal pl-5">
-                    <li>{zh ? '在「我的开发环境」获取个人接入包，或点击下方按钮为团队成员签发授权' : 'Get your personal access pack in My Dev Spaces, or issue a grant for a teammate below'}</li>
+                    <li>{zh ? '在「我的工作空间」获取个人接入包，或点击下方按钮为团队成员签发授权' : 'Get your personal access pack in My Workspace, or issue a grant for a teammate below'}</li>
                     <li>{zh ? '将 MCP 配置填入 Cursor / Claude Code / Codex，先确认空间边界与配额，再部署应用' : 'Configure MCP in Cursor / Claude Code / Codex, check scope and quota first, then deploy'}</li>
                     <li>{zh ? '通过 kubectl port-forward 进行本地自测，完成后返回此页查看资源状态、拓扑与操作记录' : 'Test locally with kubectl port-forward, then return here to inspect resources, topology, and activity'}</li>
                   </ol>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <a href="#/portal" className="kb-btn-primary text-xs">
-                      {zh ? '前往「我的开发环境」获取接入包' : 'Open My Dev Spaces'}
+                      {zh ? '前往「我的工作空间」获取接入包' : 'Open My Workspace'}
                     </a>
                     <button
                       type="button"
@@ -1246,11 +1246,11 @@ export const SpacesView: React.FC<Props> = ({
                           </span>
                         )}
                         <span className="font-medium text-slate-900 dark:text-zinc-100">
-                          {r.trackName ? r.trackName+' · '+r.releaseVersion : r.volumeName || r.serviceName || r.resourceName || r.id}
+                          {r.trackName ? r.trackName+' · '+r.releaseVersion : [r.volumeName || r.serviceName || r.resourceName || r.id, r.size].filter(Boolean).join(' · ')}
                         </span>
                       </div>
                       <div className="text-slate-500 dark:text-zinc-400 mt-1">
-                        @{r.username} · {r.reason} {r.accessUrl && <span className="kb-mono text-cyan-600 dark:text-cyan-400 ml-2">{r.accessUrl}</span>}
+                        {formatMemberLabel(r.username, memberNames)} · {r.reason} {r.accessUrl && <span className="kb-mono text-cyan-600 dark:text-cyan-400 ml-2">{r.accessUrl}</span>}
                       </div>
                     </div>
                     <span className="px-2.5 py-0.5 rounded-full kb-mono bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200">
@@ -1811,7 +1811,7 @@ export const SpacesView: React.FC<Props> = ({
           </p>
           <div className="flex flex-wrap justify-center gap-2.5 pt-1">
             <a href="#/portal" className="kb-btn-primary">
-              {zh ? '去「我的开发环境」一键领取' : 'Claim in My Dev Spaces'}
+              {zh ? '去「我的工作空间」一键领取' : 'Claim in My Workspace'}
             </a>
             <button onClick={openCreate} className="kb-btn-secondary">
               <Plus className="w-4 h-4" />

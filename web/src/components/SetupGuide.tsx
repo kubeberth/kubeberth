@@ -49,10 +49,10 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
     {
       title: text('领取开发空间并下载 AI 接入包', 'Claim a dev space & get the AI Access Pack'),
       hint: text(
-        '你可以直接进入「我的开发环境」亲自选模板领取空间，或生成邀请链接发给同事。领取后会立刻弹出专属接入包（含 MCP 配置、SKILL.md 和受限 kubeconfig）。',
+        '你可以直接进入「我的工作空间」亲自查看分配项目或领个人沙盒，或生成邀请链接发给同事。领取后会立刻弹出专属接入包（含 MCP 配置、SKILL.md 和受限 kubeconfig）。',
         'Open My Dev Spaces to claim a space yourself, or share a team invite link. Claiming generates an AI Access Pack (MCP config, SKILL.md and scoped kubeconfig).'
       ),
-      action: text('进入我的开发环境', 'Open My Dev Spaces'),
+      action: text('进入我的工作空间', 'Open My Workspace'),
       route: 'portal',
     },
     {

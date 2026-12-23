@@ -487,7 +487,7 @@ function SpaceDistributionCard({
             return (
               <div
                 key={sp.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 rounded-xl border border-slate-200/75 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] hover:border-indigo-300/80 dark:hover:border-indigo-500/40 transition-colors"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3.5 rounded-xl border border-slate-200/75 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] hover:border-indigo-300/80 dark:hover:border-indigo-500/40 transition-colors"
               >
                 <div className="min-w-0 flex-1 flex items-center gap-3.5">
                   <span

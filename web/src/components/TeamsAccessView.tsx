@@ -271,6 +271,12 @@ export const TeamsAccessView: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
+    if (teams.length > 0 && !teams.some((tm) => tm.id === invForm.teamId)) {
+      setInvForm((prev) => ({ ...prev, teamId: teams[0].id }));
+    }
+  }, [teams, invForm.teamId]);
+
+  useEffect(() => {
     setTab(resolveTab(initialTab));
     if (initialTab === 'invites') setShowInvitesModal(true);
     if (initialTab === 'settings') setShowSSOModal(true);
@@ -987,7 +993,7 @@ export const TeamsAccessView: React.FC<Props> = ({
         <div className="space-y-3">
           <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300">
             {zh
-              ? '开发者在「我的开发环境」领空间时会自动签发对应空间的 AI 授权；此处用于集中审计、降权、轮换或手动签发。'
+              ? '团队成员在「我的工作空间」领取沙盒时会自动签发对应的 AI 授权；此处用于集中审计、降权、轮换或手动签发。'
               : 'AI grants are auto-issued when developers claim a dev space in My Dev Spaces. Use this view to audit, tighten, rotate, revoke, or manually issue grants.'}
           </div>
           <div className="kb-card p-4 space-y-3">
@@ -1009,7 +1015,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 disabled={loading || spaces.length === 0 || activeMembers.length === 0}
                 title={
                   spaces.length === 0
-                    ? zh ? '请先在「我的开发环境」领取或到「项目空间」创建一个空间，再签发接入授权' : 'Create or claim a space before issuing an access grant'
+                    ? zh ? '请先在「我的工作空间」领取或到「项目空间」创建一个空间，再签发接入授权' : 'Create or claim a space before issuing an access grant'
                     : activeMembers.length === 0
                       ? zh ? '请先添加可授权成员' : 'Add an active member first'
                       : ''
@@ -1033,13 +1039,13 @@ export const TeamsAccessView: React.FC<Props> = ({
                   <>
                     <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto">
                       {zh
-                        ? '最简单的方式：去「我的开发环境」按模板一键领取开发空间，系统会自动签发接入包并同步显示在这里；也可以先到「项目空间」手动新建一个空间再回来授权。'
+                        ? '最简单的方式：去「我的工作空间」按模板一键领取开发沙盒，系统会自动签发接入包并同步显示在这里；也可以先到「项目空间」手动新建一个空间再回来授权。'
                         : 'Fastest path: claim a dev space in My Dev Spaces to auto-issue an AI Access Pack, or create a space manually first.'}
                     </p>
                     <div className="flex flex-wrap justify-center gap-2 pt-1">
                       <a href="#/portal" className="kb-btn-primary text-xs">
                         <Sparkles className="w-3.5 h-3.5" />
-                        {zh ? '去「我的开发环境」一键领取' : 'Claim in My Dev Spaces'}
+                        {zh ? '去「我的工作空间」一键领取' : 'Claim in My Workspace'}
                       </a>
                       <a href="#/spaces" className="kb-btn-secondary text-xs">
                         <Layers className="w-3.5 h-3.5" />
@@ -1507,10 +1513,10 @@ export const TeamsAccessView: React.FC<Props> = ({
                     <option key={r} value={r}>{roleLabel(r)}</option>
                   ))}
                 </select>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
-                  {roleDescription(memForm.role, zh)}
-                </p>
               </div>
+              <p className="col-span-2 text-[11px] text-slate-500 dark:text-zinc-400 -mt-1">
+                {roleDescription(memForm.role, zh)}
+              </p>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer pt-1">
               <input type="checkbox" checked={memForm.canLogin} onChange={(e) => setMemForm({ ...memForm, canLogin: e.target.checked })} />

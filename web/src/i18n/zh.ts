@@ -110,7 +110,7 @@ export const zh = {
     backToList: '返回列表',
     filterCluster: '按集群筛选',
     filterTeam: '按团队筛选',
-    noSpaces: '还没有项目空间。你可以直接新建，或让成员去「我的开发环境」一键领取。',
+    noSpaces: '还没有项目空间。你可以直接新建，或让成员去「我的工作空间」一键领取。',
     guardrailsOn: '已启用安全护栏',
     guardrailsOff: '护栏已放宽',
     frozenBadge: '已限制工具写入',
@@ -324,7 +324,7 @@ export const zh = {
     creating: '初始化中…',
     errMismatch: '两次输入的密码不一致',
     errShort: '密码长度至少需要 6 位',
-    portalLink: '我的开发环境',
+    portalLink: '我的工作空间',
   },
   releases: {
     title: '版本发布',

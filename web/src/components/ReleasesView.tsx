@@ -111,6 +111,15 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
   const [busyId, setBusyId] = useState('');
 
+  useEffect(() => {
+    if (!diffModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDiffModal(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [diffModal]);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 4000);
@@ -525,12 +534,12 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                 <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {zh
-                      ? '当前所选团队还没有可用的开发空间。请先去「我的开发环境」领取或到「项目空间」创建一个开发空间。'
+                      ? '当前所选团队还没有可用的开发空间。请先去「我的工作空间」领取或到「项目空间」创建一个开发空间。'
                       : 'This team has no eligible dev spaces yet. Claim or create a dev space first.'}
                   </span>
                   <div className="flex gap-2">
                     <a href="#/portal" onClick={() => setShowTrackModal(false)} className="underline font-medium">
-                      {zh ? '去我的开发环境' : 'My Dev Spaces'}
+                      {zh ? '去我的工作空间' : 'My Workspace'}
                     </a>
                     <a href="#/spaces" onClick={() => setShowTrackModal(false)} className="underline font-medium">
                       {zh ? '去新建空间' : 'New Space'}

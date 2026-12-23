@@ -137,13 +137,13 @@ export const SpaceTemplatesPanel: React.FC<Props> = ({
       <div className="kb-card p-4 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-3">
         <span className="max-w-3xl leading-relaxed">
           {zh
-            ? '自助空间模板定义了开发者一键领取空间时的默认配额、有效期与 4 项安全护栏；配好后，团队成员可在左下角「我的开发环境」按模板申请隔离空间并自动获得 AI 接入包。'
+            ? '自助空间模板定义了团队成员一键领取个人临时沙盒时的默认配额、有效期与 4 项安全护栏；配好后，成员可在「我的工作空间」按模板申请隔离沙盒并自动获得 AI 接入包。'
             : 'Self-service templates define default quotas, TTL, and 4 safety guardrails. Team members claim isolated spaces and AI access packs from these templates in My Dev Spaces.'}
         </span>
         <div className="flex items-center gap-2.5 shrink-0">
           <a href="#/portal" className="kb-text-link">
             <Sparkles className="w-3.5 h-3.5" />
-            {zh ? '预览「我的开发环境」' : 'Preview My Dev Spaces'}
+            {zh ? '预览「我的工作空间」' : 'Preview My Workspace'}
             <ArrowRight className="w-3.5 h-3.5" />
           </a>
           <button onClick={openCreateModal} className="kb-btn-primary text-xs">
@@ -160,7 +160,7 @@ export const SpaceTemplatesPanel: React.FC<Props> = ({
               {loading
                 ? t.common.loading
                 : zh
-                  ? '还没有自助空间模板。新建一个模板后，团队成员就能在「我的开发环境」一键领取独立空间和 AI 接入包。'
+                  ? '还没有自助空间模板。新建一个模板后，团队成员就能在「我的工作空间」一键领取独立沙盒和 AI 接入包。'
                   : 'No self-service templates yet. Create one so team members can claim isolated dev spaces and AI access packs.'}
             </p>
             {!loading && (
@@ -170,7 +170,7 @@ export const SpaceTemplatesPanel: React.FC<Props> = ({
                   {t.scale.newTemplate}
                 </button>
                 <a href="#/portal" className="kb-btn-secondary">
-                  {zh ? '查看我的开发环境' : 'View My Dev Spaces'}
+                  {zh ? '查看我的工作空间' : 'View My Workspace'}
                 </a>
               </div>
             )}
