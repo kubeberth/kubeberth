@@ -16,6 +16,7 @@ export type Reminder = {
   key: string;
   heading: string;
   context: string;
+  timestamp?: string;
   action: string;
   href: string;
   tone: Tone;

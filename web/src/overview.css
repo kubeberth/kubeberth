@@ -74,7 +74,7 @@
   background: var(--kb-panel);
 }
 .kb-operations > .kb-sheet {
-  min-height: 100%;
+  min-height: 0;
 }
 .kb-sheet-head {
   padding: 19px var(--pad) 16px;

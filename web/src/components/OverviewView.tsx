@@ -19,7 +19,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Snowflake,
-  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { AuditEvent, Cluster, KubeconfigToken, ReleaseTrack, ResourceRequest, Space, Team } from '../api';
@@ -76,9 +75,10 @@ function pendingRow(r: ResourceRequest, zh: boolean, memberNames?: Record<string
   return {
     key: 'request-' + r.id,
     heading: [action, name, detail].filter(Boolean).join(' · '),
-    context: [r.spaceName || r.namespace, r.username && formatMemberLabel(r.username, memberNames), shortTime(r.createdAt)]
+    context: [r.spaceName || r.namespace, r.username && formatMemberLabel(r.username, memberNames)]
       .filter(Boolean)
       .join(' · '),
+    timestamp: r.createdAt ? shortTime(r.createdAt) : undefined,
     action: zh ? '查看申请' : 'Review request',
     tone: 'info',
     href: '#/approvals?q=' + encodeURIComponent(r.id),
@@ -152,6 +152,11 @@ function Inbox({
             <div>
               <strong>{item.heading}</strong>
               <p>{item.context}</p>
+              {item.timestamp && (
+                <time className="block text-xs text-slate-400 dark:text-zinc-500 kb-mono whitespace-nowrap -mt-1 mb-1.5">
+                  {item.timestamp}
+                </time>
+              )}
               <span>
                 {item.action}
                 <ArrowUpRight size={14} />
@@ -379,11 +384,13 @@ function ReleaseTracksStrip({ tracks, zh }: { tracks: ReleaseTrack[]; zh: boolea
 
 function SpaceDistributionCard({
   spaces,
+  tracks,
   tokens,
   memberNames,
   zh,
 }: {
   spaces: Space[];
+  tracks: ReleaseTrack[];
   tokens?: KubeconfigToken[] | null;
   memberNames?: Record<string, string>;
   zh: boolean;
@@ -397,6 +404,12 @@ function SpaceDistributionCard({
       activeBySpace.set(tk.spaceId, (activeBySpace.get(tk.spaceId) || 0) + 1);
     }
   }
+  const trackStageBySpace = new Map<string, string>();
+  for (const tr of tracks) {
+    if (tr.devSpaceId && !trackStageBySpace.has(tr.devSpaceId)) trackStageBySpace.set(tr.devSpaceId, 'dev');
+    if (tr.testSpaceId) trackStageBySpace.set(tr.testSpaceId, 'test');
+    if (tr.prodSpaceId) trackStageBySpace.set(tr.prodSpaceId, 'prod');
+  }
 
   const filtered = spaces
     .filter((sp) => (filter === 'prod' ? isProduction(sp) : filter === 'dev' ? !isProduction(sp) : true))
@@ -409,14 +422,15 @@ function SpaceDistributionCard({
   const shown = filtered.slice(0, 6);
 
   const envBadge = (sp: Space) => {
-    const label = formatEnvLabel(sp.environment || sp.clusterEnv, zh);
     if (isProduction(sp)) {
       return {
         label: zh ? `生产保护` : 'Protected prod',
         cls: 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-400/20',
       };
     }
-    const raw = (sp.environment || sp.clusterEnv || '').trim().toLowerCase();
+    const resolvedEnv = (sp.environment || trackStageBySpace.get(sp.id) || sp.clusterEnv || '').trim();
+    const label = formatEnvLabel(resolvedEnv, zh);
+    const raw = resolvedEnv.toLowerCase();
     if (raw === 'test' || raw === 'staging' || raw === 'uat') {
       return {
         label,
@@ -432,35 +446,28 @@ function SpaceDistributionCard({
   return (
     <section className="kb-sheet">
       <div className="kb-sheet-head">
-        <h2 className="flex items-center gap-2">
-          <Layers size={16} className="text-indigo-500" />
-          {text('项目空间与 AI 分发', 'Spaces & AI Distribution')}
-          <span>{spaces.length}</span>
-        </h2>
-        <div className="flex items-center gap-4 shrink-0">
-          <a className="kb-text-link text-xs" href="#/portal">
-            <Sparkles size={13} />
-            {text('个人沙盒', 'Personal sandbox')}
-          </a>
-          <a className="kb-text-link text-xs" href="#/spaces">
-            {text('全部空间', 'All spaces')}
-            <ArrowRight size={13} />
-          </a>
+        <div className="flex items-center gap-3 flex-wrap min-w-0">
+          <h2 className="flex items-center gap-2">
+            <Layers size={16} className="text-indigo-500" />
+            {text('项目空间与 AI 分发', 'Spaces & AI Distribution')}
+            <span>{spaces.length}</span>
+          </h2>
+          <div className="kb-toggle" role="group" aria-label={text('筛选项目空间', 'Filter spaces')}>
+            <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+              {text('全部', 'All')}
+            </button>
+            <button aria-pressed={filter === 'dev'} onClick={() => setFilter('dev')}>
+              {text('开发与测试', 'Dev & Test')}
+            </button>
+            <button aria-pressed={filter === 'prod'} onClick={() => setFilter('prod')}>
+              {text('生产保护', 'Prod')}
+            </button>
+          </div>
         </div>
-      </div>
-
-      <div className="mt-3 mb-4 flex items-center justify-between gap-2">
-        <div className="kb-toggle" role="group" aria-label={text('筛选项目空间', 'Filter spaces')}>
-          <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-            {text('全部', 'All')}
-          </button>
-          <button aria-pressed={filter === 'dev'} onClick={() => setFilter('dev')}>
-            {text('开发与测试', 'Dev & Test')}
-          </button>
-          <button aria-pressed={filter === 'prod'} onClick={() => setFilter('prod')}>
-            {text('生产保护', 'Prod')}
-          </button>
-        </div>
+        <a className="kb-text-link text-xs shrink-0" href="#/spaces">
+          {text('全部空间', 'All spaces')}
+          <ArrowRight size={13} />
+        </a>
       </div>
 
       {shown.length === 0 ? (
@@ -708,7 +715,7 @@ export function OverviewView({
             templates={data.templates}
           />
         ) : (
-          <SpaceDistributionCard spaces={scoped} tokens={data.tokens} memberNames={memberNames} zh={zh} />
+          <SpaceDistributionCard spaces={scoped} tracks={tracks} tokens={data.tokens} memberNames={memberNames} zh={zh} />
         )}
         {firstRun && !issues.length && !pending.length && data.tracks !== null ? (
           <MemberChecklist zh={zh} />
