@@ -125,7 +125,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(list(child.iterdir()), [])
 
     def test_beta_default_uses_the_published_tag(self):
-        tag = 'v0.1.0-beta.3'
+        tag = 'v0.1.0-beta.4'
         self.env.pop('KUBEBERTH_VERSION', None)
         for script in INSTALLERS:
             for scenario, settings, expected in (
