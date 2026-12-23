@@ -39,9 +39,20 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const { theme, toggleTheme } = useTheme();
   const zh = lang === 'zh';
   const roles: Record<string, string> = {
-    admin: '管理员', ops: '运维', lead: '团队负责人', dev: '开发', qa: '测试', pm: '产品经理',
+    admin: '管理员',
+    administrator: '管理员',
+    ops: '运维',
+    operator: '运维',
+    lead: '团队负责人',
+    dev: '开发',
+    developer: '开发',
+    qa: '测试',
+    pm: '产品经理',
   };
-  const roleLabel = (role: string) => zh ? roles[role] || role : role.toUpperCase();
+  const roleLabel = (role: string) => {
+    const key = (role || '').toLowerCase();
+    return zh ? roles[key] || role : key.toUpperCase();
+  };
 
   const [portalData, setPortalData] = useState<PortalMeResponse | null>(null);
   const [checking, setChecking] = useState(true);
