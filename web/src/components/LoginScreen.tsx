@@ -21,10 +21,34 @@ export const LoginScreen: React.FC<Props> = ({ version, onSuccess, onGoPortal })
   const [displayName, setDisplayName] = useState('平台管理员');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [err, setErr] = useState<'' | 'auth' | 'network' | 'unavailable' | 'setup' | 'short' | 'mismatch'>('');
-  const errorText = err === 'auth' ? t.login.errFailed : err === 'network' ? t.login.errNetwork : err === 'unavailable' ? t.login.errUnavailable : err === 'setup' ? t.login.errSetup : err === 'short' ? t.setup.errShort : err === 'mismatch' ? t.setup.errMismatch : '';
+  const [err, setErr] = useState<'' | 'auth' | 'network' | 'unavailable' | 'setup' | 'short' | 'mismatch' | 'sso'>('');
+  const [ssoErrText, setSsoErrText] = useState('');
+  const errorText = err === 'sso' ? ssoErrText : err === 'auth' ? t.login.errFailed : err === 'network' ? t.login.errNetwork : err === 'unavailable' ? t.login.errUnavailable : err === 'setup' ? t.login.errSetup : err === 'short' ? t.setup.errShort : err === 'mismatch' ? t.setup.errMismatch : '';
   const [loading, setLoading] = useState(false);
   const [statusUnknown,setStatusUnknown]=useState(false);
+
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx >= 0) {
+      const code = new URLSearchParams(hash.slice(qIdx + 1)).get('sso_error');
+      if (code) {
+        const zh = lang === 'zh';
+        const map: Record<string, string> = {
+          sso_disabled: zh ? '企业单点登录（SSO）未启用。' : 'SSO is not enabled.',
+          invalid_state: zh ? 'SSO 登录状态已失效，请重新点击登录。' : 'SSO state expired. Please try again.',
+          sso_exchange_failed: zh ? 'SSO 授权校验失败，请检查回调地址、App ID 与 Secret。' : 'SSO token exchange failed. Check callback URL and credentials.',
+          user_not_provisioned: zh ? '当前账号尚未开通，请联系平台管理员添加或开启自动建号。' : 'Account not provisioned. Contact your administrator.',
+          account_disabled: zh ? '该账号已停用，请联系管理员。' : 'This account has been disabled.',
+          login_disabled: zh ? '该账号未开启登录权限，请联系管理员。' : 'Login is disabled for this account.',
+          create_member_failed: zh ? '自动创建成员失败，请联系管理员。' : 'Failed to provision account.',
+          session_failed: zh ? '创建登录会话失败，请重试。' : 'Failed to create session. Please retry.',
+        };
+        setSsoErrText(map[code] || (zh ? `SSO 登录失败：${code}` : `SSO login failed: ${code}`));
+        setErr('sso');
+      }
+    }
+  }, [lang]);
 
   useEffect(() => {
     let active=true;

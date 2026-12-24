@@ -49,10 +49,13 @@ func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request)
 		*store.ReleaseTrack
 		DevSpaceName  string              `json:"devSpaceName,omitempty"`
 		DevNamespace  string              `json:"devNamespace,omitempty"`
+		DevEnv        string              `json:"devEnv,omitempty"`
 		TestSpaceName string              `json:"testSpaceName,omitempty"`
 		TestNamespace string              `json:"testNamespace,omitempty"`
+		TestEnv       string              `json:"testEnv,omitempty"`
 		ProdSpaceName string              `json:"prodSpaceName,omitempty"`
 		ProdNamespace string              `json:"prodNamespace,omitempty"`
+		ProdEnv       string              `json:"prodEnv,omitempty"`
 		ProdFrozen    bool                `json:"prodFrozen,omitempty"`
 		Releases      []*store.AppRelease `json:"releases"`
 	}
@@ -122,14 +125,17 @@ func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request)
 		if sp := spaceMap[tr.DevSpaceID]; sp != nil {
 			tv.DevSpaceName = sp.Name
 			tv.DevNamespace = sp.Namespace
+			tv.DevEnv = sp.Environment
 		}
 		if sp := spaceMap[tr.TestSpaceID]; sp != nil {
 			tv.TestSpaceName = sp.Name
 			tv.TestNamespace = sp.Namespace
+			tv.TestEnv = sp.Environment
 		}
 		if sp := spaceMap[tr.ProdSpaceID]; sp != nil {
 			tv.ProdSpaceName = sp.Name
 			tv.ProdNamespace = sp.Namespace
+			tv.ProdEnv = sp.Environment
 			tv.ProdFrozen = sp.Frozen
 		}
 		out = append(out, tv)
@@ -175,6 +181,10 @@ func (s *Server) handleCreateReleaseTrack(w http.ResponseWriter, r *http.Request
 	}
 	if isTeamLead(me) && teamID != me.TeamID {
 		writeErr(w, http.StatusForbidden, "team lead can only create release tracks in their own team")
+		return
+	}
+	if isTeamLead(me) && strings.TrimSpace(req.ProdSpaceID) != "" {
+		writeErr(w, http.StatusForbidden, "platform admin permission required to bind a production space")
 		return
 	}
 	reqTestPass := true
@@ -966,14 +976,30 @@ func (s *Server) handleExportReleaseHelm(w http.ResponseWriter, r *http.Request)
 
 	stage := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("stage")))
 	rendered := rel.ManifestYAML
+	images := rel.Images
+	var ovErr error
 	switch stage {
 	case "prod":
-		rendered, _ = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, "default")
+		rendered, ovErr = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, "default")
+		if ovErr != nil {
+			writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf("apply prod overlay: %v", ovErr))
+			return
+		}
+		if extracted := k8s.ExtractImagesFromYAML(rendered); len(extracted) > 0 {
+			images = extracted
+		}
 	case "test":
-		rendered, _ = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.TestOverlay, "default")
+		rendered, ovErr = k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.TestOverlay, "default")
+		if ovErr != nil {
+			writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf("apply test overlay: %v", ovErr))
+			return
+		}
+		if extracted := k8s.ExtractImagesFromYAML(rendered); len(extracted) > 0 {
+			images = extracted
+		}
 	}
 
-	tgz, err := k8s.ExportReleaseAsHelmChart(tr.Name, rel.Version, tr.Description, rendered, rel.Images)
+	tgz, err := k8s.ExportReleaseAsHelmChart(tr.Name, rel.Version, tr.Description, rendered, images)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("export helm chart: %v", err))
 		return

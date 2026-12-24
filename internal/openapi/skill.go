@@ -74,9 +74,46 @@ func RenderSkillMarkdown(sc SkillContext, lang string) string {
 		defMem = "512Mi"
 	}
 	autoMaxGi := sc.Cluster.PoolConfig.ApprovalPolicy.AutoApproveStorageMaxGi
+	autoHTTP := sc.Cluster.PoolConfig.ApprovalPolicy.AutoApproveDevHTTPRoute
+	manualNonDev := sc.Cluster.PoolConfig.ApprovalPolicy.RequireManualForNonDev
 	leaseHrs := sc.Cluster.PoolConfig.ApprovalPolicy.DefaultLeaseHours
 	if leaseHrs <= 0 {
 		leaseHrs = 24
+	}
+	isDevCluster := strings.EqualFold(sc.Cluster.Env, "dev") || strings.EqualFold(sc.Cluster.Env, "development")
+	isDevSpace := sc.Space.Environment == "" || strings.EqualFold(sc.Space.Environment, "dev") || strings.EqualFold(sc.Space.Environment, "development") || sc.Space.Environment == "开发"
+	isProtected := store.ProductionEnv(sc.Cluster.Env) || store.ProductionEnv(sc.Space.Environment) || sc.Space.Frozen
+	autoEligible := !isProtected && (!manualNonDev || (isDevCluster && isDevSpace))
+	var policySummaryEN, policySummaryZH, storageCommentEN, storageCommentZH string
+	if !autoEligible {
+		policySummaryEN = "Manual approval required for all storage, route, and quota requests in this space."
+		policySummaryZH = "当前空间受保护或非开发环境，所有存储、路由与配额申请均需人工审批。"
+		storageCommentEN = "# B. Request Storage Volume (manual approval required)"
+		storageCommentZH = "# B. 申请持久化存储卷（当前空间需人工审批）"
+	} else {
+		var partsEN, partsZH []string
+		if autoMaxGi > 0 {
+			partsEN = append(partsEN, fmt.Sprintf("Green (storage ≤ %dGi auto-approved)", autoMaxGi))
+			partsZH = append(partsZH, fmt.Sprintf("绿灯（存储 ≤ %dGi 自动批）", autoMaxGi))
+			storageCommentEN = fmt.Sprintf("# B. Request Storage Volume (auto-approved if ≤ %dGi and within quota)", autoMaxGi)
+			storageCommentZH = fmt.Sprintf("# B. 申请持久化存储卷（≤ %dGi 且未超配额时自动批，否则转人工审批）", autoMaxGi)
+		} else {
+			partsEN = append(partsEN, "Storage: manual approval")
+			partsZH = append(partsZH, "存储：人工审批")
+			storageCommentEN = "# B. Request Storage Volume (manual approval required)"
+			storageCommentZH = "# B. 申请持久化存储卷（需人工审批）"
+		}
+		if autoHTTP && gwName != "not configured (use kubectl port-forward for local testing)" && gwName != "未启用（开发自测请使用 kubectl port-forward）" {
+			partsEN = append(partsEN, fmt.Sprintf("HTTP route: auto-approved if healthy / Yellow TTL %dh if unready or leased", leaseHrs))
+			partsZH = append(partsZH, fmt.Sprintf("合规 HTTP 路由：健康服务自动批 / 未就绪或限时租约 %dh", leaseHrs))
+		} else {
+			partsEN = append(partsEN, "HTTP route: manual approval")
+			partsZH = append(partsZH, "HTTP 路由：人工审批")
+		}
+		partsEN = append(partsEN, "Red (TCP / custom domain / quota: manual approval)")
+		partsZH = append(partsZH, "红灯（TCP / 自定义域名 / 配额：人工审批）")
+		policySummaryEN = strings.Join(partsEN, " · ")
+		policySummaryZH = strings.Join(partsZH, " · ")
 	}
 
 	var vaultBlock strings.Builder
@@ -113,7 +150,7 @@ Never open, read, print, copy or upload kubeconfig.yaml, mcp.json, client creden
 - **Space Quota**: %s (Default Container LimitRange: CPU `+"`%s`"+`, Memory `+"`%s`"+`)
 - **Container Registry**: `+"`%s`"+`
 - **Gateway API Base Domain**: `+"`*.%s`"+` (Active Gateway: `+"`%s`"+`)
-- **Tri-Color Auto-Approval**: Green (dev storage ≤ %dGi & dev HTTP route auto-approved in 0s) · Yellow (temporary lease %dh) · Red (human approval)
+- **Tri-Color Auto-Approval**: %s
 
 ## 2. Quick Setup & Local Self-Testing
 `+"```bash"+`
@@ -139,7 +176,7 @@ Do NOT directly create `+"`PersistentVolumeClaim`"+`, `+"`HTTPRoute`"+`, `+"`TCP
 # A. Inspect Space, Quota, Vault Secrets & Allocated Resources
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
 
-# B. Request Storage Volume (Green auto-approved in dev if <= %dGi!)
+%s
 curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
   -d '{"type":"storage","volumeName":"app-data","size":"5Gi","reason":"Database storage"}'
 
@@ -174,10 +211,10 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			quotaSummary, defCPU, defMem,
 			reg,
 			baseDomain, gwName,
-			autoMaxGi, leaseHrs,
+			policySummaryEN,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
-			autoMaxGi,
+			storageCommentEN,
 			approverName, approverContact,
 			sc.Cluster.Arch,
 		))
@@ -201,7 +238,7 @@ description: KubeBerth %s 项目空间 %s (%s) 的部署规范、三色自助审
 - **空间配额**: %s（容器默认 LimitRange: CPU `+"`%s`"+`, 内存 `+"`%s`"+`）
 - **绑定镜像仓库**: `+"`%s`"+`
 - **Gateway API 基础域名**: `+"`*.%s`"+`（当前网关: `+"`%s`"+`）
-- **三色分级审批**: 🟢 绿灯（开发环境 ≤ %dGi 存储 / 合规 HTTP 路由 0 秒自动批）· 🟡 黄灯（临时租约 %dh 自动批）· 🔴 红灯（人工审批）
+- **审批规则**: %s
 
 ## 2. 快速开始与本机自测
 `+"```bash"+`
@@ -227,7 +264,7 @@ curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/secrets"
 # A. 查询空间配额、密钥列表、绑定镜像仓与已分配存储/路由
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
 
-# B. 申请持久化存储卷（dev 环境 ≤ %dGi 触发绿灯 0 秒自动批！）
+%s
 curl -sS -X POST "$KB_API/requests" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
   -d '{"type":"storage","volumeName":"app-data","size":"5Gi","reason":"业务数据持久化存储"}'
 
@@ -262,10 +299,10 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			quotaSummary, defCPU, defMem,
 			reg,
 			baseDomain, gwName,
-			autoMaxGi, leaseHrs,
+			policySummaryZH,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
-			autoMaxGi,
+			storageCommentZH,
 			approverName, approverContact,
 			sc.Cluster.Arch,
 		))

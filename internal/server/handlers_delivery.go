@@ -20,12 +20,34 @@ import (
 // --- Usage Dashboard (Multi-Cluster + Team + Member + Space) ---
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
+	}
 	ctx := r.Context()
 	clusterFilter := strings.TrimSpace(r.URL.Query().Get("clusterId"))
+	teamFilter := ""
+	if isTeamLead(me) {
+		if me.TeamID == "" {
+			writeErr(w, http.StatusForbidden, "team scope required")
+			return
+		}
+		teamFilter = me.TeamID
+	}
 	clusters, _ := s.store.ListClusters(ctx)
 	teams, _ := s.store.ListTeams(ctx)
-	members, _ := s.store.ListMembers(ctx, "")
-	spaces, _ := s.store.ListSpaces(ctx, clusterFilter, "")
+	members, _ := s.store.ListMembers(ctx, teamFilter)
+	spaces, _ := s.store.ListSpaces(ctx, clusterFilter, teamFilter)
+	if teamFilter != "" {
+		filtered := make([]*store.Team, 0, 1)
+		for _, t := range teams {
+			if t.ID == teamFilter {
+				filtered = append(filtered, t)
+			}
+		}
+		teams = filtered
+	}
 
 	allAttrs := map[string][]*store.ResourceAttribution{}
 	for _, c := range clusters {

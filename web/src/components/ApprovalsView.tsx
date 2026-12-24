@@ -165,7 +165,13 @@ export const ApprovalsView: React.FC<Props> = ({
     setApproveTarget(rq);
     setErrMsg('');
     const cl = clusters.find((c) => c.id === rq.clusterId);
-    const defaultHost = rq.subdomain && cl?.poolConfig?.baseDomain ? `${rq.subdomain}.${cl.poolConfig.baseDomain}` : '';
+    const defaultHost = rq.subdomain
+      ? rq.subdomain.includes('.')
+        ? rq.subdomain
+        : cl?.poolConfig?.baseDomain
+          ? `${rq.subdomain}.${cl.poolConfig.baseDomain}`
+          : ''
+      : '';
     setApproveForm({
       storageClass: cl?.defaultStorageClass || '',
       staticPvName: '',
@@ -243,6 +249,7 @@ export const ApprovalsView: React.FC<Props> = ({
         displayTier: 'infrastructure',
         description: `${notifierForm.channel.toUpperCase()} approval webhook`,
         endpoint: notifierForm.endpoint,
+        secretToken: notifierForm.secretToken.trim() || undefined,
         config: { channel: notifierForm.channel },
         enabled: true,
       });
@@ -642,8 +649,12 @@ export const ApprovalsView: React.FC<Props> = ({
                     </button>
                     <button
                       onClick={async () => {
-                        await api.updatePlugin(n.id, { enabled: !n.enabled });
-                        onRefreshGlobal();
+                        try {
+                          await api.updatePlugin(n.id, { enabled: !n.enabled });
+                          onRefreshGlobal();
+                        } catch (err: any) {
+                          setTestResult({ id: n.id, ok: false, msg: err?.message || (zh ? '切换状态失败' : 'Toggle failed') });
+                        }
                       }}
                       className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer border ${
                         n.enabled
@@ -657,8 +668,12 @@ export const ApprovalsView: React.FC<Props> = ({
                       aria-label={t.common.delete}
                       onClick={async () => {
                         if (confirm(t.common.confirmDelete)) {
-                          await api.deletePlugin(n.id);
-                          onRefreshGlobal();
+                          try {
+                            await api.deletePlugin(n.id);
+                            onRefreshGlobal();
+                          } catch (err: any) {
+                            setTestResult({ id: n.id, ok: false, msg: err?.message || (zh ? '删除失败' : 'Delete failed') });
+                          }
                         }
                       }}
                       className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
@@ -681,9 +696,18 @@ export const ApprovalsView: React.FC<Props> = ({
             <p className="text-xs text-amber-600">{lang === 'zh' ? '按时间升序展示最近最多 200 条同空间审计记录。仅关联编号与本单一致的操作可确认为本次变更，其余仅供参考。' : 'Latest 200 space audit records in chronological order. Only matching request IDs show a direct association.'}</p>
             {auditLoading ? <p>{lang === 'zh' ? '加载中…' : 'Loading…'}</p> : auditError ? <p role="alert">{auditError}</p> : auditEvents.length === 0 ? <p className="text-xs">{t.common.empty}</p> : (
               <ol className="space-y-3 text-xs">
-                {auditEvents.map(ev => (
-                  <li key={ev.id} className="border-l border-slate-200 dark:border-white/15 pl-3 space-y-1">
-                    <div>{formatTime(ev.createdAt)} · {formatMemberLabel(ev.username, memberNames)} · {ev.tokenName || ''}</div>
+                {auditEvents.map(ev => {
+                  const matched = !!auditTarget && ev.requestId === auditTarget.id;
+                  return (
+                  <li key={ev.id} className={`border-l-2 pl-3 space-y-1 ${matched ? 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-500/10 py-1.5 pr-2 rounded-r-lg' : 'border-slate-200 dark:border-white/15'}`}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{formatTime(ev.createdAt)} · {formatMemberLabel(ev.username, memberNames)} · {ev.tokenName || ''}</span>
+                      {ev.requestId && (
+                        <span className={`px-1.5 py-0.5 rounded kb-mono text-[10px] ${matched ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'}`}>
+                          {ev.requestId}
+                        </span>
+                      )}
+                    </div>
                     <div>
                       {ev.verb} · {ev.resource}{ev.name ? `/${ev.name}` : ''} ·
                       {ev.denied ? (lang === 'zh' ? '已拦截' : 'Blocked')
@@ -692,7 +716,8 @@ export const ApprovalsView: React.FC<Props> = ({
                         : (lang === 'zh' ? '结果未记录' : 'Result not recorded')} {ev.statusCode || ''}
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ol>
             )}
           </section>
@@ -768,10 +793,12 @@ export const ApprovalsView: React.FC<Props> = ({
                 <label className="kb-label">{t.approvals.portOverride}</label>
                 <input
                   type="number"
+                  min={30000}
+                  max={32767}
                   value={approveForm.port}
                   onChange={(e) => setApproveForm({ ...approveForm, port: e.target.value })}
                   className="kb-input kb-mono"
-                  placeholder="Auto"
+                  placeholder="30100-32767 (Auto)"
                 />
               </div>
             )}
@@ -857,6 +884,16 @@ export const ApprovalsView: React.FC<Props> = ({
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
                 {zh ? '保存后可在列表中点击「发送测试消息」验证群内是否正常收到提醒。' : 'After saving, click Send Test on the card to verify delivery.'}
               </p>
+            </div>
+            <div>
+              <label className="kb-label">{zh ? '加签密钥（Secret，选填）' : 'Signing Secret (Optional)'}</label>
+              <input
+                type="password"
+                value={notifierForm.secretToken}
+                onChange={(e) => setNotifierForm({ ...notifierForm, secretToken: e.target.value })}
+                className="kb-input kb-mono text-xs"
+                placeholder={zh ? '飞书/钉钉启用签名校验时填写' : 'Required if webhook signature verification is enabled'}
+              />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNotifierModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>

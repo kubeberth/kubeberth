@@ -225,10 +225,18 @@ export function buildReminders(
         });
       }
     }
-    // Surface releases deployed to test that still await QA/lead verification.
-    const testCandidate = [...(tr.releases || [])]
-      .sort((a, b) => timestamp(b.updatedAt || b.createdAt) - timestamp(a.updatedAt || a.createdAt))
-      .find((rel) => rel.testStatus === 'deployed' && !rel.testVerifiedAt && rel.prodStatus !== 'deployed');
+    // Surface only the latest release deployed to test awaiting QA/lead verification (skip if superseded by a newer prod release).
+    const sortedRels = [...(tr.releases || [])].sort((a, b) => timestamp(b.updatedAt || b.createdAt) - timestamp(a.updatedAt || a.createdAt));
+    const latestProdAt = sortedRels
+      .filter((rel) => rel.prodStatus === 'deployed')
+      .reduce((max, rel) => Math.max(max, timestamp(rel.prodDeployedAt || rel.updatedAt || rel.createdAt)), 0);
+    const testCandidate = sortedRels.find(
+      (rel) =>
+        rel.testStatus === 'deployed' &&
+        !rel.testVerifiedAt &&
+        rel.prodStatus !== 'deployed' &&
+        timestamp(rel.updatedAt || rel.createdAt) >= latestProdAt
+    );
     if (testCandidate) {
       issues.push({
         key: 'verify-test-' + testCandidate.id,

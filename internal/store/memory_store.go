@@ -816,7 +816,7 @@ const maxAuditRetention = 1000
 
 func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 	limit := f.Limit
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
 	out := make([]*AuditEvent, 0, min(limit, len(list)))
@@ -863,6 +863,9 @@ func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 			}
 		}
 		if f.Verb != "" && e.Verb != f.Verb {
+			continue
+		}
+		if f.Source != "" && e.Source != f.Source {
 			continue
 		}
 		if f.OnlyExec && !e.IsExec {
@@ -1255,9 +1258,6 @@ func (m *MemoryStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := *cfg
-	if cp.ClientSecret == "" && m.ssoConfig != nil {
-		cp.ClientSecret = m.ssoConfig.ClientSecret
-	}
 	cp.HasSecret = cp.ClientSecret != ""
 	m.ssoConfig = &cp
 	return nil

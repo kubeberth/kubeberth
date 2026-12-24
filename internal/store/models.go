@@ -128,6 +128,7 @@ type Member struct {
 	TeamName     string    `json:"teamName,omitempty"`
 	Role         string    `json:"role"` // admin | lead | dev | pm | qa | ops
 	CanLogin     bool      `json:"canLogin"`
+	HasPassword  bool      `json:"hasPassword,omitempty"`
 	PasswordHash string    `json:"-"`
 	Disabled     bool      `json:"disabled"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -407,6 +408,7 @@ type AuditFilter struct {
 	Username   string
 	Usernames  []string
 	Verb       string
+	Source     string
 	OnlyExec   bool
 	Limit      int
 }

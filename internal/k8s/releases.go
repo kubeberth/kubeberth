@@ -62,132 +62,144 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 	imageDigests := resolveRunningImageDigests(ctx, cc, namespace)
 
 	// 1. ConfigMaps (excluding system kube-root-ca.crt)
-	if cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(cms.Items, func(i, j int) bool { return cms.Items[i].Name < cms.Items[j].Name })
-		for _, cm := range cms.Items {
-			if cm.Name == "kube-root-ca.crt" || strings.HasPrefix(cm.Name, "kube-") {
-				continue
-			}
-			clean := cm.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
-			stripMeta(&clean.ObjectMeta)
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "ConfigMap/"+cm.Name)
-			}
+	cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list configmaps in %s: %w", namespace, err)
+	}
+	sort.Slice(cms.Items, func(i, j int) bool { return cms.Items[i].Name < cms.Items[j].Name })
+	for _, cm := range cms.Items {
+		if cm.Name == "kube-root-ca.crt" || strings.HasPrefix(cm.Name, "kube-") {
+			continue
+		}
+		clean := cm.DeepCopy()
+		clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
+		stripMeta(&clean.ObjectMeta)
+		if b, err := yaml.Marshal(clean); err == nil {
+			docs = append(docs, strings.TrimSpace(string(b)))
+			resources = append(resources, "ConfigMap/"+cm.Name)
 		}
 	}
 
 	// 2. Services (excluding KubeBerth emergency NodePort wrapper services if unwanted, keep app services)
-	if svcs, err := cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(svcs.Items, func(i, j int) bool { return svcs.Items[i].Name < svcs.Items[j].Name })
-		for _, s := range svcs.Items {
-			clean := s.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
-			stripMeta(&clean.ObjectMeta)
-			clean.Spec.ClusterIP = ""
-			clean.Spec.ClusterIPs = nil
-			clean.Spec.ExternalIPs = nil
-			clean.Status = corev1.ServiceStatus{}
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "Service/"+s.Name)
-			}
+	svcs, err := cc.Clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list services in %s: %w", namespace, err)
+	}
+	sort.Slice(svcs.Items, func(i, j int) bool { return svcs.Items[i].Name < svcs.Items[j].Name })
+	for _, s := range svcs.Items {
+		clean := s.DeepCopy()
+		clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
+		stripMeta(&clean.ObjectMeta)
+		clean.Spec.ClusterIP = ""
+		clean.Spec.ClusterIPs = nil
+		clean.Spec.ExternalIPs = nil
+		clean.Status = corev1.ServiceStatus{}
+		if b, err := yaml.Marshal(clean); err == nil {
+			docs = append(docs, strings.TrimSpace(string(b)))
+			resources = append(resources, "Service/"+s.Name)
 		}
 	}
 
 	// 3. Pre-upgrade migration Jobs (explicitly annotated with kubeberth.io/hook: pre-upgrade)
-	if jobs, err := cc.Clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(jobs.Items, func(i, j int) bool { return jobs.Items[i].Name < jobs.Items[j].Name })
-		for _, j := range jobs.Items {
-			hook := ""
-			if j.Annotations != nil {
-				hook = strings.TrimSpace(j.Annotations["kubeberth.io/hook"])
-				if hook == "" {
-					hook = strings.TrimSpace(j.Annotations["helm.sh/hook"])
-				}
+	jobs, err := cc.Clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list jobs in %s: %w", namespace, err)
+	}
+	sort.Slice(jobs.Items, func(i, j int) bool { return jobs.Items[i].Name < jobs.Items[j].Name })
+	for _, j := range jobs.Items {
+		hook := ""
+		if j.Annotations != nil {
+			hook = strings.TrimSpace(j.Annotations["kubeberth.io/hook"])
+			if hook == "" {
+				hook = strings.TrimSpace(j.Annotations["helm.sh/hook"])
 			}
-			if !strings.Contains(hook, "pre-upgrade") && !strings.Contains(hook, "pre-install") {
-				continue
-			}
-			hasMigration = true
-			clean := j.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
-			stripMeta(&clean.ObjectMeta)
-			clean.Spec.Selector = nil
-			if clean.Spec.Template.Labels != nil {
-				delete(clean.Spec.Template.Labels, "controller-uid")
-				delete(clean.Spec.Template.Labels, "batch.kubernetes.io/controller-uid")
-				delete(clean.Spec.Template.Labels, "job-name")
-				delete(clean.Spec.Template.Labels, "batch.kubernetes.io/job-name")
-			}
-			clean.Status = batchv1.JobStatus{}
-			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
-			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
-			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "Job/"+j.Name)
-			}
+		}
+		if !strings.Contains(hook, "pre-upgrade") && !strings.Contains(hook, "pre-install") {
+			continue
+		}
+		hasMigration = true
+		clean := j.DeepCopy()
+		clean.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
+		stripMeta(&clean.ObjectMeta)
+		clean.Spec.Selector = nil
+		if clean.Spec.Template.Labels != nil {
+			delete(clean.Spec.Template.Labels, "controller-uid")
+			delete(clean.Spec.Template.Labels, "batch.kubernetes.io/controller-uid")
+			delete(clean.Spec.Template.Labels, "job-name")
+			delete(clean.Spec.Template.Labels, "batch.kubernetes.io/job-name")
+		}
+		clean.Status = batchv1.JobStatus{}
+		pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
+		collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+		collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
+		if b, err := yaml.Marshal(clean); err == nil {
+			docs = append(docs, strings.TrimSpace(string(b)))
+			resources = append(resources, "Job/"+j.Name)
 		}
 	}
 
 	// 4. Deployments
-	if deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(deps.Items, func(i, j int) bool { return deps.Items[i].Name < deps.Items[j].Name })
-		for _, d := range deps.Items {
-			clean := d.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
-			stripMeta(&clean.ObjectMeta)
-			clean.Status = appsv1.DeploymentStatus{}
-			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
-			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
-			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
-			if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
-				hasMigration = true
-			}
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "Deployment/"+d.Name)
-			}
+	deps, err := cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list deployments in %s: %w", namespace, err)
+	}
+	sort.Slice(deps.Items, func(i, j int) bool { return deps.Items[i].Name < deps.Items[j].Name })
+	for _, d := range deps.Items {
+		clean := d.DeepCopy()
+		clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
+		stripMeta(&clean.ObjectMeta)
+		clean.Status = appsv1.DeploymentStatus{}
+		pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
+		collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+		collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
+		if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
+			hasMigration = true
+		}
+		if b, err := yaml.Marshal(clean); err == nil {
+			docs = append(docs, strings.TrimSpace(string(b)))
+			resources = append(resources, "Deployment/"+d.Name)
 		}
 	}
 
 	// 5. StatefulSets
-	if sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(sts.Items, func(i, j int) bool { return sts.Items[i].Name < sts.Items[j].Name })
-		for _, s := range sts.Items {
-			clean := s.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}
-			stripMeta(&clean.ObjectMeta)
-			clean.Status = appsv1.StatefulSetStatus{}
-			pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
-			collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
-			collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
-			if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
-				hasMigration = true
-			}
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "StatefulSet/"+s.Name)
-			}
+	sts, err := cc.Clientset.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list statefulsets in %s: %w", namespace, err)
+	}
+	sort.Slice(sts.Items, func(i, j int) bool { return sts.Items[i].Name < sts.Items[j].Name })
+	for _, s := range sts.Items {
+		clean := s.DeepCopy()
+		clean.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}
+		stripMeta(&clean.ObjectMeta)
+		clean.Status = appsv1.StatefulSetStatus{}
+		pinPodSpecImageDigests(&clean.Spec.Template.Spec, imageDigests)
+		collectPodSpecImages(&clean.Spec.Template.Spec, imageSet)
+		collectPodSpecPVCs(&clean.Spec.Template.Spec, referencedPVCs)
+		if hasMigrationInitContainer(&clean.Spec.Template.Spec) {
+			hasMigration = true
+		}
+		if b, err := yaml.Marshal(clean); err == nil {
+			docs = append(docs, strings.TrimSpace(string(b)))
+			resources = append(resources, "StatefulSet/"+s.Name)
 		}
 	}
 
 	// 5b. Referenced PersistentVolumeClaims (stripped of cluster-bound volumeName/annotations so
 	// exported Helm Charts and target-environment promotions install cleanly into new namespaces).
 	if len(referencedPVCs) > 0 {
-		if pvcList, err := cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-			sort.Slice(pvcList.Items, func(i, j int) bool { return pvcList.Items[i].Name < pvcList.Items[j].Name })
-			for _, pvc := range pvcList.Items {
-				if _, used := referencedPVCs[pvc.Name]; !used {
-					continue
-				}
-				clean := cleanPVCForRelease(&pvc)
-				if b, err := yaml.Marshal(clean); err == nil {
-					docs = append(docs, strings.TrimSpace(string(b)))
-					resources = append(resources, "PersistentVolumeClaim/"+pvc.Name)
-				}
+		pvcList, err := cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("list pvcs in %s: %w", namespace, err)
+		}
+		sort.Slice(pvcList.Items, func(i, j int) bool { return pvcList.Items[i].Name < pvcList.Items[j].Name })
+		for _, pvc := range pvcList.Items {
+			if _, used := referencedPVCs[pvc.Name]; !used {
+				continue
+			}
+			clean := cleanPVCForRelease(&pvc)
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "PersistentVolumeClaim/"+pvc.Name)
 			}
 		}
 	}
@@ -374,13 +386,26 @@ func diffReleaseYAML(targetNS, liveYAML, renderedYAML string) []ReleaseDiffItem 
 	}
 
 	var diffs []ReleaseDiffItem
+	seenIncoming := map[string]bool{}
 	for _, doc := range splitYAMLDocs(renderedYAML) {
 		k, name := extractKindName(doc)
 		if k == "" || name == "" {
 			continue
 		}
 		key := k + "/" + name
+		seenIncoming[key] = true
 		prev, exists := liveDocs[key]
+		if k == "Job" {
+			diffs = append(diffs, ReleaseDiffItem{
+				Resource:  key,
+				Kind:      k,
+				Name:      name,
+				Action:    "create",
+				Summary:   "Migration Job will run as a new timestamped Job in " + targetNS,
+				AfterYAML: doc,
+			})
+			continue
+		}
 		if !exists {
 			diffs = append(diffs, ReleaseDiffItem{
 				Resource:  key,
@@ -426,6 +451,24 @@ func diffReleaseYAML(targetNS, liveYAML, renderedYAML string) []ReleaseDiffItem 
 				AfterYAML:  doc,
 			})
 		}
+	}
+	var extraKeys []string
+	for key := range liveDocs {
+		if !seenIncoming[key] {
+			extraKeys = append(extraKeys, key)
+		}
+	}
+	sort.Strings(extraKeys)
+	for _, key := range extraKeys {
+		k, name := extractKindName(liveDocs[key])
+		diffs = append(diffs, ReleaseDiffItem{
+			Resource:   key,
+			Kind:       k,
+			Name:       name,
+			Action:     "retain",
+			Summary:    "Exists in " + targetNS + " and is not in this release (kept untouched)",
+			BeforeYAML: liveDocs[key],
+		})
 	}
 	return diffs
 }
@@ -739,6 +782,37 @@ Verify workloads:
 }
 
 // --- Internal helpers ---
+
+// ExtractImagesFromYAML parses rendered Kubernetes manifests and returns sorted unique container images.
+func ExtractImagesFromYAML(rendered string) []string {
+	imageSet := map[string]struct{}{}
+	for _, doc := range splitYAMLDocs(rendered) {
+		k, _ := extractKindName(doc)
+		switch k {
+		case "Deployment":
+			var d appsv1.Deployment
+			if yaml.Unmarshal([]byte(doc), &d) == nil {
+				collectPodSpecImages(&d.Spec.Template.Spec, imageSet)
+			}
+		case "StatefulSet":
+			var s appsv1.StatefulSet
+			if yaml.Unmarshal([]byte(doc), &s) == nil {
+				collectPodSpecImages(&s.Spec.Template.Spec, imageSet)
+			}
+		case "Job":
+			var j batchv1.Job
+			if yaml.Unmarshal([]byte(doc), &j) == nil {
+				collectPodSpecImages(&j.Spec.Template.Spec, imageSet)
+			}
+		}
+	}
+	images := make([]string, 0, len(imageSet))
+	for img := range imageSet {
+		images = append(images, img)
+	}
+	sort.Strings(images)
+	return images
+}
 
 func collectPodSpecImages(ps *corev1.PodSpec, out map[string]struct{}) {
 	for _, c := range ps.InitContainers {

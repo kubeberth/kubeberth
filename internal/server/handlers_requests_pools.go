@@ -151,13 +151,22 @@ func (s *Server) handleAllocateSpaceVolume(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "cluster not found")
 		return
 	}
-	spaces, _ := s.store.ListSpaces(r.Context(), c.ID, "")
+	teamID := ""
+	if isTeamLead(me) {
+		teamID = me.TeamID
+	}
+	spaces, _ := s.store.ListSpaces(r.Context(), c.ID, teamID)
 	s.enrichSpaceNames(r, spaces)
 	items, err := s.k8sMgr.ListClusterStorageLedger(r.Context(), c, spaces)
 	if err != nil {
@@ -165,7 +174,10 @@ func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request
 		return
 	}
 	scs, _ := s.k8sMgr.ListStorageClasses(r.Context(), c)
-	staticPVs, _ := s.k8sMgr.ListAvailableStaticPVs(r.Context(), c)
+	var staticPVs any = []any{}
+	if isGlobalAdmin(me) {
+		staticPVs, _ = s.k8sMgr.ListAvailableStaticPVs(r.Context(), c)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":               items,
 		"defaultStorageClass": c.DefaultStorageClass,
@@ -175,6 +187,10 @@ func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleClusterPortPool(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
@@ -197,6 +213,10 @@ func (s *Server) handleClusterPortPool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClusterRoutePool(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {

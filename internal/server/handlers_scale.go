@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -86,7 +87,7 @@ func (s *Server) handleFirstBootSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	req.Username = strings.TrimSpace(req.Username)
+	req.Username = strings.ToLower(strings.TrimSpace(req.Username))
 	if req.Username == "" {
 		req.Username = "admin"
 	}
@@ -495,7 +496,11 @@ func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPo
 	}
 	if publicHost != "" {
 		poolCfg.PublicHost = publicHost
-		poolCfg.BaseDomain = publicHost + ".nip.io"
+		if net.ParseIP(publicHost) != nil {
+			poolCfg.BaseDomain = publicHost + ".nip.io"
+		} else {
+			poolCfg.BaseDomain = publicHost
+		}
 	}
 
 	cl := &store.Cluster{
@@ -621,6 +626,11 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		req.DefaultTokenDays = 30
 	}
 
+	sched := strings.TrimSpace(req.AutoSleepSchedule)
+	if sched != "" && !validHHMM(sched) {
+		writeErr(w, http.StatusBadRequest, "autoSleepSchedule must be in HH:MM 24-hour format (e.g. 22:00)")
+		return
+	}
 	tpl := &store.SpaceTemplate{
 		ID:                 "tpl-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
 		Name:               req.Name,
@@ -634,7 +644,7 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		MaxActivePerMember: req.MaxActivePerMember,
 		DefaultPreset:      req.DefaultPreset,
 		DefaultTokenDays:   req.DefaultTokenDays,
-		AutoSleepSchedule:  strings.TrimSpace(req.AutoSleepSchedule),
+		AutoSleepSchedule:  sched,
 	}
 	if err := s.store.CreateSpaceTemplate(r.Context(), tpl); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
@@ -768,7 +778,28 @@ func (s *Server) handleDeleteTeamInvite(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
 		return
 	}
-	if err := s.store.DeleteTeamInvite(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	invs, err := s.store.ListTeamInvites(r.Context(), "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *store.TeamInvite
+	for _, inv := range invs {
+		if inv.ID == id {
+			target = inv
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, http.StatusNotFound, "invite not found")
+		return
+	}
+	if !canViewTeam(me, target.TeamID) {
+		writeErr(w, http.StatusForbidden, "cannot delete another team's invite")
+		return
+	}
+	if err := s.store.DeleteTeamInvite(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "invite not found")
 		return
 	}
@@ -841,13 +872,24 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "this member account has been disabled/offboarded")
 			return
 		}
-		if existing.PasswordHash != "" && req.Password != "" {
-			if err := bcrypt.CompareHashAndPassword([]byte(existing.PasswordHash), []byte(req.Password)); err != nil {
-				writeErr(w, http.StatusUnauthorized, "username already exists with a different password")
-				return
-			}
-		} else if existing.PasswordHash != "" && req.Password == "" {
+		if !existing.CanLogin {
+			writeErr(w, http.StatusForbidden, "login is disabled for this account; contact your team administrator")
+			return
+		}
+		if existing.TeamID != inv.TeamID {
+			writeErr(w, http.StatusConflict, "username already belongs to another team; sign in on the login page")
+			return
+		}
+		if existing.PasswordHash == "" {
+			writeErr(w, http.StatusConflict, "username already exists without a password; ask your administrator to set a password or sign in via SSO")
+			return
+		}
+		if req.Password == "" {
 			writeErr(w, http.StatusUnauthorized, "username already registered; please enter your password")
+			return
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(existing.PasswordHash), []byte(req.Password)); err != nil {
+			writeErr(w, http.StatusUnauthorized, "username already exists with a different password")
 			return
 		}
 		member = existing
@@ -1237,14 +1279,22 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce MaxActivePerMember guardrail!
+	// Enforce MaxActivePerMember guardrail (only active self-service sandboxes)!
 	if tpl.MaxActivePerMember > 0 {
 		teamSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
+		now := time.Now().UTC()
 		activeMine := 0
 		for _, sp := range teamSpaces {
-			if sp.OwnerMemberID == me.UserID {
-				activeMine++
+			if sp.OwnerMemberID != me.UserID {
+				continue
 			}
+			if sp.Annotations == nil || sp.Annotations["kubeberth.io/self-service"] != "true" {
+				continue
+			}
+			if sp.TTLExpiresAt != nil && !sp.TTLExpiresAt.After(now) {
+				continue
+			}
+			activeMine++
 		}
 		if activeMine >= tpl.MaxActivePerMember {
 			writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("quota reached: each member can own at most %d active self-service sandboxes under template %q (currently %d)", tpl.MaxActivePerMember, tpl.Name, activeMine))
@@ -1597,7 +1647,7 @@ func (s *Server) handleImportMembersCSV(w http.ResponseWriter, r *http.Request) 
 		if len(row) == 0 {
 			continue
 		}
-		username := strings.TrimSpace(row[0])
+		username := strings.ToLower(strings.TrimSpace(row[0]))
 		if username == "" || strings.EqualFold(username, "username") || strings.HasPrefix(username, "#") {
 			continue
 		}
@@ -1722,6 +1772,7 @@ func (s *Server) handleSaveSSOConfig(w http.ResponseWriter, r *http.Request) {
 		IssuerURL     string `json:"issuerUrl"`
 		ClientID      string `json:"clientId"`
 		ClientSecret  string `json:"clientSecret"`
+		ClearSecret   bool   `json:"clearSecret"`
 		DefaultTeamID string `json:"defaultTeamId"`
 		AutoCreate    bool   `json:"autoCreate"`
 	}
@@ -1729,12 +1780,37 @@ func (s *Server) handleSaveSSOConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		provider = "disabled"
+	}
+	if req.Enabled {
+		if provider != "feishu" && provider != "oidc" {
+			writeErr(w, http.StatusBadRequest, "only 'feishu' and 'oidc' SSO providers are supported")
+			return
+		}
+		if strings.TrimSpace(req.ClientID) == "" {
+			writeErr(w, http.StatusBadRequest, "SSO Client ID is required when enabled")
+			return
+		}
+		if provider == "oidc" {
+			u, err := url.Parse(strings.TrimSpace(req.IssuerURL))
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "a valid http(s) Issuer URL is required for generic OIDC")
+				return
+			}
+		}
+	}
 	secret := strings.TrimSpace(req.ClientSecret)
-	if secret == "" && prev != nil {
+	if req.ClearSecret || (prev != nil && prev.Provider != provider) {
+		if secret == "" {
+			secret = ""
+		}
+	} else if secret == "" && prev != nil {
 		secret = prev.ClientSecret
 	}
 	cfg := &store.SSOConfig{
-		Provider:      strings.ToLower(strings.TrimSpace(req.Provider)),
+		Provider:      provider,
 		Enabled:       req.Enabled,
 		IssuerURL:     strings.TrimSpace(req.IssuerURL),
 		ClientID:      strings.TrimSpace(req.ClientID),
@@ -1742,9 +1818,6 @@ func (s *Server) handleSaveSSOConfig(w http.ResponseWriter, r *http.Request) {
 		HasSecret:     secret != "",
 		DefaultTeamID: strings.TrimSpace(req.DefaultTeamID),
 		AutoCreate:    req.AutoCreate,
-	}
-	if cfg.Provider == "" {
-		cfg.Provider = "disabled"
 	}
 	if cfg.DefaultTeamID == "" {
 		cfg.DefaultTeamID = "default"

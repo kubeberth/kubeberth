@@ -81,6 +81,7 @@ export interface Member {
   teamName?: string;
   role: string;
   canLogin: boolean;
+  hasPassword?: boolean;
   disabled: boolean;
   createdAt: string;
 }
@@ -624,12 +625,15 @@ export interface ReleaseTrack {
   devSpaceId: string;
   devSpaceName?: string;
   devNamespace?: string;
+  devEnv?: string;
   testSpaceId?: string;
   testSpaceName?: string;
   testNamespace?: string;
+  testEnv?: string;
   prodSpaceId?: string;
   prodSpaceName?: string;
   prodNamespace?: string;
+  prodEnv?: string;
   prodFrozen?: boolean;
   testOverlay: EnvOverlay;
   prodOverlay: EnvOverlay;
@@ -856,7 +860,7 @@ export interface GovernanceResources {
  cpuActualMilli: number | null; memActualBytes: number | null; podCount: number | null; runningPods: number | null;
 }
 export interface GovernanceSpace {
- spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; sleeping: boolean;
+ spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; environment?: string; sleeping: boolean;
  sampledAt: string; usage: GovernanceResources; missing: string[];
  metricsCoverage: { expectedPods: number | null; cpuMeasuredPods: number; memoryMeasuredPods: number; oldestSampleAt: string | null; newestSampleAt: string | null };
  candidates: { kind: string; resource?: string; evidenceAt: string }[];
@@ -884,7 +888,7 @@ export const api = {
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<{ user: Identity; mode: string; version: string }>('/auth/me'),
   changePassword: (currentPassword: string, newPassword: string) =>
-    req<{ updated: boolean }>('/auth/change-password', {
+    req<{ updated: boolean; token?: string }>('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
@@ -1059,7 +1063,7 @@ export const api = {
   revokeToken: (id: string) => req<{ revoked: boolean; rbacCleanupPending?: boolean }>(`/tokens/${id}/revoke`, { method: 'POST' }),
 
   getAuditTask: (spaceId: string, tokenId: string, taskId: string) => req<AuditTaskDetail>(`/audit/task?${new URLSearchParams({ spaceId, tokenId, taskId })}`),
-  listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; username?: string; verb?: string; onlyExec?: boolean; limit?: number }) => {
+  listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; username?: string; verb?: string; source?: string; onlyExec?: boolean; limit?: number }) => {
     const p = new URLSearchParams();
     if (opts?.taskId) p.set('taskId', opts.taskId);
     if (opts?.tokenId) p.set('tokenId', opts.tokenId);
@@ -1068,6 +1072,7 @@ export const api = {
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
     if (opts?.username) p.set('username', opts.username);
     if (opts?.verb) p.set('verb', opts.verb);
+    if (opts?.source) p.set('source', opts.source);
     if (opts?.onlyExec) p.set('onlyExec', 'true');
     if (opts?.limit) p.set('limit', String(opts.limit));
     const qs = p.toString();
@@ -1089,13 +1094,18 @@ export const api = {
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const resp = await fetch(`/api/v1/audit/export${qs ? `?${qs}` : ''}`, { headers, credentials: 'include' });
     if (!resp.ok) throw new Error(`Export CSV failed: HTTP ${resp.status}`);
+    const truncated = resp.headers.get('X-Audit-Truncated') === 'true';
+    const cd = resp.headers.get('Content-Disposition') || '';
+    const match = /filename="?([^";]+)"?/i.exec(cd);
+    const filename = match?.[1] || `kubeberth-audit.csv`;
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kubeberth-audit.csv`;
+    a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { truncated };
   },
 
   // White-Box Helm Capture & Chart Catalog (used by builtin://helm-delivery)
@@ -1117,7 +1127,7 @@ export const api = {
     a.href = url;
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
   capturePublishChart: (spaceId: string, body: { chartName: string; chartVersion: string; appVersion: string; description: string }) =>
     req<ChartRecord>(`/spaces/${spaceId}/capture/publish`, { method: 'POST', body: JSON.stringify(body) }),
@@ -1134,7 +1144,7 @@ export const api = {
     a.href = url;
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
   deleteChart: (id: string) => req(`/charts/${id}`, { method: 'DELETE' }),
 
@@ -1146,6 +1156,7 @@ export const api = {
     displayTier: string;
     description: string;
     endpoint: string;
+    secretToken?: string;
     uiSlots?: string[];
     capabilities?: string[];
     config?: Record<string, string>;
@@ -1237,7 +1248,7 @@ export const api = {
     a.href = url;
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
   // v0.3.0 Module B: 100-Person Scale Cold Start (Templates, Invites, Portal, CSV, Offboard, SSO)
@@ -1293,7 +1304,7 @@ export const api = {
     }),
 
   getSSOConfig: () => req<SSOConfig>('/sso/config'),
-  saveSSOConfig: (body: Partial<SSOConfig> & { clientSecret?: string }) =>
+  saveSSOConfig: (body: Partial<SSOConfig> & { clientSecret?: string; clearSecret?: boolean }) =>
     req<SSOConfig>('/sso/config', { method: 'PUT', body: JSON.stringify(body) }),
 
   // v0.4.0 Plugin Center Marketplace & Offline .tgz Installer
@@ -1304,7 +1315,7 @@ export const api = {
       fetchError?: string;
       installedByName: Record<string, Plugin>;
     }>('/plugins/catalog'),
-  updatePluginCatalogSource: (body: { indexUrl?: string; authToken?: string; useChinaMirror?: boolean }) =>
+  updatePluginCatalogSource: (body: { indexUrl?: string; authToken?: string; clearAuthToken?: boolean; useChinaMirror?: boolean }) =>
     req<PluginCatalogSource>('/plugins/catalog/source', { method: 'PUT', body: JSON.stringify(body) }),
   installCatalogPlugin: (body: { targetScope: 'cluster' | 'platform'; pluginId: string; source?: string; clusterId?: string; config?: Record<string, string>; useChinaMirror?: boolean }) =>
     req<{ plugin: Plugin; installMode: string; version: string; appliedResources: string[]; autoRegisteredRegistry?: string }>(

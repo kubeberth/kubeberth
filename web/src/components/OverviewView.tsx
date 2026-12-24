@@ -356,15 +356,19 @@ function ReleaseTracksStrip({ tracks, zh }: { tracks: ReleaseTrack[]; zh: boolea
               </div>
               <div className="flex items-center gap-2 flex-wrap text-xs">
                 <span className={`px-2.5 py-1 rounded-lg border ${pillTone(devSt.tone)}`}>
-                  {text('开发', 'Dev')} · {devSt.label}
+                  {formatEnvLabel(tr.devEnv || 'dev', zh)} · {devSt.label}
                 </span>
-                <ChevronRight size={14} className="text-slate-400 shrink-0" />
-                <span className={`px-2.5 py-1 rounded-lg border ${pillTone(testSt.tone)}`}>
-                  {text('测试', 'Test')} · {testSt.label}
-                </span>
+                {tr.testSpaceId && (
+                  <>
+                    <ChevronRight size={14} className="text-slate-400 shrink-0" />
+                    <span className={`px-2.5 py-1 rounded-lg border ${pillTone(testSt.tone)}`}>
+                      {formatEnvLabel(tr.testEnv || 'test', zh)} · {testSt.label}
+                    </span>
+                  </>
+                )}
                 <ChevronRight size={14} className="text-slate-400 shrink-0" />
                 <span className={`px-2.5 py-1 rounded-lg border ${pillTone(prodSt.tone)}`}>
-                  {text('生产', 'Prod')} · {prodSt.label}
+                  {formatEnvLabel(tr.prodEnv || 'prod', zh)} · {prodSt.label}
                 </span>
                 <ChevronRight size={15} className="text-slate-400 ml-1 shrink-0" />
               </div>
@@ -694,7 +698,7 @@ export function OverviewView({
               <span>{text('近期护栏拦截', 'Recent blocks')}</span>
               <ShieldAlert size={15} className={blockedRecentCount > 0 ? 'text-rose-500' : 'text-slate-400'} />
             </div>
-            <div className="text-2xl font-bold text-slate-900 dark:text-white kb-mono">{blockedRecentCount}</div>
+            <div className="text-2xl font-bold text-slate-900 dark:text-white kb-mono">{data.audit == null ? '—' : blockedRecentCount}</div>
             <div className="text-[11px] text-slate-500 dark:text-zinc-400">
               {text('最近 10 条操作中被拦截次数', 'Blocked in latest 10 events')}
             </div>
@@ -729,7 +733,7 @@ export function OverviewView({
           <Inbox
             key={data.key}
             {...{ issues, pending, bounded, zh, memberNames }}
-            dataError={dataError || data.tracks === null}
+            dataError={dataError || data.tracks === null || data.audit === null || data.tokens === null}
             busy={data.busy}
           />
         )}

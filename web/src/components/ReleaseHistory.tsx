@@ -2,6 +2,7 @@ import { ArrowRight, CheckCircle2, Clock, Download, FileDiff, RotateCcw } from '
 import type { AppRelease, ReleaseTrack, Space } from '../api';
 import { useI18n } from '../i18n';
 import { stageStatus, shortTime, Stage } from './workbench';
+import { formatEnvLabel } from '../envLabel';
 
 interface Props {
   track: ReleaseTrack;
@@ -31,29 +32,30 @@ export function ReleaseHistory({
   const { lang, t } = useI18n();
   const zh = lang === 'zh';
   const text = (cn: string, en: string) => (zh ? cn : en);
-  const stages: { stage: Stage; title: string; id?: string; name?: string; ns?: string }[] = [
+  const allStages: { stage: Stage; title: string; id?: string; name?: string; ns?: string }[] = [
     {
       stage: 'dev',
-      title: text('开发', 'Development'),
+      title: formatEnvLabel(tr.devEnv || 'dev', zh),
       id: tr.devSpaceId,
       name: tr.devSpaceName,
       ns: tr.devNamespace,
     },
-    {
-      stage: 'test',
-      title: text('测试', 'Test'),
+    ...(tr.testSpaceId ? [{
+      stage: 'test' as Stage,
+      title: formatEnvLabel(tr.testEnv || 'test', zh),
       id: tr.testSpaceId,
       name: tr.testSpaceName,
       ns: tr.testNamespace,
-    },
+    }] : []),
     {
       stage: 'prod',
-      title: text('生产', 'Production'),
+      title: formatEnvLabel(tr.prodEnv || 'prod', zh),
       id: tr.prodSpaceId,
       name: tr.prodSpaceName,
       ns: tr.prodNamespace,
     },
   ];
+  const stages = allStages;
   const runs = tr.releases || [];
   const renderVersion = (rel: AppRelease) => {
     const test = stageStatus('test', tr, rel, zh);
@@ -62,8 +64,7 @@ export function ReleaseHistory({
     const testRun = !!tr.testSpaceId && rel.testStatus !== 'pending';
     const allowedToSubmit =
       tr.prodSpaceId &&
-      (testRun || (!tr.testSpaceId && !tr.requireTestPass)) &&
-      (!tr.requireTestPass || rel.testStatus === 'verified') &&
+      (!tr.requireTestPass || !tr.testSpaceId || rel.testStatus === 'verified') &&
       ['pending', 'failed'].includes(rel.prodStatus);
     const hasRun = ['deployed', 'rolled_back', 'failed'].includes(rel.prodStatus);
     return (
@@ -160,14 +161,14 @@ export function ReleaseHistory({
                 <p>
                   {tr.requireTestPass
                     ? text('需先完成测试验收。', 'Test sign-off required.')
-                    : text('先部署到测试环境。', 'Deploy to test first.')}
+                    : text('当前状态不可提交。', 'Cannot submit in current state.')}
                 </p>
               )}
               {rel.prodStatus === 'rolled_back' && (
                 <p>{text('请确认服务能正常访问。', 'Verify service availability.')}</p>
               )}
               <div className="kb-version-actions">
-                {(testRun || (!tr.testSpaceId && !tr.requireTestPass)) && (
+                {(!tr.requireTestPass || testRun || !tr.testSpaceId) && (
                   <button className="kb-text-link" disabled={busy} onClick={() => onDiff(rel, 'prod')}>
                     <FileDiff size={14} />
                     {text('查看生产变更', 'Production diff')}
@@ -202,6 +203,7 @@ export function ReleaseHistory({
                   <button
                     className="kb-btn-secondary"
                     disabled={!production || busy}
+                    title={!production ? text('请先在生产应用页面加载运行状态后再恢复配置', 'Production state unavailable; open Production view to restore.') : undefined}
                     onClick={() => production && onRestore(production, rel)}
                   >
                     <RotateCcw size={14} />
@@ -231,7 +233,7 @@ export function ReleaseHistory({
                 <small>{text('未关联', 'Not linked')}</small>
               )}
             </div>
-            {i < 2 && <ArrowRight size={17} />}
+            {i < stages.length - 1 && <ArrowRight size={17} />}
           </li>
         ))}
       </ol>

@@ -308,6 +308,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
   const [change, setChange] = useState<ProductionChange>();
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
+  const [noticeRequested, setNoticeRequested] = useState(false);
   const [watch, setWatch] = useState<ProductionChange>();
   const seq = useRef(0);
   const fetchWorkloads = useCallback(async () => {
@@ -368,7 +369,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
         watch.action === 'restore' ? result : result?.filter((i) => i.kind === watch.kind && i.name === watch.name);
       if (
         target?.length &&
-        target.every((i) => i.status === 'ready' && (watch.action !== 'scale' || i.desired === watch.replicas))
+        target.every((i) => (watch.action === 'restore' && i.desired === 0) || (i.status === 'ready' && (watch.action !== 'scale' || i.desired === watch.replicas)))
       ) {
         setNotice(zh ? '副本已就绪。请继续验证实际业务访问。' : 'Replicas ready. Verify business availability.');
         setWatch(undefined);
@@ -390,11 +391,12 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
   const started = (requested: boolean, op: ProductionChange) => {
     setChange(undefined);
     setCounts({});
+    setNoticeRequested(requested);
     setNotice(
       requested
         ? zh
-          ? '已提交给管理员或运维审批。'
-          : 'Request sent to administrators and operators.'
+          ? '已提交给平台管理员审批。'
+          : 'Request sent to platform administrators.'
         : zh
           ? '配置已下发，正在检查副本就绪情况。'
           : 'Change submitted. Checking replicas.'
@@ -484,8 +486,8 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
           className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200"
         >
           {notice}{' '}
-          <a className="underline" href="#/approvals/history">
-            {zh ? '查看申请记录' : 'Review history'}
+          <a className="underline" href={noticeRequested ? '#/approvals/history' : `#/audit?space=${encodeURIComponent(space.id)}`}>
+            {noticeRequested ? (zh ? '查看申请记录' : 'Review history') : (zh ? '查看操作审计' : 'View audit log')}
           </a>
         </div>
       )}

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  Identity,
   IssueTokenResponse,
   PortalMeResponse,
   SpaceTemplate,
@@ -34,9 +35,11 @@ import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 interface Props {
   inviteCodeFromUrl?: string;
   onBackToConsole: () => void;
+  onLogout?: () => void;
+  onAuthChange?: (user: Identity) => void;
 }
 
-export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole }) => {
+export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole, onLogout, onAuthChange }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const zh = lang === 'zh';
@@ -55,6 +58,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
     valid: boolean;
     templateCount: number;
   } | null>(null);
+  const [inviteInvalid, setInviteInvalid] = useState(false);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
@@ -70,6 +74,10 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const [copiedCli, setCopiedCli] = useState(false);
   const [openGuideSpaceId, setOpenGuideSpaceId] = useState<string | null>(null);
   const [openInspectSpaceId, setOpenInspectSpaceId] = useState<string | null>(null);
+  const [copiedReleaseKey, setCopiedReleaseKey] = useState('');
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '' });
+  const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadPortalMe = async () => {
     setChecking(true);
@@ -100,13 +108,20 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
     const code = inviteCode.trim();
     if (!code) {
       setInviteInfo(null);
+      setInviteInvalid(false);
       return;
     }
     const timer = setTimeout(() => {
       api
         .portalPreviewInvite(code)
-        .then((res) => setInviteInfo(res))
-        .catch(() => setInviteInfo(null));
+        .then((res) => {
+          setInviteInfo(res);
+          setInviteInvalid(false);
+        })
+        .catch(() => {
+          setInviteInfo(null);
+          setInviteInvalid(true);
+        });
     }, 250);
     return () => clearTimeout(timer);
   }, [inviteCode]);
@@ -118,6 +133,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
     try {
       const res = await api.portalJoin({ inviteCode, username, displayName, password });
       localStorage.setItem('kb_token', res.token);
+      if (onAuthChange && res.user) onAuthChange(res.user);
       await loadPortalMe();
     } catch (e: any) {
       setErrMsg(e.message);
@@ -167,6 +183,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
     }
     localStorage.removeItem('kb_token');
     setPortalData(null);
+    if (onLogout) onLogout();
   };
 
   const canCreateTemplate = portalData && ['admin', 'ops', 'lead'].includes(portalData.user.role);
@@ -175,7 +192,7 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
   const hasActiveGrant = myGrants.some(grant => grantActive(grant, now));
   const needsGrant = myGrants.length > 0 || !!portalData?.mySpaces.length;
   const sampleSpaceName = portalData?.mySpaces?.[0]?.name || 'my-app';
-  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || '<邀请码>'} --username ${portalData?.user?.username || 'alice'} --space ${sampleSpaceName}`;
+  const cliExample = `kubeberth login --server ${window.location.origin} --invite ${inviteCode || (zh ? '<邀请码>' : '<invite-code>')} --username ${portalData?.user?.username || 'alice'} --space ${sampleSpaceName}`;
   const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
 
   return (
@@ -209,9 +226,20 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
             {lang === 'zh' ? 'EN' : '中文'}
           </button>
           {portalData && (
-            <button aria-label={t.nav.logout} onClick={handleLogout} className="kb-btn-secondary py-1.5 px-2.5 text-xs text-rose-600">
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label={zh ? '修改密码' : 'Change password'}
+                title={zh ? '修改密码' : 'Change password'}
+                onClick={() => { setPwdMsg(null); setPwdForm({ currentPassword: '', newPassword: '' }); setShowPwdModal(true); }}
+                className="kb-btn-secondary py-1.5 px-2.5 text-xs"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+              </button>
+              <button aria-label={t.nav.logout} onClick={handleLogout} className="kb-btn-secondary py-1.5 px-2.5 text-xs text-rose-600">
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </>
           )}
         </div>
       </header>
@@ -249,9 +277,14 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                 >
                   {inviteInfo.valid
                     ? zh
-                      ? `团队 ${inviteInfo.teamName} · 角色 ${roleLabel(inviteInfo.role)} · 可用模板 ${inviteInfo.templateCount} 个`
-                      : `Team: ${inviteInfo.teamName} · Role: ${roleLabel(inviteInfo.role)} · Templates: ${inviteInfo.templateCount}`
+                      ? `团队 ${teamDisplayName(inviteInfo.teamName)} · 角色 ${roleLabel(inviteInfo.role)} · 可用模板 ${inviteInfo.templateCount} 个`
+                      : `Team: ${teamDisplayName(inviteInfo.teamName)} · Role: ${roleLabel(inviteInfo.role)} · Templates: ${inviteInfo.templateCount}`
                     : zh ? '邀请码已过期或达到使用上限，请联系团队管理员。' : 'Invite code expired or usage limit reached'}
+                </div>
+              )}
+              {!inviteInfo && inviteInvalid && (
+                <div className="p-3 rounded-xl text-xs border bg-rose-50 dark:bg-rose-500/10 border-rose-200 text-rose-700 dark:text-rose-300">
+                  {zh ? '邀请码不存在或已撤销，请核对后重试。' : 'Invite code not found or revoked.'}
                 </div>
               )}
               {errMsg && (
@@ -413,8 +446,8 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                       </p>
                       <p>
                         {zh
-                          ? (zh ? '正式业务项目由团队管理员创建并签发 AI 接入授权后会自动出现在这里。' : 'Team project spaces appear here once your Team Admin creates them and issues an AI access grant.')
-                          : 'Team project spaces appear here once your Team Lead creates them and issues an AI access grant.'}
+                          ? '正式业务项目由团队管理员创建并签发 AI 接入授权后会自动出现在这里。'
+                          : 'Team project spaces appear here once your Team Admin creates them and issues an AI access grant.'}
                         {portalData.templates.length > 0
                           ? (zh ? '如果你只是想做个人实验或原型验证，可以直接在下方「个人临时沙盒」自助领取。' : ' If you need a temporary workspace for experiments, claim a personal sandbox below.')
                           : (portalData.teamLeads && portalData.teamLeads.length > 0
@@ -469,13 +502,15 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
                                 <button
                                   type="button"
+                                  disabled={!isOwnedSandbox && !!grant && !active}
+                                  title={!isOwnedSandbox && !!grant && !active ? (zh ? '授权已过期，请联系管理员重新签发后再查看状态与日志' : 'Grant expired. Ask your admin to reissue access before inspecting status.') : undefined}
                                   aria-expanded={openInspectSpaceId === sp.id}
                                   onClick={() => {
                                     const next = openInspectSpaceId === sp.id ? null : sp.id;
                                     setOpenInspectSpaceId(next);
                                     if (next) setOpenGuideSpaceId(null);
                                   }}
-                                  className="kb-btn-primary py-1 px-2.5 text-xs"
+                                  className="kb-btn-primary py-1 px-2.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   <Layers className="w-3 h-3" />
                                   {zh ? (openInspectSpaceId === sp.id ? '收起状态' : '服务与日志') : (openInspectSpaceId === sp.id ? 'Hide status' : 'Status & logs')}
@@ -658,9 +693,18 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
                             <button
                               type="button"
                               className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
-                              onClick={() => navigator.clipboard?.writeText(summary)}
+                              onClick={async () => {
+                                const rk = `${rel.trackId}:${rel.version}`;
+                                const ok = await copyToClipboard(summary);
+                                if (ok) {
+                                  setCopiedReleaseKey(rk);
+                                  setTimeout(() => setCopiedReleaseKey(''), 1800);
+                                }
+                              }}
                             >
-                              {zh ? '复制验收信息' : 'Copy summary'}
+                              {copiedReleaseKey === `${rel.trackId}:${rel.version}`
+                                ? (zh ? '已复制' : 'Copied')
+                                : (zh ? '复制验收信息' : 'Copy summary')}
                             </button>
                           </div>
                         );
@@ -774,6 +818,48 @@ export const PortalView: React.FC<Props> = ({ inviteCodeFromUrl, onBackToConsole
           </div>
         )}
       </main>
+
+      {showPwdModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowPwdModal(false)}>
+          <form
+            className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-sm p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPwdMsg(null);
+              try {
+                const res = await api.changePassword(pwdForm.currentPassword, pwdForm.newPassword);
+                if (res && (res as any).token) {
+                  localStorage.setItem('kb_token', (res as any).token);
+                }
+                setPwdMsg({ ok: true, text: zh ? '密码已更新，其他设备会话已失效。' : 'Password updated. Other sessions revoked.' });
+                setPwdForm({ currentPassword: '', newPassword: '' });
+              } catch (err: any) {
+                setPwdMsg({ ok: false, text: err?.message || (zh ? '修改失败' : 'Update failed') });
+              }
+            }}
+          >
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">{zh ? '修改登录密码' : 'Change Password'}</h3>
+            {pwdMsg && (
+              <div className={`text-xs rounded-xl p-2.5 border ${pwdMsg.ok ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200' : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200'}`}>
+                {pwdMsg.text}
+              </div>
+            )}
+            <div>
+              <label className="kb-label">{zh ? '当前密码（首次设置可留空）' : 'Current password (blank if unset)'}</label>
+              <input type="password" value={pwdForm.currentPassword} onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })} className="kb-input" />
+            </div>
+            <div>
+              <label className="kb-label">{zh ? '新密码（至少 6 位）' : 'New password (min 6 chars)'} *</label>
+              <input type="password" required minLength={6} value={pwdForm.newPassword} onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })} className="kb-input" />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setShowPwdModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" className="kb-btn-primary">{t.common.save}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

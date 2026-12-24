@@ -70,7 +70,7 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
           : usable[0]?.name
             ? text(`已就绪：${usable[0].name}（已设好资源配额与 4 项安全护栏）`, `Ready: ${usable[0].name}`)
             : text('设定 CPU / 内存上限和安全护栏，成员就能按模板自助领空间', 'Define quota and safety guardrails for self-service dev spaces'),
-      href: '#/teams/templates',
+      href: '#/spaces/templates',
     },
     {
       icon: Sparkles,
@@ -266,8 +266,8 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
     {
       label: text('3. 让 AI 部署应用，回到后台看护栏与审计', '3. Deploy with AI & verify guardrails'),
       desc: text(
-        'AI 正常部署应用会直接放行；如果试图越权创建大磁盘或暴露公网，会被自动拦截并转到「审批中心」。',
-        'Normal dev deployments proceed smoothly; risky storage or public exposure requests are intercepted and routed to Approvals.'
+        'AI 正常部署应用会直接放行；如果试图越权创建大磁盘或暴露公网，会被拦截并返回 403，引导 AI 通过 OpenAPI/MCP 提交申请后进入「审批中心」。',
+        'Normal dev deployments proceed smoothly; risky storage or public exposure writes are blocked (403) and instructed to submit a request via OpenAPI/MCP before appearing in Approvals.'
       ),
       href: guideURL(zh, 'first-deployment#deploy'),
       internal: false,
@@ -305,7 +305,7 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
         <p>
           {text(
             '管理员也可以直接进入「我的工作空间」，像普通成员一样亲自体验查看服务状态与领取个人沙盒。',
-            'Admins can also open My Dev Spaces directly to experience claiming a space and generating an AI Access Pack.'
+            'Admins can also open My Workspace directly to experience claiming a space and generating an AI Access Pack.'
           )}
         </p>
         <a className="kb-text-link" href="#/portal">

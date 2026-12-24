@@ -25,7 +25,7 @@ export function ServiceChecks({report,space,tracks,canExecute,update,diagnose}:P
   useEffect(()=>{
     let current=true;
     setUnavailable(false);
-    api.listAudit({spaceId:space.id,limit:100})
+    api.listAudit({spaceId:space.id,source:'console',limit:100})
       .then(r=>{if(current)show((r.items||[]).filter(e=>e.source==='console'))})
       .catch(()=>{if(current){setUnavailable(true);show([])}});
     return ()=>{current=false};

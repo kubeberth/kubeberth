@@ -663,7 +663,10 @@ func (m *Manager) AllocateNextNodePort(ctx context.Context, c *store.Cluster, pr
 	if end < start || end > 32767 {
 		end = 30500
 	}
-	if preferredPort >= 30000 && preferredPort <= 32767 {
+	if preferredPort != 0 {
+		if preferredPort < 30000 || preferredPort > 32767 {
+			return 0, fmt.Errorf("requested port %d must be between 30000 and 32767", preferredPort)
+		}
 		if used[preferredPort] {
 			return 0, fmt.Errorf("port %d is already in use in cluster %s", preferredPort, c.Name)
 		}

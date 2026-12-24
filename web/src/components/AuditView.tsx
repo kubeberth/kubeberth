@@ -53,10 +53,10 @@ const safeReason = (event: AuditEvent, zh: boolean) => {
   // Only display short, plain-language explanations. Never put raw details in tooltips or hidden DOM.
   const plain = reason.replace(/^(\d{1,6})\/(\d{1,6}) · /, zh ? '已应用 $1 项，共 $2 项 · ' : 'Applied $1 of $2 · ');
   if (
-    /localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9_-]{24,}|(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i.test(plain) ||
+    /localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9_-]{48,}/i.test(plain) ||
     /password|passwd|secret|token|credential|api[ _-]?key|authorization|bearer|cookie|口令|密码|令牌|密钥|凭据|命令|脚本/i.test(plain) ||
     /\b(?:kubectl|curl|wget|bash|sh|sudo|exec|command|docker|powershell|ssh|env|echo|printenv|printf|cat|eval)\b|--\w/i.test(plain) ||
-    !/^[\p{L}\p{N} ._,，。；：！？、（）()·→!%-]{1,180}$/u.test(plain)
+    !/^[\p{L}\p{N} ._,，。；：！？、（）()·→!%/:@#+-]{1,180}$/u.test(plain)
   ) return zh ? '详细内容可能包含敏感信息，已隐藏。' : 'Potentially sensitive details hidden.';
   return plain;
 };
@@ -324,7 +324,12 @@ export const AuditView: React.FC<Props> = ({ selectedClusterId, memberNames, ini
       </div>
       <div className="flex gap-2 flex-wrap">
         <button className="kb-btn-secondary" onClick={async () => {
-          try { await api.exportAuditCSV(filters); }
+          try {
+            const res = await api.exportAuditCSV(filters);
+            if (res?.truncated) {
+              setError(zh ? '导出结果已达单次上限（2000 条），请缩小筛选范围后重新导出。' : 'Export reached the 2000-row cap. Narrow your filters to export older events.');
+            }
+          }
           catch { setError(zh ? '导出失败，请重试。' : 'Export failed. Please retry.'); }
         }}>{zh ? '导出 CSV' : 'Export CSV'}</button>
         <button className="kb-btn-secondary" onClick={() => load()} disabled={loading}>

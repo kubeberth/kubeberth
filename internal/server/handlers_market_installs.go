@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,15 +31,31 @@ import (
 )
 
 var (
-	marketUIKeyOnce sync.Once
-	marketUIKey     []byte
+	marketUIKeyMu sync.Mutex
+	marketUIKey   []byte
 )
 
-func getMarketUIKey() []byte {
-	marketUIKeyOnce.Do(func() {
-		marketUIKey = make([]byte, 32)
-		_, _ = rand.Read(marketUIKey)
-	})
+func (s *Server) getMarketUIKey() []byte {
+	marketUIKeyMu.Lock()
+	defer marketUIKeyMu.Unlock()
+	if len(marketUIKey) == 32 {
+		return marketUIKey
+	}
+	const keyName = "market_ui_signing_key"
+	if s != nil && s.store != nil {
+		if raw, err := s.store.GetSetting(context.Background(), keyName); err == nil && len(raw) == 64 {
+			if decoded, derr := hex.DecodeString(raw); derr == nil && len(decoded) == 32 {
+				marketUIKey = decoded
+				return marketUIKey
+			}
+		}
+	}
+	buf := make([]byte, 32)
+	_, _ = rand.Read(buf)
+	marketUIKey = buf
+	if s != nil && s.store != nil {
+		_ = s.store.SaveSetting(context.Background(), keyName, hex.EncodeToString(buf))
+	}
 	return marketUIKey
 }
 
@@ -51,21 +69,21 @@ type marketUITokenClaims struct {
 	Exp       int64  `json:"e"`
 }
 
-func signMarketUIToken(c marketUITokenClaims) string {
+func (s *Server) signMarketUIToken(c marketUITokenClaims) string {
 	raw, _ := json.Marshal(c)
 	payload := base64.RawURLEncoding.EncodeToString(raw)
-	mac := hmac.New(sha256.New, getMarketUIKey())
+	mac := hmac.New(sha256.New, s.getMarketUIKey())
 	_, _ = mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return payload + "." + sig
 }
 
-func verifyMarketUIToken(tok, installID string, pageIdx int) (*marketUITokenClaims, bool) {
+func (s *Server) verifyMarketUIToken(tok, installID string, pageIdx int) (*marketUITokenClaims, bool) {
 	payload, sig, ok := strings.Cut(strings.TrimSpace(tok), ".")
 	if !ok || payload == "" || sig == "" {
 		return nil, false
 	}
-	mac := hmac.New(sha256.New, getMarketUIKey())
+	mac := hmac.New(sha256.New, s.getMarketUIKey())
 	_, _ = mac.Write([]byte(payload))
 	want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(sig), []byte(want)) {
@@ -165,15 +183,15 @@ func (s *Server) deployMarketArchive(w http.ResponseWriter, r *http.Request, sp 
 		return
 	}
 
-	rel, err := s.helmEng.InstallOrUpgrade(r.Context(), cc.RestConfig, sp.Namespace, p.ReleaseName, p.ArchiveBytes, p.ValuesYAML)
-	if err != nil {
-		writeErr(w, 502, "helm install failed: "+err.Error())
-		return
-	}
-
 	extPages, extDisplayName, err := helm.ResolveMarketExtensionPages(inspected.Extension, p.ReleaseName)
 	if err != nil {
 		writeErr(w, 422, "cannot resolve extension pages: "+err.Error())
+		return
+	}
+
+	rel, err := s.helmEng.InstallOrUpgrade(r.Context(), cc.RestConfig, sp.Namespace, p.ReleaseName, p.ArchiveBytes, p.ValuesYAML)
+	if err != nil {
+		writeErr(w, 502, "helm install failed: "+err.Error())
 		return
 	}
 	bindings := make([]store.MarketPageBinding, 0, len(extPages))
@@ -511,7 +529,7 @@ func (s *Server) issueMarketUIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exp := time.Now().Add(30 * time.Minute)
-	tok := signMarketUIToken(marketUITokenClaims{
+	tok := s.signMarketUIToken(marketUITokenClaims{
 		InstallID: inst.ID,
 		PageIdx:   in.PageIdx,
 		UserID:    me.UserID,
@@ -550,7 +568,7 @@ func (s *Server) handlePublicMarketUIProxy(w http.ResponseWriter, r *http.Reques
 	// Authenticate either via standard session/bearer OR single-instance signed UI token.
 	var me *ext.Identity
 	if tok := strings.TrimSpace(r.URL.Query().Get("kb_ui_token")); tok != "" {
-		if claims, ok := verifyMarketUIToken(tok, installID, pageIdx); ok {
+		if claims, ok := s.verifyMarketUIToken(tok, installID, pageIdx); ok {
 			me = &ext.Identity{
 				UserID:   claims.UserID,
 				Username: claims.Username,
@@ -559,7 +577,7 @@ func (s *Server) handlePublicMarketUIProxy(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	} else if tok := strings.TrimSpace(r.Header.Get("X-KB-UI-Token")); tok != "" {
-		if claims, ok := verifyMarketUIToken(tok, installID, pageIdx); ok {
+		if claims, ok := s.verifyMarketUIToken(tok, installID, pageIdx); ok {
 			me = &ext.Identity{
 				UserID:   claims.UserID,
 				Username: claims.Username,

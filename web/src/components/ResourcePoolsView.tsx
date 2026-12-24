@@ -402,7 +402,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
               <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
                 {filtered
                   ? (zh ? '没有符合筛选条件的路由。' : 'No routes match these filters.')
-                  : activeCluster?.poolConfig?.gatewayPlugin
+                  : activeCluster?.poolConfig?.gatewayPlugin && activeCluster.poolConfig.gatewayPlugin !== 'none'
                   ? (zh ? '当前集群未查到 HTTP 或 TCP 路由。若已提交申请，请核对审批结果和网关配置。' : 'No HTTP or TCP routes found. If you submitted a request, check its approval and gateway settings.')
                   : (zh ? '当前集群未查到 HTTP 或 TCP 路由。' : 'No HTTP or TCP routes found in this cluster.')}
               </p>
@@ -430,7 +430,11 @@ export const ResourcePoolsView: React.FC<Props> = ({
                             {rt.kind}
                           </span>
                         </td>
-                        <td className="py-2.5 kb-mono text-cyan-600 dark:text-cyan-400 whitespace-nowrap">{rt.accessUrl || unknown}</td>
+                        <td className="py-2.5 kb-mono text-cyan-600 dark:text-cyan-400 whitespace-nowrap">
+                          {rt.accessUrl && /^https?:\/\//i.test(rt.accessUrl) ? (
+                            <a href={rt.accessUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">{rt.accessUrl}</a>
+                          ) : (rt.accessUrl || unknown)}
+                        </td>
                         <td className="py-2.5 kb-mono text-slate-700 dark:text-zinc-300 whitespace-nowrap">
                           {rt.serviceName}:{rt.servicePort}
                         </td>
@@ -509,8 +513,12 @@ export const ResourcePoolsView: React.FC<Props> = ({
                         aria-label={t.common.delete}
                         onClick={async () => {
                           if (confirm(t.common.confirmDelete)) {
-                            await api.deleteRegistry(r.id);
-                            onRefreshGlobal();
+                            try {
+                              await api.deleteRegistry(r.id);
+                              onRefreshGlobal();
+                            } catch (err: any) {
+                              setErrMsg(err?.message || (zh ? '删除仓库失败' : 'Delete registry failed'));
+                            }
                           }
                         }}
                         className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"

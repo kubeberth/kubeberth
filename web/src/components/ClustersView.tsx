@@ -232,7 +232,9 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                           {zh ? '开发自动放行：' : 'Dev auto-approve: '}
                           {[
                             pol.autoApproveDevHttpRoute
-                              ? zh ? `开发路由（临时 ${pol.defaultLeaseHours || 24}h）` : `dev HTTP routes (${pol.defaultLeaseHours || 24}h TTL)`
+                              ? zh
+                                ? `健康 HTTP 路由自动放行（未就绪或限时租约 ${pol.defaultLeaseHours || 24}h）`
+                                : `healthy dev HTTP routes (TTL ${pol.defaultLeaseHours || 24}h when unready/leased)`
                               : '',
                             pol.autoApproveStorageMaxGi > 0
                               ? zh ? `小额存储 ≤ ${pol.autoApproveStorageMaxGi} GiB` : `storage ≤ ${pol.autoApproveStorageMaxGi} GiB`

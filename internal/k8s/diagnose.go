@@ -242,6 +242,7 @@ func (m *Manager) DiagnoseSpace(ctx context.Context, c *store.Cluster, namespace
 				Healthy:     rc > 0,
 			})
 			if rc == 0 {
+				diag.Healthy = false
 				addHint(fmt.Sprintf("Service %q has 0 ready endpoints: check Pod selector labels and readinessProbe.", s.Name))
 			}
 		}

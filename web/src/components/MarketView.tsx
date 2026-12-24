@@ -48,6 +48,12 @@ const teamName = (teams: Team[], id: string) => teams.find(team => team.id === i
 const visibilityLabel = (scope: Visibility, t: Text) =>
   scope === 'team' ? t('团队可见', 'Team only') : t('企业可见', 'Enterprise');
 
+function isSelectableSpace(s: Space) {
+  if (isProduction(s) || s.frozen || s.sleeping) return false;
+  if (s.ttlExpiresAt && Date.parse(s.ttlExpiresAt) <= Date.now()) return false;
+  return true;
+}
+
 function spaceOptions(spaces: Space[], t: Text) {
   return spaces.map(s => {
     const reason = isProduction(s) ? t('生产保护', 'Protected') : s.frozen ? t('已冻结', 'Frozen')
@@ -578,6 +584,8 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
                                 setMessage(r.ok
                                   ? `${pl.displayName} · ${t('测试发送成功', 'Webhook test passed')} (HTTP ${r.statusCode})`
                                   : `${pl.displayName} · ${t('测试失败', 'Test failed')} (${r.error || r.statusCode})`);
+                              } catch (err) {
+                                setMessage(`${pl.displayName} · ${t('测试失败', 'Test failed')} (${errorMessage(err)})`);
                               } finally {
                                 setTestingId('');
                               }
@@ -589,8 +597,12 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
                         <button
                           className="kb-btn-secondary py-1 px-2.5 text-xs"
                           onClick={async () => {
-                            await api.updatePlugin(pl.id, { enabled: !pl.enabled });
-                            onRefreshGlobal?.();
+                            try {
+                              await api.updatePlugin(pl.id, { enabled: !pl.enabled });
+                              onRefreshGlobal?.();
+                            } catch (err) {
+                              setMessage(errorMessage(err));
+                            }
                           }}
                         >
                           {pl.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}
@@ -599,8 +611,12 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
                           className="kb-btn-danger py-1 px-2.5 text-xs"
                           onClick={async () => {
                             if (!window.confirm(t(`确定移除集成 ${pl.displayName}？`, `Remove integration ${pl.displayName}?`))) return;
-                            await api.deletePlugin(pl.id);
-                            onRefreshGlobal?.();
+                            try {
+                              await api.deletePlugin(pl.id);
+                              onRefreshGlobal?.();
+                            } catch (err) {
+                              setMessage(errorMessage(err));
+                            }
                           }}
                         >
                           <Trash2 size={13} />
@@ -873,7 +889,7 @@ function RemoteInstallModal({ initial, versions, spaces, close, onInstalled }: {
 }) {
   const t = useText();
   const [version, setVersion] = useState(initial.version);
-  const [spaceId, setSpaceId] = useState(spaces.find(s => !isProduction(s) && !s.frozen && !s.sleeping)?.id || '');
+  const [spaceId, setSpaceId] = useState(spaces.find(isSelectableSpace)?.id || '');
   const [release, setRelease] = useState(initial.name.slice(0, 53).replace(/-+$/, ''));
   const [valuesYaml, setValuesYaml] = useState('');
   const [enableExtension, setEnableExtension] = useState(true);
@@ -1025,10 +1041,21 @@ function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, o
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-2 flex-wrap">
                   <strong className="text-sm text-slate-900 dark:text-white">{src.name}</strong>
+                  {src.builtin && (
+                    <span className="px-2 py-0.5 rounded text-[10px] bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                      {t('内置', 'Built-in')}
+                    </span>
+                  )}
+                  <span className={'px-2 py-0.5 rounded text-[10px] ' + (src.trust === 'official' ? 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
+                    {src.trust === 'official' ? t('官方源', 'Official') : t('社区源', 'Community')}
+                  </span>
                   <span className={'px-2 py-0.5 rounded text-[11px] ' + (src.enabled ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
                     {src.enabled ? t('已启用', 'Enabled') : t('未启用', 'Disabled')}
                   </span>
                 </div>
+                {src.description && (
+                  <div className="text-slate-600 dark:text-zinc-300">{src.description}</div>
+                )}
                 <div className="kb-mono text-slate-500 dark:text-zinc-400 break-all">{src.url}</div>
                 {src.enabled && remoteErrors[src.id] && (
                   <div className="text-amber-600 dark:text-amber-400">{t('同步失败：', 'Sync error: ')}{remoteErrors[src.id]}</div>
@@ -1043,8 +1070,11 @@ function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, o
                     onClick={async () => {
                       setBusy(true);
                       try {
+                        setError('');
                         await market.updateSource(src.id, { enabled: !src.enabled });
                         onChanged();
+                      } catch (err) {
+                        setError(errorMessage(err));
                       } finally {
                         setBusy(false);
                       }
@@ -1060,8 +1090,11 @@ function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, o
                       onClick={async () => {
                         setBusy(true);
                         try {
+                          setError('');
                           await market.deleteSource(src.id);
                           onChanged();
+                        } catch (err) {
+                          setError(errorMessage(err));
                         } finally {
                           setBusy(false);
                         }
@@ -1106,7 +1139,7 @@ function UploadModal({ teams, spaces, close, onInstalled, onSavedDraft }: {
   const t = useText();
   const [mode, setMode] = useState<'direct' | 'library' | 'capture'>('direct');
   const [file, setFile] = useState<File>();
-  const [spaceId, setSpaceId] = useState(spaces.find(s => !isProduction(s) && !s.frozen && !s.sleeping)?.id || '');
+  const [spaceId, setSpaceId] = useState(spaces.find(isSelectableSpace)?.id || '');
   const [release, setRelease] = useState('');
   const [enableExtension, setEnableExtension] = useState(true);
   const [teamId, setTeamId] = useState(teams.length === 1 ? teams[0].id : '');
@@ -1395,7 +1428,7 @@ function InstallPanel({ item, spaces, busy, request, installed, clearError }: {
 }) {
   const t = useText();
   const targets = spaces.filter(s => item.visibility === 'enterprise' || s.teamId === item.teamId);
-  const [spaceId, setSpaceId] = useState(targets.find(s => !isProduction(s) && !s.frozen && !s.sleeping)?.id || '');
+  const [spaceId, setSpaceId] = useState(targets.find(isSelectableSpace)?.id || '');
   const [release, setRelease] = useState(item.name.slice(0, 53).replace(/-+$/, ''));
   const [valuesYaml, setValuesYaml] = useState('');
   const hasExt = !!item.extension?.spec?.pages?.length;
@@ -1452,7 +1485,7 @@ function Preview({ item, spaces, busy, request, clearError }: {
 }) {
   const t = useText();
   const targets = spaces.filter(s => item.visibility === 'enterprise' || s.teamId === item.teamId);
-  const [spaceId, setSpaceId] = useState(targets.find(s => !isProduction(s) && !s.frozen && !s.sleeping)?.id || '');
+  const [spaceId, setSpaceId] = useState(targets.find(isSelectableSpace)?.id || '');
   const [release, setRelease] = useState(item.name.slice(0, 53).replace(/-+$/, ''));
   const [result, setResult] = useState<MarketPreview>();
   const clear = () => { setResult(undefined); clearError(); };

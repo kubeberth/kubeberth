@@ -17,6 +17,8 @@ import (
 	"github.com/kubeberth/kubeberth/internal/store"
 	"golang.org/x/crypto/bcrypt"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 )
 
 // --- 1. Self-Service Change Password (v1.0) ---
@@ -61,7 +63,20 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"updated": true})
+	// Revoke all previous sessions and issue a fresh one for this caller.
+	_ = s.store.DeleteSessionsByMemberID(r.Context(), m.ID)
+	rawSess := "kbsess_" + ext.RandomHex(24)
+	if err := s.store.CreateSession(r.Context(), ext.HashToken(rawSess), m.ID, time.Now().UTC().Add(7*24*time.Hour)); err == nil {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "kb_session",
+			Value:    rawSess,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   7 * 24 * 3600,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "token": rawSess})
 }
 
 // --- 2. Enterprise Audit Log CSV Export (v1.0 Compliance) ---
@@ -140,6 +155,9 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 
 	fname := fmt.Sprintf("kubeberth-audit-%s.csv", time.Now().Format("20060102-1504"))
+	if len(items) >= 2000 {
+		w.Header().Set("X-Audit-Truncated", "true")
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 	w.WriteHeader(http.StatusOK)
@@ -223,17 +241,14 @@ func (s *Server) handleSSOLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		authURL = fmt.Sprintf("%s/authorize?app_id=%s&redirect_uri=%s&state=%s",
 			base, url.QueryEscape(cfg.ClientID), url.QueryEscape(callbackURL), url.QueryEscape(state))
-	case "dingtalk":
-		authURL = fmt.Sprintf("https://login.dingtalk.com/oauth2/auth?redirect_uri=%s&response_type=code&client_id=%s&scope=openid&state=%s&prompt=consent",
-			url.QueryEscape(callbackURL), url.QueryEscape(cfg.ClientID), url.QueryEscape(state))
-	case "wecom":
-		authURL = fmt.Sprintf("https://open.weixin.qq.com/connect/oauth2/authorize?appid=%s&redirect_uri=%s&response_type=code&scope=snsapi_base&state=%s#wechat_redirect",
-			url.QueryEscape(cfg.ClientID), url.QueryEscape(callbackURL), url.QueryEscape(state))
-	default: // generic oidc
+	case "oidc": // generic oidc
 		disc := resolveOIDCEndpoints(r.Context(), cfg.IssuerURL)
 		authURL = fmt.Sprintf("%s?client_id=%s&redirect_uri=%s&response_type=code&scope=%s&state=%s",
 			disc.AuthorizationEndpoint, url.QueryEscape(cfg.ClientID), url.QueryEscape(callbackURL),
 			url.QueryEscape("openid profile email"), url.QueryEscape(state))
+	default:
+		writeErr(w, http.StatusBadRequest, "SSO provider is not supported yet; use 'feishu' or 'oidc'")
+		return
 	}
 
 	if r.URL.Query().Get("json") == "true" {
@@ -293,6 +308,10 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if member.Disabled {
 		http.Redirect(w, r, "/#/?sso_error=account_disabled", http.StatusFound)
+		return
+	}
+	if !member.CanLogin {
+		http.Redirect(w, r, "/#/?sso_error=login_disabled", http.StatusFound)
 		return
 	}
 
@@ -442,9 +461,8 @@ func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin,
 		clusterID = strings.TrimSpace(p.Config["clusterId"])
 	}
 	if clusterID == "" {
-		if cls, err := s.store.ListClusters(ctx); err == nil && len(cls) > 0 {
-			clusterID = cls[0].ID
-		}
+		// Never guess cls[0] — could delete resources on the wrong cluster!
+		return cleaned
 	}
 	cl, err := s.store.GetCluster(ctx, clusterID)
 	if err != nil {
@@ -477,6 +495,27 @@ func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin,
 			}
 		}
 	}
+	if sas, err := cc.Clientset.CoreV1().ServiceAccounts("").List(ctx, sel); err == nil {
+		for _, sa := range sas.Items {
+			if err := cc.Clientset.CoreV1().ServiceAccounts(sa.Namespace).Delete(ctx, sa.Name, metav1.DeleteOptions{}); err == nil {
+				cleaned = append(cleaned, "ServiceAccount/"+sa.Name)
+			}
+		}
+	}
+	if crs, err := cc.Clientset.RbacV1().ClusterRoles().List(ctx, sel); err == nil {
+		for _, cr := range crs.Items {
+			if err := cc.Clientset.RbacV1().ClusterRoles().Delete(ctx, cr.Name, metav1.DeleteOptions{}); err == nil {
+				cleaned = append(cleaned, "ClusterRole/"+cr.Name)
+			}
+		}
+	}
+	if crbs, err := cc.Clientset.RbacV1().ClusterRoleBindings().List(ctx, sel); err == nil {
+		for _, crb := range crbs.Items {
+			if err := cc.Clientset.RbacV1().ClusterRoleBindings().Delete(ctx, crb.Name, metav1.DeleteOptions{}); err == nil {
+				cleaned = append(cleaned, "ClusterRoleBinding/"+crb.Name)
+			}
+		}
+	}
 	if deletePVC {
 		if pvcs, err := cc.Clientset.CoreV1().PersistentVolumeClaims("").List(ctx, sel); err == nil {
 			for _, pvc := range pvcs.Items {
@@ -486,12 +525,34 @@ func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin,
 			}
 		}
 	}
+	if p.Name == "envoy-gateway" {
+		// Best-effort cleanup of GatewayClass labeled with plugin-id
+		gvr := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
+		if dyn, err := dynamic.NewForConfig(cc.RestConfig); err == nil {
+			if list, err := dyn.Resource(gvr).List(ctx, sel); err == nil {
+				for _, gc := range list.Items {
+					if err := dyn.Resource(gvr).Delete(ctx, gc.GetName(), metav1.DeleteOptions{}); err == nil {
+						cleaned = append(cleaned, "GatewayClass/"+gc.GetName())
+					}
+				}
+			}
+		}
+		if cl.PoolConfig.GatewayPlugin == "envoy-gateway" {
+			cl.PoolConfig.GatewayPlugin = "none"
+			cl.PoolConfig.RouteProvider = "none"
+			_ = s.store.UpdateClusterMeta(ctx, cl)
+		}
+	}
 
-	// If local-registry uninstalled, also remove auto-registered Zot Registry record
+	// If local-registry uninstalled, only remove auto-registered Zot Registry matching this cluster's host/url
 	if p.Name == "local-registry" {
 		if regs, err := s.store.ListRegistries(ctx); err == nil {
+			regHost := strings.TrimSpace(p.Config["publicHost"])
+			if regHost == "" {
+				regHost = strings.TrimSpace(cl.PoolConfig.PublicHost)
+			}
 			for _, rg := range regs {
-				if strings.Contains(rg.URL, "kubeberth-registry.") {
+				if strings.Contains(rg.URL, "kubeberth-registry.") && (regHost == "" || strings.Contains(rg.URL, regHost) || strings.Contains(rg.Description, cl.Name)) {
 					_ = s.store.DeleteRegistry(ctx, rg.ID)
 					cleaned = append(cleaned, "Registry/"+rg.Name)
 				}

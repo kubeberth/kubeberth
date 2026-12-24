@@ -39,6 +39,8 @@ import { copyToClipboard, formatTime } from '../utils';
 import { HolographicAccessCard, SpotlightCard } from './ui/Primitives';
 
 interface Props {
+  isGlobalAdmin?: boolean;
+  currentTeamId?: string;
   registries?: RegistryConfig[];
   initialTab?: 'teams' | 'invites' | 'members' | 'access' | 'settings';
   preselectedSpaceId?: string;
@@ -97,6 +99,8 @@ const BudgetBar: React.FC<{ label: string; used: number; limit: number; unit: st
 };
 
 export const TeamsAccessView: React.FC<Props> = ({
+  isGlobalAdmin = true,
+  currentTeamId,
   initialTab,
   preselectedSpaceId,
   onClearPreselect,
@@ -155,19 +159,22 @@ export const TeamsAccessView: React.FC<Props> = ({
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [ssoCfg, setSsoCfg] = useState<SSOConfig>({ provider: 'disabled', enabled: false, defaultTeamId: 'default', autoCreate: true });
   const [ssoSecretInput, setSsoSecretInput] = useState('');
+  const [ssoClearSecret, setSsoClearSecret] = useState(false);
+  const [ssoErrMsg, setSsoErrMsg] = useState('');
   const [loading, setLoading] = useState(true);
 
   // Secondary modals (formerly cluttered top-level tabs)
   const [showInvitesModal, setShowInvitesModal] = useState(initialTab === 'invites');
-  const [showSSOModal, setShowSSOModal] = useState(initialTab === 'settings');
+  const [showSSOModal, setShowSSOModal] = useState(initialTab === 'settings' && isGlobalAdmin);
   const [invForm, setInvForm] = useState({ teamId: 'default', role: 'dev', maxUses: 50, expiresInDays: 14 });
   const [copiedInvId, setCopiedInvId] = useState('');
 
   // CSV Import Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
-  const [csvText, setCsvText] = useState('username,displayName,team,role\nalice,Alice PM,default,pm\nbob,Bob Dev,default,dev');
+  const [csvText, setCsvText] = useState('username,displayName,team,role\nalice,张敏,default,dev\nbob,李涛,default,dev');
   const [csvTeamId, setCsvTeamId] = useState('default');
   const [csvResult, setCsvResult] = useState('');
+  const [csvIsError, setCsvIsError] = useState(false);
 
   // Team modal
   const [showTeamModal, setShowTeamModal] = useState(false);
@@ -231,8 +238,8 @@ export const TeamsAccessView: React.FC<Props> = ({
   const editingSpace = editingToken && spacesById.get(editingToken.spaceId);
   const productionEdit = !!editingSpace && isProduction(editingSpace);
   const productionNotice = zh
-    ? '生产目标的开发工具接入仅限只读，由平台管理员或运维授权。请前往“生产应用”提交变更。'
-    : 'Only administrators or operators can grant read-only tool access to production. Submit changes in Production.';
+    ? '生产目标的开发工具接入仅限只读，由平台管理员授权。请前往“生产应用”提交变更。'
+    : 'Only platform administrators can grant read-only tool access to production. Submit changes in Production.';
   const restrictLabel = zh ? '收窄为只读' : 'Restrict to read-only';
 
   const now = Date.now();
@@ -253,12 +260,14 @@ export const TeamsAccessView: React.FC<Props> = ({
         api.listTokens(),
         api.listTeamInvites().catch(() => ({ items: [] })),
       ]);
-      setTeams(tm.items || []);
+      setTeams(!isGlobalAdmin && currentTeamId ? (tm.items || []).filter((x) => x.id === currentTeamId) : (tm.items || []));
       setMembers(mb.items || []);
       setSpaces(sp.items || []);
       setTokens(tk.items || []);
       setInvites(invs.items || []);
-      api.getSSOConfig().then((cfg) => setSsoCfg(cfg)).catch(() => {});
+      if (isGlobalAdmin) {
+        api.getSSOConfig().then((cfg) => setSsoCfg(cfg)).catch(() => {});
+      }
     } catch {
       // ignore
     } finally {
@@ -530,14 +539,26 @@ export const TeamsAccessView: React.FC<Props> = ({
     e.preventDefault();
     setSaving(true);
     setCsvResult('');
+    setCsvIsError(false);
     try {
       const res = await api.importMembersCSV({ csvText, defaultTeamId: csvTeamId });
-      setCsvResult(zh
-        ? `已导入 ${res.created} 名成员，跳过 ${res.skipped} 条重复记录。`
-        : `Imported ${res.created} member(s), skipped ${res.skipped} duplicate(s).`);
+      const rowErrs = (res as any).errors as string[] | undefined;
+      if (rowErrs && rowErrs.length > 0) {
+        setCsvIsError(true);
+        setCsvResult(
+          (zh
+            ? `已导入 ${res.created} 名成员，跳过 ${res.skipped} 条重复记录，${rowErrs.length} 条失败：`
+            : `Imported ${res.created}, skipped ${res.skipped}, ${rowErrs.length} failed: `) + rowErrs.join('；')
+        );
+      } else {
+        setCsvResult(zh
+          ? `已导入 ${res.created} 名成员，跳过 ${res.skipped} 条重复记录。`
+          : `Imported ${res.created} member(s), skipped ${res.skipped} duplicate(s).`);
+      }
       await load();
     } catch (err: any) {
-      setCsvResult((zh ? '导入失败。' : 'Error: ') + err.message);
+      setCsvIsError(true);
+      setCsvResult((zh ? '导入失败：' : 'Import failed: ') + err.message);
     } finally {
       setSaving(false);
     }
@@ -559,15 +580,30 @@ export const TeamsAccessView: React.FC<Props> = ({
 
   const handleSaveSSO = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSsoErrMsg('');
+    if (ssoCfg.enabled && ssoCfg.provider !== 'disabled') {
+      if (!(ssoCfg.clientId || '').trim()) {
+        setSsoErrMsg(zh ? '启用 SSO 时必须填写应用 ID (Client ID / App ID)。' : 'Client ID / App ID is required when SSO is enabled.');
+        return;
+      }
+      if (ssoCfg.provider === 'oidc' && !(ssoCfg.issuerUrl || '').trim().match(/^https?:\/\/.+/i)) {
+        setSsoErrMsg(zh ? '通用 OIDC 必须填写有效的 http(s) Issuer 地址。' : 'A valid http(s) Issuer URL is required for generic OIDC.');
+        return;
+      }
+    }
     setSaving(true);
     try {
-      const saved = await api.saveSSOConfig({ ...ssoCfg, clientSecret: ssoSecretInput || undefined });
+      const saved = await api.saveSSOConfig({
+        ...ssoCfg,
+        clientSecret: ssoSecretInput || undefined,
+        clearSecret: ssoClearSecret || undefined,
+      });
       setSsoCfg(saved);
       setSsoSecretInput('');
+      setSsoClearSecret(false);
       setShowSSOModal(false);
-      alert(zh ? '已保存单点登录设置。' : 'SSO configuration saved.');
     } catch (err: any) {
-      alert(err.message);
+      setSsoErrMsg(err?.message || (zh ? '保存失败' : 'Save failed'));
     } finally {
       setSaving(false);
     }
@@ -625,11 +661,13 @@ export const TeamsAccessView: React.FC<Props> = ({
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.teams.subtitle}</p>
         </div>
         <div className="flex items-center shrink-0 gap-2">
-          <button onClick={() => setShowSSOModal(true)} className="kb-btn-secondary">
-            <Shield className={`w-4 h-4 ${ssoActive ? 'text-emerald-500' : 'text-slate-400'}`} />
-            {zh ? '企业登录 (SSO)' : 'Enterprise SSO'}
-            {ssoActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-          </button>
+          {isGlobalAdmin && (
+            <button onClick={() => { setSsoErrMsg(''); setShowSSOModal(true); }} className="kb-btn-secondary">
+              <Shield className={`w-4 h-4 ${ssoActive ? 'text-emerald-500' : 'text-slate-400'}`} />
+              {zh ? '企业登录 (SSO)' : 'Enterprise SSO'}
+              {ssoActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+            </button>
+          )}
           <button onClick={load} className="kb-btn-secondary">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             {t.common.refresh}
@@ -669,10 +707,12 @@ export const TeamsAccessView: React.FC<Props> = ({
               <a href="#/spaces/templates" className="kb-text-link">
                 {zh ? '管理空间模板 →' : 'Manage templates →'}
               </a>
-              <button onClick={openCreateTeam} className="kb-btn-primary text-xs">
-                <Plus className="w-4 h-4" />
-                {t.teams.createTeam}
-              </button>
+              {isGlobalAdmin && (
+                <button onClick={openCreateTeam} className="kb-btn-primary text-xs">
+                  <Plus className="w-4 h-4" />
+                  {t.teams.createTeam}
+                </button>
+              )}
             </div>
           </div>
 
@@ -707,25 +747,31 @@ export const TeamsAccessView: React.FC<Props> = ({
                         </h3>
                         {tm.description && <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{teamDisplayDesc(tm.description)}</p>}
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button aria-label={t.common.edit} onClick={() => openEditTeam(tm)} className="p-1.5 text-slate-400 hover:text-indigo-500 cursor-pointer">
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        {tm.id !== 'default' && (
-                          <button
-                            aria-label={t.common.delete}
-                            onClick={async () => {
-                              if (confirm(t.common.confirmDelete)) {
-                                await api.deleteTeam(tm.id);
-                                load();
-                              }
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                      {isGlobalAdmin && (
+                        <div className="flex items-center gap-1">
+                          <button aria-label={t.common.edit} onClick={() => openEditTeam(tm)} className="p-1.5 text-slate-400 hover:text-indigo-500 cursor-pointer">
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </div>
+                          {tm.id !== 'default' && (
+                            <button
+                              aria-label={t.common.delete}
+                              onClick={async () => {
+                                if (confirm(t.common.confirmDelete)) {
+                                  try {
+                                    await api.deleteTeam(tm.id);
+                                    load();
+                                  } catch (err: any) {
+                                    alert(err?.message || (zh ? '删除团队失败' : 'Delete team failed'));
+                                  }
+                                }
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px]">
@@ -967,8 +1013,12 @@ export const TeamsAccessView: React.FC<Props> = ({
                                 aria-label={t.common.delete}
                                 onClick={async () => {
                                   if (confirm(t.common.confirmDelete)) {
-                                    await api.deleteMember(m.id);
-                                    load();
+                                    try {
+                                      await api.deleteMember(m.id);
+                                      load();
+                                    } catch (err: any) {
+                                      alert(err?.message || (zh ? '删除成员失败' : 'Delete member failed'));
+                                    }
                                   }
                                 }}
                                 className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
@@ -994,7 +1044,7 @@ export const TeamsAccessView: React.FC<Props> = ({
           <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300">
             {zh
               ? '团队成员在「我的工作空间」领取沙盒时会自动签发对应的 AI 授权；此处用于集中审计、降权、轮换或手动签发。'
-              : 'AI grants are auto-issued when developers claim a dev space in My Dev Spaces. Use this view to audit, tighten, rotate, revoke, or manually issue grants.'}
+              : 'AI grants are auto-issued when developers claim a dev space in My Workspace. Use this view to audit, tighten, rotate, revoke, or manually issue grants.'}
           </div>
           <div className="kb-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs pb-2 border-b border-slate-100 dark:border-white/10">
@@ -1040,7 +1090,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                     <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto">
                       {zh
                         ? '最简单的方式：去「我的工作空间」按模板一键领取开发沙盒，系统会自动签发接入包并同步显示在这里；也可以先到「项目空间」手动新建一个空间再回来授权。'
-                        : 'Fastest path: claim a dev space in My Dev Spaces to auto-issue an AI Access Pack, or create a space manually first.'}
+                        : 'Fastest path: claim a dev space in My Workspace to auto-issue an AI Access Pack, or create a space manually first.'}
                     </p>
                     <div className="flex flex-wrap justify-center gap-2 pt-1">
                       <a href="#/portal" className="kb-btn-primary text-xs">
@@ -1255,8 +1305,12 @@ export const TeamsAccessView: React.FC<Props> = ({
                               </button>
                               <button
                                 onClick={async () => {
-                                  await api.deleteTeamInvite(inv.id);
-                                  load();
+                                  try {
+                                    await api.deleteTeamInvite(inv.id);
+                                    load();
+                                  } catch (err: any) {
+                                    setErrMsg(err?.message || (zh ? '删除邀请链接失败' : 'Delete invite failed'));
+                                  }
                                 }}
                                 className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
                               >
@@ -1288,6 +1342,11 @@ export const TeamsAccessView: React.FC<Props> = ({
               </div>
               <button type="button" onClick={() => setShowSSOModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
+            {ssoErrMsg && (
+              <div role="alert" className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-xl p-2.5">
+                {ssoErrMsg}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{zh ? '登录方式' : 'Identity Provider'}</label>
@@ -1295,14 +1354,14 @@ export const TeamsAccessView: React.FC<Props> = ({
                   value={ssoCfg.enabled ? ssoCfg.provider : 'disabled'}
                   onChange={(e) => {
                     const next = e.target.value;
-                    setSsoCfg({ ...ssoCfg, provider: next, enabled: next !== 'disabled' });
+                    setSsoCfg({ ...ssoCfg, provider: next, enabled: next !== 'disabled', hasSecret: next === ssoCfg.provider ? ssoCfg.hasSecret : false });
+                    setSsoSecretInput('');
+                    setSsoClearSecret(false);
                   }}
                   className="kb-input"
                 >
                   <option value="disabled">{zh ? '不启用企业单点登录' : 'Disabled'}</option>
                   <option value="feishu">{zh ? '飞书' : 'Feishu / Lark'}</option>
-                  <option value="dingtalk">{zh ? '钉钉' : 'DingTalk'}</option>
-                  <option value="wecom">{zh ? '企业微信' : 'WeCom'}</option>
                   <option value="oidc">{zh ? '通用 OIDC（Keycloak / Okta / GitLab）' : 'Generic OIDC (Keycloak / Okta / GitLab)'}</option>
                 </select>
               </div>
@@ -1318,16 +1377,30 @@ export const TeamsAccessView: React.FC<Props> = ({
                     <label className="kb-label">{zh ? '认证地址 (Issuer / Auth URL)' : 'Issuer / Auth URL'}</label>
                     <input value={ssoCfg.issuerUrl || ''} onChange={(e) => setSsoCfg({ ...ssoCfg, issuerUrl: e.target.value })} placeholder="https://open.feishu.cn/open-apis/authen/v1" className="kb-input kb-mono text-xs" />
                   </div>
+                  <div className="sm:col-span-2 text-[11px] text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2">
+                    {zh ? '回调地址（请填入身份提供商）：' : 'Callback URL (register in IdP): '}
+                    <span className="kb-mono select-all text-slate-700 dark:text-zinc-200">{window.location.origin}/api/v1/auth/sso/callback</span>
+                  </div>
                   <div>
                     <label className="kb-label">{zh ? '应用 ID (Client ID / App ID)' : 'Client ID / App ID'}</label>
                     <input value={ssoCfg.clientId || ''} onChange={(e) => setSsoCfg({ ...ssoCfg, clientId: e.target.value })} className="kb-input kb-mono text-xs" />
                   </div>
                   <div>
                     <label className="kb-label">
-                      {zh ? '应用密钥 (Client Secret)' : 'Client Secret'} {ssoCfg.hasSecret ? (zh ? '(已保存)' : '(Saved)') : ''}
+                      {zh ? '应用密钥 (Client Secret)' : 'Client Secret'} {ssoCfg.hasSecret && !ssoClearSecret ? (zh ? '(已保存)' : '(Saved)') : ''}
                     </label>
-                    <input type="password" value={ssoSecretInput} onChange={(e) => setSsoSecretInput(e.target.value)} placeholder={zh ? '留空保持不变' : 'Leave blank to keep'} className="kb-input" />
+                    <input type="password" value={ssoSecretInput} onChange={(e) => { setSsoSecretInput(e.target.value); setSsoClearSecret(false); }} placeholder={zh ? '留空保持不变' : 'Leave blank to keep'} className="kb-input" />
+                    {ssoCfg.hasSecret && (
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-1 cursor-pointer">
+                        <input type="checkbox" checked={ssoClearSecret} onChange={(e) => setSsoClearSecret(e.target.checked)} />
+                        {zh ? '保存时清除已存储的密钥' : 'Clear saved secret on save'}
+                      </label>
+                    )}
                   </div>
+                  <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input type="checkbox" checked={!!ssoCfg.autoCreate} onChange={(e) => setSsoCfg({ ...ssoCfg, autoCreate: e.target.checked })} />
+                    {zh ? '首次登录时自动创建团队成员账号（角色默认为团队成员）' : 'Auto-provision team member account on first SSO login'}
+                  </label>
                 </>
               )}
             </div>
@@ -1357,7 +1430,11 @@ export const TeamsAccessView: React.FC<Props> = ({
               <label className="kb-label">{zh ? 'CSV 内容（用户名、显示名称、团队、角色）' : 'CSV Lines (username,displayName,team,role)'}</label>
               <textarea rows={7} required value={csvText} onChange={(e) => setCsvText(e.target.value)} className="kb-input kb-mono text-xs" />
             </div>
-            {csvResult && <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 p-2.5 rounded-xl">{csvResult}</div>}
+            {csvResult && (
+              <div role={csvIsError ? 'alert' : 'status'} className={`text-xs p-2.5 rounded-xl border ${csvIsError ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/25' : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/25'}`}>
+                {csvResult}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowCsvModal(false)} className="kb-btn-secondary">{t.common.close}</button>
               <button type="submit" disabled={saving} className="kb-btn-primary">{t.scale.importCsv}</button>
@@ -1509,7 +1586,7 @@ export const TeamsAccessView: React.FC<Props> = ({
               <div>
                 <label className="kb-label">{zh ? '角色' : 'Role'}</label>
                 <select value={normalizeRole(memForm.role)} onChange={(e) => setMemForm({ ...memForm, role: e.target.value })} className="kb-input">
-                  {ROLE_OPTIONS.map((r) => (
+                  {(isGlobalAdmin ? ROLE_OPTIONS : ['dev']).map((r) => (
                     <option key={r} value={r}>{roleLabel(r)}</option>
                   ))}
                 </select>

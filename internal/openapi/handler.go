@@ -578,9 +578,14 @@ func (h *Handler) classifyRisk(ctx context.Context, c *store.Cluster, sp *store.
 	if targets, err := store.LoadProductionTargets(ctx, h.store); err != nil || targets[sp.ID] {
 		return "red", 0
 	}
-	// Non-dev environments always require Red manual approval
-	if pol.RequireManualForNonDev && !strings.EqualFold(c.Env, "dev") {
-		return "red", 0
+	// Non-dev environments always require Red manual approval (both cluster env and explicit Space env label)
+	if pol.RequireManualForNonDev {
+		if !strings.EqualFold(c.Env, "dev") {
+			return "red", 0
+		}
+		if spEnv := strings.TrimSpace(sp.Environment); spEnv != "" && !strings.EqualFold(spEnv, "dev") && !strings.EqualFold(spEnv, "development") && spEnv != "开发" {
+			return "red", 0
+		}
 	}
 	// Quota, NodePort, and TCP exposure always require Red manual approval
 	if r.Type == "quota" || r.Type == "nodeport" || (r.Type == "route" && r.Protocol == "tcp") {
@@ -615,6 +620,9 @@ func (h *Handler) classifyRisk(ctx context.Context, c *store.Cluster, sp *store.
 			// Custom external domain always requires Red manual approval
 			return "red", 0
 		}
+		if !pol.AutoApproveDevHTTPRoute {
+			return "red", 0
+		}
 		if r.LeaseHours > 0 {
 			maxLease := pol.DefaultLeaseHours
 			if maxLease <= 0 {
@@ -626,15 +634,13 @@ func (h *Handler) classifyRisk(ctx context.Context, c *store.Cluster, sp *store.
 			}
 			return "yellow", hrs
 		}
-		if pol.AutoApproveDevHTTPRoute {
-			health := h.k8sMgr.CheckServiceHealth(ctx, c, sp.Namespace, r.ServiceName)
-			if health == "healthy" {
-				return "green", 0
-			}
-			// Service not yet ready -> Yellow temporary preview lease if DefaultLeaseHours configured
-			if pol.DefaultLeaseHours > 0 {
-				return "yellow", pol.DefaultLeaseHours
-			}
+		health := h.k8sMgr.CheckServiceHealth(ctx, c, sp.Namespace, r.ServiceName)
+		if health == "healthy" {
+			return "green", 0
+		}
+		// Service not yet ready -> Yellow temporary preview lease if DefaultLeaseHours configured
+		if pol.DefaultLeaseHours > 0 {
+			return "yellow", pol.DefaultLeaseHours
 		}
 		return "red", 0
 	}

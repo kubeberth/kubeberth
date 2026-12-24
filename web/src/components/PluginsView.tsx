@@ -685,6 +685,9 @@ export const PluginsView: React.FC<Props> = ({
                             ? `${pl.displayName} · ${zh ? '测试成功' : 'Test passed'} (HTTP ${r.statusCode})`
                             : `${pl.displayName} · ${zh ? '测试失败' : 'Test failed'} (${r.error || r.statusCode})`);
                           setTimeout(() => setFlashMsg(''), 4000);
+                        } catch (err: any) {
+                          setFlashMsg(`${pl.displayName} · ${zh ? '测试失败' : 'Test failed'} (${err?.message || 'network error'})`);
+                          setTimeout(() => setFlashMsg(''), 5000);
                         } finally {
                           setTestingId('');
                         }
@@ -697,8 +700,13 @@ export const PluginsView: React.FC<Props> = ({
                   )}
                   <button
                     onClick={async () => {
-                      await api.updatePlugin(pl.id, { enabled: !pl.enabled });
-                      onRefreshGlobal();
+                      try {
+                        await api.updatePlugin(pl.id, { enabled: !pl.enabled });
+                        onRefreshGlobal();
+                      } catch (err: any) {
+                        setFlashMsg(err?.message || (zh ? '切换状态失败' : 'Toggle failed'));
+                        setTimeout(() => setFlashMsg(''), 4000);
+                      }
                     }}
                     className="kb-btn-secondary py-1 px-2.5 text-xs"
                   >
@@ -854,7 +862,7 @@ export const PluginsView: React.FC<Props> = ({
                   <label className="flex items-center gap-2 text-xs cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={(installCfg[field.key] ?? 'true') !== 'false'}
+                      checked={installCfg[field.key] === 'true'}
                       onChange={(e) => {
                         setInstallCfg({ ...installCfg, [field.key]: e.target.checked ? 'true' : 'false' });
                         if (field.key === 'useChinaMirror') setInstallMirror(e.target.checked);
@@ -1008,6 +1016,9 @@ export const PluginsView: React.FC<Props> = ({
                     setTimeout(() => setFlashMsg(''), 5000);
                     await onRefreshGlobal();
                     await loadCatalog();
+                  } catch (err: any) {
+                    setFlashMsg(err?.message || (zh ? '卸载失败' : 'Uninstall failed'));
+                    setTimeout(() => setFlashMsg(''), 5000);
                   } finally {
                     setSaving(false);
                   }

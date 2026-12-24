@@ -19,6 +19,7 @@ import {
 } from '../api';
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
+import { formatEnvLabel } from '../envLabel';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { ReleaseHistory } from './ReleaseHistory';
 
@@ -236,6 +237,9 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
   };
 
   const handlePromoteTest = async (rel: AppRelease) => {
+    if (rel.testStatus === 'verified' && !confirm(zh ? '该版本已通过测试验收。重新部署将清空验收记录，是否继续？' : 'This release is QA verified. Redeploying will clear sign-off. Continue?')) {
+      return;
+    }
     setReviewError('');
     setBusyId(`test-${rel.id}`);
     try {
@@ -461,7 +465,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   <label className="kb-label">{zh ? '所属团队' : 'Team'}</label>
                   <select
                     aria-label={zh?'所属团队':'Team'} value={trackForm.teamId}
-                    onChange={(e) => setTrackForm({ ...defaults, name: trackForm.name, description: trackForm.description, teamId: e.target.value })}
+                    onChange={(e) => setTrackForm({ ...trackForm, teamId: e.target.value, devSpaceId: '', testSpaceId: '', prodSpaceId: '' })}
                     className="kb-input"
                   >
                     {teams.map((tm) => (
@@ -494,7 +498,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                     <option value="">{zh ? '请选择开发空间' : '-- Select Dev --'}</option>
                     {eligibleFor('dev').map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} · {s.clusterName || s.clusterId} ({zh ? ({dev:'开发集群',test:'测试集群',staging:'预发布集群',prod:'生产集群'} as Record<string,string>)[s.clusterEnv || ''] || s.namespace : s.clusterEnv || s.namespace})
+                        {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
                       </option>
                     ))}
                   </select>
@@ -509,7 +513,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                     <option value="">{zh ? '可选' : '-- Optional --'}</option>
                     {eligibleFor('test').map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} · {s.clusterName || s.clusterId} ({zh ? ({dev:'开发集群',test:'测试集群',staging:'预发布集群',prod:'生产集群'} as Record<string,string>)[s.clusterEnv || ''] || s.namespace : s.clusterEnv || s.namespace})
+                        {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
                       </option>
                     ))}
                   </select>
@@ -517,14 +521,16 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                 <div>
                   <label className="kb-label">{zh ? '生产空间' : 'Prod Space'}</label>
                   <select
+                    disabled={!canExecute}
+                    title={!canExecute ? (zh ? '仅平台管理员可绑定生产空间' : 'Only platform admins can bind a production space') : undefined}
                     aria-label={zh?'生产空间':'Prod Space'} value={trackForm.prodSpaceId}
                     onChange={(e) => setTrackForm({ ...trackForm, prodSpaceId: e.target.value })}
-                    className="kb-input"
+                    className="kb-input disabled:opacity-60"
                   >
-                    <option value="">{zh ? '可选' : '-- Optional --'}</option>
+                    <option value="">{zh ? (canExecute ? '可选' : '需平台管理员绑定') : (canExecute ? '-- Optional --' : '-- Admin only --')}</option>
                     {eligibleFor('prod').map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} · {s.clusterName || s.clusterId} ({zh ? ({dev:'开发集群',test:'测试集群',staging:'预发布集群',prod:'生产集群'} as Record<string,string>)[s.clusterEnv || ''] || s.namespace : s.clusterEnv || s.namespace})
+                        {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
                       </option>
                     ))}
                   </select>
@@ -548,7 +554,6 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                 </div>
               )}
               <p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'提示：开发 / 测试 / 生产需分别选择同团队的不同空间。绑定生产空间后，平台会立刻禁止 AI 直接写入该空间，并停用定时休眠。':'Each stage requires a different space in this team. Production binding restricts tool writes and disables auto-sleep.'}</p>
-              {errMsg && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{errMsg}</p>}
 
 
               {missingTest && <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">{zh?'已要求验收，请选择测试空间。':'Select a test space for required verification.'}</p>}
@@ -799,20 +804,37 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                       {zh
                         ? d.summary
                             .replace(/^New resource will be created in (.+)$/, '将在命名空间 $1 中创建')
+                            .replace(/^Migration Job will run as a new timestamped Job in (.+)$/, '迁移 Job 将在 $1 中以新时间戳名称重新执行')
                             .replace(/^Existing PVC will be retained unchanged \(volume data preserved\)$/, '目标空间已存在同名存储卷，保留原数据且不修改')
+                            .replace(/^Exists in (.+) and is not in this release \(kept untouched\)$/, '存在于 $1 但不在本次发布中（保持原样）')
                             .replace(/^No spec changes detected$/, '未检测到配置变化')
                             .replace(/^\+(\d+) \/ -(\d+) lines modified$/, '新增 $1 行，删除 $2 行')
                         : d.summary}
                     </span>
                   </div>
-                  {d.afterYaml && (
+                  {(d.beforeYaml || d.afterYaml) && (
                     <details open={d.action === 'create' || d.action === 'update'}>
                       <summary className="text-[11px] text-slate-500 dark:text-zinc-400 cursor-pointer select-none hover:text-indigo-600">
-                        {zh ? '展开查看配置 YAML' : 'Inspect manifest YAML'}
+                        {zh ? '展开查看配置 YAML（对比当前线上与目标版本）' : 'Inspect manifest YAML (current vs target)'}
                       </summary>
-                      <pre className="mt-2 text-[11px] kb-mono bg-slate-950 text-slate-100 p-3 rounded-lg overflow-x-auto max-h-56">
-                        {d.afterYaml}
-                      </pre>
+                      <div className={`mt-2 grid gap-2 ${d.beforeYaml && d.afterYaml && d.action === 'update' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+                        {d.beforeYaml && (
+                          <div>
+                            <div className="text-[10px] font-semibold text-slate-500 mb-1">{zh ? '当前线上 YAML' : 'Current live YAML'}</div>
+                            <pre className="text-[11px] kb-mono bg-slate-900 text-slate-200 p-3 rounded-lg overflow-x-auto max-h-56">
+                              {d.beforeYaml}
+                            </pre>
+                          </div>
+                        )}
+                        {d.afterYaml && (
+                          <div>
+                            <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mb-1">{zh ? '目标版本 YAML' : 'Incoming release YAML'}</div>
+                            <pre className="text-[11px] kb-mono bg-slate-950 text-slate-100 p-3 rounded-lg overflow-x-auto max-h-56">
+                              {d.afterYaml}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
                     </details>
                   )}
                 </div>

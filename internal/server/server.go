@@ -328,6 +328,15 @@ func identityFromCtx(ctx context.Context) *ext.Identity {
 	return nil
 }
 
+func validHHMM(s string) bool {
+	if len(s) != 5 || s[2] != ':' {
+		return false
+	}
+	hh, err1 := strconv.Atoi(s[:2])
+	mm, err2 := strconv.Atoi(s[3:])
+	return err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+}
+
 func isAdminOrOps(id *ext.Identity) bool {
 	return id != nil && (id.Role == "admin" || id.Role == "ops" || id.Role == "lead")
 }
@@ -417,8 +426,8 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	var req struct {
@@ -453,8 +462,8 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -489,8 +498,8 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -525,6 +534,7 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range members {
 		m.TeamName = teamNames[m.TeamID]
+		m.HasPassword = m.PasswordHash != ""
 	}
 	if members == nil {
 		members = []*store.Member{}
@@ -549,7 +559,7 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	req.Username = strings.TrimSpace(req.Username)
+	req.Username = strings.ToLower(strings.TrimSpace(req.Username))
 	if req.Username == "" {
 		writeErr(w, http.StatusBadRequest, "username is required")
 		return
@@ -562,8 +572,9 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if me := identityFromCtx(r.Context()); isTeamLead(me) {
 		req.TeamID = me.TeamID
-		if req.Role == "admin" || req.Role == "ops" {
-			req.Role = "dev"
+		if req.Role == "admin" || req.Role == "ops" || req.Role == "lead" {
+			writeErr(w, http.StatusForbidden, "team admin may only create ordinary members in their own team")
+			return
 		}
 	}
 	if req.Role == "" {
@@ -647,6 +658,11 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 	if req.Role != "" {
 		m.Role = req.Role
 	}
+	wasCanLogin := m.CanLogin
+	if req.CanLogin && m.PasswordHash == "" && req.Password == "" {
+		writeErr(w, http.StatusBadRequest, "password is required when enabling login for a member without a password")
+		return
+	}
 	m.CanLogin = req.CanLogin
 	if req.CanLogin && req.Password != "" {
 		if len(req.Password) < 6 {
@@ -664,6 +680,10 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if wasCanLogin && !m.CanLogin {
+		_ = s.store.DeleteSessionsByMemberID(r.Context(), m.ID)
+	}
+	m.HasPassword = m.PasswordHash != ""
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -1184,12 +1204,18 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 				sp.RegistryURL = u
 				if regObj.Username != "" && regObj.Password != "" {
 					if c, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil {
-						if sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), c, sp.Namespace, u, regObj.Username, regObj.Password); err == nil {
-							sp.RegistrySecret = sn
+						sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), c, sp.Namespace, u, regObj.Username, regObj.Password)
+						if err != nil {
+							writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync registry pull secret failed: %v", err))
+							return
 						}
+						sp.RegistrySecret = sn
 					}
 				}
 			}
+		} else if strings.TrimSpace(req.RegistryURL) == "" {
+			sp.RegistryURL = ""
+			sp.RegistrySecret = ""
 		}
 	}
 	if req.RegistryURL != "" {
@@ -1240,7 +1266,12 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		sp.SourceRef = strings.TrimSpace(*req.SourceRef)
 	}
 	if req.AutoSleepSchedule != nil {
-		sp.AutoSleepSchedule = strings.TrimSpace(*req.AutoSleepSchedule)
+		sched := strings.TrimSpace(*req.AutoSleepSchedule)
+		if sched != "" && !validHHMM(sched) {
+			writeErr(w, http.StatusBadRequest, "autoSleepSchedule must be in HH:MM 24-hour format (e.g. 22:00)")
+			return
+		}
+		sp.AutoSleepSchedule = sched
 	}
 	if req.Quota != nil {
 		if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, sp.ID, *req.Quota); err != nil {
@@ -1273,12 +1304,21 @@ func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 	if !s.requireNormalSpace(w, r, sp) {
 		return
 	}
-	// Automatically revoke all issued AI tokens bound to this Space to avoid orphaned credentials.
+	if tracks, err := s.store.ListReleaseTracks(r.Context(), ""); err == nil {
+		for _, tr := range tracks {
+			if tr.DevSpaceID == id || tr.TestSpaceID == id || tr.ProdSpaceID == id {
+				writeErr(w, http.StatusConflict, fmt.Sprintf("space is still linked to release track %q; unlink or delete the track first", tr.Name))
+				return
+			}
+		}
+	}
+	// Automatically revoke all issued AI tokens bound to this Space and remove their K8s RBAC.
 	if toks, err := s.store.ListKubeconfigTokens(r.Context(), "", id); err == nil {
 		for _, tk := range toks {
 			if !tk.Revoked {
 				_ = s.store.RevokeKubeconfigToken(r.Context(), tk.ID)
 			}
+			_ = s.cleanupGrantRBAC(r.Context(), tk)
 		}
 	}
 	// Clean stale resource attributions so recreating a Space with the same namespace starts fresh.
@@ -1491,6 +1531,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		Username:  usernameQuery,
 		Usernames: matchedUsers,
 		Verb:      q.Get("verb"),
+		Source:    q.Get("source"),
 		OnlyExec:  q.Get("onlyExec") == "true",
 		Limit:     limit,
 	})
@@ -1518,7 +1559,14 @@ func (s *Server) resolveFuzzyAuditUsernames(ctx context.Context, teamID, rawQuer
 		if m == nil || m.Username == "" {
 			continue
 		}
-		if strings.Contains(strings.ToLower(m.DisplayName), q) || strings.Contains(strings.ToLower(m.Username), q) {
+		nameMatch := strings.Contains(strings.ToLower(m.DisplayName), q) || strings.Contains(strings.ToLower(m.Username), q)
+		if !nameMatch && strings.Contains("平台管理员", q) && (strings.EqualFold(m.DisplayName, "Platform Admin") || m.Role == "admin") {
+			nameMatch = true
+		}
+		if !nameMatch && strings.Contains("platform admin", q) && (m.DisplayName == "平台管理员" || m.Role == "admin") {
+			nameMatch = true
+		}
+		if nameMatch {
 			out = append(out, m.Username)
 		}
 	}

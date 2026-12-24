@@ -40,17 +40,17 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
     {
       title: text('准备团队与开发环境模板', 'Set up a team and a template'),
       hint: text(
-        '在「团队与权限」先填好审批联系人，再建一个开发环境模板（定好 CPU/内存上限和安全护栏，防止 AI 误操作）。',
-        'Set a team approver contact, then create a dev template with resource limits and safety guardrails.'
+        '在「项目空间 → 自助空间模板」配置空间模板（定好 CPU/内存上限和安全护栏，防止 AI 误操作），在「团队与权限」设置团队与审批联系人。',
+        'Set a team approver contact under Teams, then create a space template under Spaces → Templates with resource limits and safety guardrails.'
       ),
       action: text('去配置模板', 'Manage templates'),
-      route: 'teams/templates',
+      route: 'spaces/templates',
     },
     {
       title: text('领取开发空间并下载 AI 接入包', 'Claim a dev space & get the AI Access Pack'),
       hint: text(
         '你可以直接进入「我的工作空间」亲自查看分配项目或领个人沙盒，或生成邀请链接发给同事。领取后会立刻弹出专属接入包（含 MCP 配置、SKILL.md 和受限 kubeconfig）。',
-        'Open My Dev Spaces to claim a space yourself, or share a team invite link. Claiming generates an AI Access Pack (MCP config, SKILL.md and scoped kubeconfig).'
+        'Open My Workspace to claim a space yourself, or share a team invite link. Claiming generates an AI Access Pack (MCP config, SKILL.md and scoped kubeconfig).'
       ),
       action: text('进入我的工作空间', 'Open My Workspace'),
       route: 'portal',

@@ -76,6 +76,7 @@ func (s *Server) handleUpdatePluginCatalogSource(w http.ResponseWriter, r *http.
 	var req struct {
 		IndexURL       string `json:"indexUrl"`
 		AuthToken      string `json:"authToken"`
+		ClearAuthToken bool   `json:"clearAuthToken"`
 		UseChinaMirror *bool  `json:"useChinaMirror"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -85,7 +86,9 @@ func (s *Server) handleUpdatePluginCatalogSource(w http.ResponseWriter, r *http.
 	if strings.TrimSpace(req.IndexURL) != "" {
 		_ = s.store.SaveSetting(r.Context(), settingCatalogIndexURL, strings.TrimSpace(req.IndexURL))
 	}
-	if req.AuthToken != "" {
+	if req.ClearAuthToken {
+		_ = s.store.SaveSetting(r.Context(), settingCatalogToken, "")
+	} else if req.AuthToken != "" {
 		_ = s.store.SaveSetting(r.Context(), settingCatalogToken, strings.TrimSpace(req.AuthToken))
 	}
 	if req.UseChinaMirror != nil {
@@ -183,7 +186,7 @@ func (s *Server) handleInstallCatalogPlugin(w http.ResponseWriter, r *http.Reque
 	}
 	res, err := s.installParsedPlugin(r.Context(), parsed, req.TargetScope, req.ClusterID, req.Config, useMirror)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeErr(w, pluginInstallStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -249,10 +252,21 @@ func (s *Server) handleInstallPluginTGZ(w http.ResponseWriter, r *http.Request) 
 	}
 	res, err := s.installParsedPlugin(r.Context(), parsed, targetScope, clusterID, configMap, useChinaMirror)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeErr(w, pluginInstallStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func pluginInstallStatus(err error) int {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "already exists") || strings.Contains(msg, "already installed") || strings.Contains(msg, "conflict") {
+		return http.StatusConflict
+	}
+	if strings.Contains(msg, "required") || strings.Contains(msg, "invalid") || strings.Contains(msg, "missing") || strings.Contains(msg, "must be") || strings.Contains(msg, "unsupported") {
+		return http.StatusBadRequest
+	}
+	return http.StatusBadGateway
 }
 
 func (s *Server) installParsedPlugin(

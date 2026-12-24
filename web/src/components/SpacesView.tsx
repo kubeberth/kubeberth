@@ -115,6 +115,7 @@ export const SpacesView: React.FC<Props> = ({
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [spaceRequests, setSpaceRequests] = useState<ResourceRequest[]>([]);
   const [spaceAudit, setSpaceAudit] = useState<AuditEvent[]>([]);
+  const [wbError, setWbError] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   useEffect(() => {
     if (!routeSpaceId) setActiveSpace(null);
@@ -301,24 +302,41 @@ export const SpacesView: React.FC<Props> = ({
 
   const loadWorkbench = async (sp: Space, signal?: AbortSignal) => {
     setWbLoading(true);
+    setWbError('');
     try {
-      const [topo, resList, vaultList, snapList, bldList, reqList, audList] = await Promise.all([
-        api.spaceTopology(sp.id).catch(() => null),
-        api.listClusterResources(sp.clusterId, sp.namespace, signal).catch(() => ({ items: [] })),
-        api.listSpaceSecrets(sp.id).catch(() => ({ items: [] })),
-        api.listSpaceSnapshots(sp.id).catch(() => ({ items: [] })),
-        api.listSpaceBuilds(sp.id).catch(() => ({ items: [] })),
-        api.listRequests({ spaceId: sp.id }).catch(() => ({ items: [] })),
-        api.listAudit({ spaceId: sp.id, limit: 60 }).catch(() => ({ items: [] })),
+      const results = await Promise.allSettled([
+        api.spaceTopology(sp.id),
+        api.listClusterResources(sp.clusterId, sp.namespace, signal),
+        api.listSpaceSecrets(sp.id),
+        api.listSpaceSnapshots(sp.id),
+        api.listSpaceBuilds(sp.id),
+        api.listRequests({ spaceId: sp.id }),
+        api.listAudit({ spaceId: sp.id, limit: 60 }),
       ]);
       if (signal?.aborted) return;
-      setTopology(topo);
-      setResources(resList.items || []);
-      setVaultSecrets(vaultList.items || []);
-      setSnapshots(snapList.items || []);
-      setBuilds(bldList.items || []);
-      setSpaceRequests(reqList.items || []);
-      setSpaceAudit(audList.items || []);
+      const [topoR, resR, vaultR, snapR, bldR, reqR, audR] = results;
+      const coreFailed = resR.status === 'rejected' || topoR.status === 'rejected';
+      const failedCount = results.filter((r) => r.status === 'rejected').length;
+      if (failedCount > 0) {
+        const firstErr = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+        const msg = firstErr?.reason?.message || '';
+        setWbError(
+          coreFailed
+            ? (lang === 'zh'
+                ? `无法读取空间实时状态${msg ? `：${msg}` : '，请检查集群连接或稍后重试。'}`
+                : `Failed to load live space status${msg ? `: ${msg}` : '. Check cluster connectivity and retry.'}`)
+            : (lang === 'zh'
+                ? `部分面板数据加载失败（${failedCount} 项），当前显示可能不完整。`
+                : `${failedCount} panel(s) failed to load; displayed data may be incomplete.`)
+        );
+      }
+      setTopology(topoR.status === 'fulfilled' ? topoR.value : null);
+      setResources(resR.status === 'fulfilled' ? (resR.value.items || []) : []);
+      setVaultSecrets(vaultR.status === 'fulfilled' ? (vaultR.value.items || []) : []);
+      setSnapshots(snapR.status === 'fulfilled' ? (snapR.value.items || []) : []);
+      setBuilds(bldR.status === 'fulfilled' ? (bldR.value.items || []) : []);
+      setSpaceRequests(reqR.status === 'fulfilled' ? (reqR.value.items || []) : []);
+      setSpaceAudit(audR.status === 'fulfilled' ? (audR.value.items || []) : []);
     } finally {
       if (!signal?.aborted) setWbLoading(false);
     }
@@ -462,6 +480,9 @@ export const SpacesView: React.FC<Props> = ({
 
   const handleRollback = async (snapId: string) => {
     if (!activeSpace) return;
+    if (!confirm(zh ? '确定立即将当前空间的工作负载、服务与配置恢复到此快照？此操作会直接下发到集群（不修改 PVC 数据）。' : 'Apply this snapshot to the space now? Workloads, services and ConfigMaps will be updated immediately (PVC data is preserved).')) {
+      return;
+    }
     setSaving(true);
     try {
       await api.rollbackSpaceSnapshot(activeSpace.id, snapId);
@@ -832,7 +853,15 @@ export const SpacesView: React.FC<Props> = ({
         {/* Tab 1: React Flow Animated Particle Topology + Live Resources */}
         {spaceTab === 'overview' && (
           <div className="space-y-4">
-            {resources.length === 0 && !wbLoading ? (
+            {wbError && (
+              <div role="alert" className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+                <span>{wbError}</span>
+                <button type="button" className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0" onClick={() => loadWorkbench(activeSpace)}>
+                  {t.common.refresh}
+                </button>
+              </div>
+            )}
+            {resources.length === 0 && !wbLoading && !wbError ? (
               production ? (
                 <div className="kb-card p-6 space-y-4">
                   <div className="space-y-1.5">
@@ -862,9 +891,11 @@ export const SpacesView: React.FC<Props> = ({
                     <a href={`#/production/${activeSpace.id}`} className="kb-btn-secondary text-xs">
                       {zh ? '查看生产应用' : 'Open Production'}
                     </a>
-                    <button type="button" onClick={() => setSpaceTab('vault')} className="kb-btn-secondary text-xs">
-                      {zh ? '配置生产密钥' : 'Secret Vault'}
-                    </button>
+                    {canExecute && (
+                      <button type="button" onClick={() => setSpaceTab('vault')} className="kb-btn-secondary text-xs">
+                        {zh ? '配置生产密钥' : 'Secret Vault'}
+                      </button>
+                    )}
                     <button type="button" onClick={() => setSpaceTab('requests')} className="kb-btn-secondary text-xs">
                       {zh ? '资源申请记录' : 'Requests'}
                     </button>
@@ -1424,6 +1455,8 @@ export const SpacesView: React.FC<Props> = ({
               <iframe
                 title={pl.displayName}
                 src={`${pl.endpoint}?spaceId=${encodeURIComponent(activeSpace.id)}&namespace=${encodeURIComponent(activeSpace.namespace)}`}
+                sandbox="allow-scripts allow-forms allow-downloads"
+                referrerPolicy="no-referrer"
                 className="w-full h-[480px] border border-slate-200 dark:border-white/10 rounded-xl"
               />
             </div>

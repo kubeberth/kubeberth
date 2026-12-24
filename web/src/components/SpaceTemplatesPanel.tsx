@@ -138,7 +138,7 @@ export const SpaceTemplatesPanel: React.FC<Props> = ({
         <span className="max-w-3xl leading-relaxed">
           {zh
             ? '自助空间模板定义了团队成员一键领取个人临时沙盒时的默认配额、有效期与 4 项安全护栏；配好后，成员可在「我的工作空间」按模板申请隔离沙盒并自动获得 AI 接入包。'
-            : 'Self-service templates define default quotas, TTL, and 4 safety guardrails. Team members claim isolated spaces and AI access packs from these templates in My Dev Spaces.'}
+            : 'Self-service templates define default quotas, TTL, and 4 safety guardrails. Team members claim isolated spaces and AI access packs from these templates in My Workspace.'}
         </span>
         <div className="flex items-center gap-2.5 shrink-0">
           <a href="#/portal" className="kb-text-link">

@@ -14,8 +14,9 @@ type governanceSpace struct {
 	Name      string `json:"name"`
 	ClusterID string `json:"clusterId"`
 	TeamID    string `json:"teamId"`
-	MemberID  string `json:"memberId"`
-	Sleeping  bool   `json:"sleeping"`
+	MemberID    string `json:"memberId"`
+	Environment string `json:"environment,omitempty"`
+	Sleeping    bool   `json:"sleeping"`
 	k8s.GovernanceSnapshot
 }
 
@@ -77,7 +78,7 @@ func (s *Server) handleGovernance(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			for i := range jobs {
 				sp := spaces[i]
-				row := governanceSpace{SpaceID: sp.ID, Name: sp.Name, ClusterID: sp.ClusterID, TeamID: sp.TeamID, MemberID: sp.OwnerMemberID, Sleeping: sp.Sleeping}
+				row := governanceSpace{SpaceID: sp.ID, Name: sp.Name, ClusterID: sp.ClusterID, TeamID: sp.TeamID, MemberID: sp.OwnerMemberID, Environment: sp.Environment, Sleeping: sp.Sleeping}
 				row.GovernanceSnapshot = k8s.GovernanceSnapshot{SampledAt: time.Now().UTC(), Missing: []string{"cluster_connection"}, Candidates: []k8s.GovernanceCandidate{}}
 				sampleCtx, done := context.WithTimeout(ctx, 4*time.Second)
 				if cl, e := s.store.GetCluster(sampleCtx, sp.ClusterID); e == nil && s.k8sMgr != nil {

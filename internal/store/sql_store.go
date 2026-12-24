@@ -1348,7 +1348,7 @@ func (s *SQLStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error {
 
 func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error) {
 	limit := f.Limit
-	if limit <= 0 || limit > 1000 {
+	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
 	var conds []string
@@ -1401,7 +1401,7 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
 	q += ` ORDER BY id DESC`
-	if f.TaskID == "" && f.TokenID == "" && !f.OnlyDenied {
+	if f.TaskID == "" && f.TokenID == "" && !f.OnlyDenied && f.Source == "" {
 		q += fmt.Sprintf(` LIMIT %d`, limit)
 	}
 	rows, err := s.query(ctx, q, args...)
@@ -1424,6 +1424,9 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 				continue
 			}
 			if f.OnlyDenied && !ev.Denied {
+				continue
+			}
+			if f.Source != "" && ev.Source != f.Source {
 				continue
 			}
 			out = append(out, &ev)
@@ -1874,11 +1877,7 @@ func (s *SQLStore) GetSSOConfig(ctx context.Context) (*SSOConfig, error) {
 }
 
 func (s *SQLStore) SaveSSOConfig(ctx context.Context, cfg *SSOConfig) error {
-	prev, _ := s.GetSSOConfig(ctx)
 	sec := cfg.ClientSecret
-	if sec == "" && prev != nil {
-		sec = prev.ClientSecret
-	}
 	cfg.HasSecret = sec != ""
 	encSec := EncryptSecret(sec)
 	now := time.Now().UTC().Format(time.RFC3339Nano)

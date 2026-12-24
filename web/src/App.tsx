@@ -352,6 +352,11 @@ function Shell() {
     return (
       <PortalView
         inviteCodeFromUrl={inviteCode}
+        onLogout={() => {
+          setUser(null);
+          setActiveTab('overview');
+        }}
+        onAuthChange={(u) => setUser(u)}
         onBackToConsole={() => {
           setActiveTab('overview');
         }}
@@ -686,7 +691,7 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {activeTab === 'pools' && (
+                {activeTab === 'pools' && isGlobalAdmin && (
                   <ResourcePoolsView
                     initialTab={
                       route.panel === 'storage' || route.panel === 'routes' || route.panel === 'registries'
@@ -702,7 +707,7 @@ function Shell() {
                     ownerNames={Object.fromEntries(
                       spaces
                         .filter((s) => s.ownerMemberId && s.ownerUsername)
-                        .map((s) => [s.ownerMemberId!, s.ownerUsername!])
+                        .map((s) => [s.ownerMemberId!, memberNames[s.ownerUsername!] || s.ownerUsername!])
                     )}
                     selectedClusterId={selectedClusterId}
                     clusters={clusters}
@@ -725,6 +730,8 @@ function Shell() {
                         ? route.panel
                         : undefined
                     }
+                    isGlobalAdmin={isGlobalAdmin}
+                    currentTeamId={user.teamId}
                     registries={registries}
                     preselectedSpaceId={preselectSpaceForPack}
                     onClearPreselect={() => setPreselectSpaceForPack(undefined)}
@@ -755,7 +762,7 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {(['plugins', 'clusters'].includes(activeTab) && !isGlobalAdmin) && (
+                {(['plugins', 'clusters', 'pools'].includes(activeTab) && !isGlobalAdmin) && (
                   <p className="kb-card p-5" role="alert">{zh ? '当前访问范围不支持此页面。' : 'This page is unavailable in your current scope.'}</p>
                 )}
                 {activeTab === 'audit' && (
@@ -817,6 +824,8 @@ function Shell() {
                       <iframe
                         title={activeGlobalPlugin.displayName}
                         src={activeGlobalPlugin.endpoint}
+                        sandbox="allow-scripts allow-forms allow-downloads"
+                        referrerPolicy="no-referrer"
                         className="w-full h-[640px] border border-slate-200 dark:border-white/10 rounded-xl bg-slate-50 dark:bg-zinc-950"
                       />
                     </div>

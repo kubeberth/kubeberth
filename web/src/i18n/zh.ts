@@ -148,7 +148,7 @@ export const zh = {
     snapDesc: '快照会记录当前空间的部署配置（工作负载、服务和配置项）。恢复时只还原这些配置，不会删除后续新增的对象，也不会恢复数据库或数据盘里的业务数据。',
     snapCreateBtn: '创建配置快照',
     snapRollbackBtn: '恢复此快照配置',
-    snapRolledBack: '已提交配置恢复请求，请检查应用状态和访问结果。',
+    snapRolledBack: '已恢复快照中的配置，请核对应用状态和访问结果。',
     buildTitle: '集群内源码构建（免本地 Docker）',
     buildDesc: '直接从 Git 仓库拉取源码，在集群内构建镜像并推送到空间绑定的镜像仓库（基于 Kaniko）。',
     buildCreateBtn: '开始构建',

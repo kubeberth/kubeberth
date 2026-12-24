@@ -151,6 +151,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
 			{
+				"name":        "list_space_builds",
+				"description": "List in-cluster Kaniko source-to-image builds triggered in this Space.",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "check_delivery_readiness",
+				"description": "Audit deployment readiness (detects :latest images, hostPath mounts, missing probes, stateful workloads without PVC).",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
 				"name":        "get_request_status",
 				"description": "Poll the latest status, provisioned claimName, or Gateway accessUrl of a specific Resource Request ID.",
 				"inputSchema": map[string]any{
@@ -179,7 +189,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				},
 				map[string]any{
 					"name":        "request_route",
-					"description": "Request a managed Kubernetes Gateway API HTTP or TCP route (Green dev HTTP auto-approves; Yellow preview gets TTL lease; Red TCP/prod triggers human approval).",
+					"description": "Request a managed Kubernetes Gateway API HTTP or TCP route (evaluated against cluster policy: eligible dev HTTP routes may auto-approve or get a TTL lease; TCP, custom domains, protected/non-dev spaces, or disabled auto-approval require manual review).",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -208,16 +218,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						},
 						"required": []string{"gitUrl", "appName"},
 					},
-				},
-				map[string]any{
-					"name":        "list_space_builds",
-					"description": "List in-cluster Kaniko source-to-image builds triggered in this Space.",
-					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-				},
-				map[string]any{
-					"name":        "check_delivery_readiness",
-					"description": "Audit deployment readiness (detects :latest images, hostPath mounts, missing probes, stateful workloads without PVC).",
-					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				},
 			)
 		}

@@ -86,7 +86,7 @@ func (p *LocalAuthProvider) EnsureDefaults(ctx context.Context, defaultUser, def
 }
 
 func (p *LocalAuthProvider) AuthenticateCredentials(ctx context.Context, username, password string) (*Identity, string, error) {
-	m, err := p.store.GetMemberByUsername(ctx, strings.TrimSpace(username))
+	m, err := p.store.GetMemberByUsername(ctx, strings.ToLower(strings.TrimSpace(username)))
 	if err != nil {
 		return nil, "", ErrInvalidCreds
 	}

@@ -71,8 +71,8 @@ export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) 
    <div className="kb-usage-rows">{[...rows].map(([key,list]) => {
     const { name, teamId, memberId } = list[0];
     const label = group === 'space' ? name : group === 'team' ? teamNames?.[teamId] || teamId : ownerNames?.[memberId] || memberId;
-    const oldest = list.map(s => s.metricsCoverage.oldestSampleAt).filter((x): x is string => !!x).sort()[0];
-    const newest = list.map(s => s.metricsCoverage.newestSampleAt).filter((x): x is string => !!x).sort().reverse()[0];
+    const oldest = list.map(s => s.metricsCoverage.oldestSampleAt).filter((x): x is string => !!x).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+    const newest = list.map(s => s.metricsCoverage.newestSampleAt).filter((x): x is string => !!x).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
     return <article key={key} aria-label={label || tr('未归属', 'Unassigned')} className="kb-usage-row">
      <div className="kb-usage-owner"><h3 className="font-semibold break-all">{label || tr('未归属', 'Unassigned')}</h3><span>{list.length} {tr('空间', 'spaces')} · {tr('休眠', 'sleeping')}: {list.filter(s => s.sleeping).length}</span></div>
      <div className="kb-usage-metrics">
@@ -90,7 +90,7 @@ export function ResourceGovernance({ clusterId, teamNames, ownerNames }: Props) 
   <p className="text-xs leading-relaxed">{tr('缺失、无权限、超过 5 分钟或覆盖不全的实际用量显示未知，不用请求量替代。汇总任一空间未知时，对应汇总也显示未知。确认无活动 Pod 时显示 0。', 'Missing, forbidden, older than 5 minutes or incomplete measurements show Unknown. requests never substitute for actual usage. A grouped value is Unknown if any included space is unknown. Confirmed absence of active pods is zero.')}</p>
     <p className="text-xs my-2">{tr('候选不代表可删除。卷仅检查活动 Pod 引用；长期活动仅检查平台记录，缺失记录不判定闲置。请进入空间核查后使用已有休眠、唤醒和配额功能。', 'Candidates are not deletion recommendations. Volumes are checked against active pod references; activity checks cover platform records only. Missing records do not imply idleness. Review in the space before using existing sleep, wake and quota controls.')}</p>
     <ul className="space-y-3">{[...rows.values()].flat().map(s => <li key={s.spaceId} className="rounded-lg border border-slate-200 dark:border-zinc-700 p-3 text-xs space-y-1 break-words">
-     <a href={`#/spaces/${encodeURIComponent(s.spaceId)}`} className="text-indigo-700 underline dark:text-indigo-300 focus:ring-2 focus:ring-indigo-500">{s.name} → {tr('打开空间', 'Open space')}</a>
+     <a href={`#${s.environment === 'prod' || s.environment === 'production' || s.environment === '生产' ? '/production/' : '/spaces/'}${encodeURIComponent(s.spaceId)}`} className="text-indigo-700 underline dark:text-indigo-300 focus:ring-2 focus:ring-indigo-500">{s.name} → {tr('打开空间', 'Open space')}</a>
      <p>{s.clusterId} · {tr('清单采样', 'Inventory sampled')}: {stamp(s.sampledAt)}</p>
      {s.candidates.map((c,i) => <p key={i}>{candidateLabels[c.kind]?.[en ? 1 : 0] ?? tr('待核查候选', 'Review candidate')}{c.resource ? ` (${c.resource})` : ''} · {stamp(c.evidenceAt)}</p>)}
      {!s.candidates.length && <p>{tr('当前无有证据的候选。', 'No evidenced candidates in this snapshot.')}</p>}

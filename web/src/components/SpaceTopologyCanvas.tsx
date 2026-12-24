@@ -30,14 +30,14 @@ import { Space, SpaceTopology, TopologyNode, VaultSecretMeta } from '../api';
 import { useTheme } from '../theme';
 import { useI18n } from '../i18n';
 
-const AutoFitView: React.FC<{ count: number }> = ({ count }) => {
+const AutoFitView: React.FC<{ count: number; spaceId: string }> = ({ count, spaceId }) => {
   const { fitView } = useReactFlow();
   useEffect(() => {
     const timer = setTimeout(() => {
       fitView({ padding: 0.16, maxZoom: 0.92, duration: 220 });
     }, 60);
     return () => clearTimeout(timer);
-  }, [count, fitView]);
+  }, [count, spaceId, fitView]);
   return null;
 };
 
@@ -163,6 +163,9 @@ export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSec
   const { theme } = useTheme();
   const { t } = useI18n();
   const [selected, setSelected] = useState<KBNodeData | null>(null);
+  useEffect(() => {
+    setSelected(null);
+  }, [space.id]);
 
   const { nodes, edges } = useMemo(() => {
     const outNodes: Node[] = [];
@@ -281,7 +284,7 @@ export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSec
         proOptions={{ hideAttribution: true }}
         onNodeClick={(_, node) => setSelected(node.data as unknown as KBNodeData)}
       >
-        <AutoFitView count={nodes.length} />
+        <AutoFitView count={nodes.length} spaceId={space.id} />
         <Background
           variant={BackgroundVariant.Dots}
           gap={20}
