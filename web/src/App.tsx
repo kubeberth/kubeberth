@@ -38,9 +38,6 @@ const SpacesView = React.lazy(() => import('./components/SpacesView').then((m) =
 const ReleasesView = React.lazy(() =>
   import('./components/ReleasesView').then((m) => ({ default: m.ReleasesView }))
 );
-const ProductionView = React.lazy(() =>
-  import('./components/ProductionView').then((m) => ({ default: m.ProductionView }))
-);
 const ApprovalsView = React.lazy(() =>
   import('./components/ApprovalsView').then((m) => ({ default: m.ApprovalsView }))
 );
@@ -84,7 +81,6 @@ class ViewBoundary extends React.Component<{ zh: boolean; children: React.ReactN
 
 const VALID_TABS = new Set([
   'overview',
-  'production',
   'spaces',
   'releases',
   'approvals',
@@ -113,10 +109,19 @@ function parseHashRoute(): {
     return { tab: 'portal', inviteCode: params.get('invite') || undefined };
   }
   if (parts[0] === 'spaces' && parts[1] === 'templates') {
-    return { tab: 'spaces', panel: 'templates' };
+    return { tab: 'spaces', panel: 'templates', query: params };
   }
   if (parts[0] === 'spaces' && parts[1]) {
-    return { tab: 'spaces', spaceId: parts[1] };
+    return { tab: 'spaces', spaceId: parts[1], query: params };
+  }
+  // Legacy #/production links redirect seamlessly into unified SpacesView.
+  if (parts[0] === 'production' && parts[1]) {
+    return { tab: 'spaces', spaceId: parts[1], query: params };
+  }
+  if (parts[0] === 'production') {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('env', '__prod__');
+    return { tab: 'spaces', query: nextParams };
   }
   if (parts[0] === 'teams' && parts[1] === 'templates') {
     return { tab: 'spaces', panel: 'templates' };
@@ -191,7 +196,7 @@ function Shell() {
   // Drill-down links carry the actual space, including when the release
   // track was opened from a different cluster scope.
   useEffect(() => {
-    const target = route.tab === 'production' ? route.panel : route.spaceId || route.query?.get('space');
+    const target = route.spaceId || route.query?.get('space');
     const space = spaces.find((sp) => sp.id === target);
     if (space) setSelectedClusterId(space.clusterId);
   }, [route, spaces]);
@@ -389,7 +394,6 @@ function Shell() {
     { id: 'overview', label: t.nav.overview, icon: LayoutDashboard },
     { id: 'spaces', label: t.nav.spaces, icon: Layers },
     { id: 'releases', label: t.nav.releases, icon: Rocket },
-    { id: 'production', label: lang === 'zh' ? '生产应用' : 'Production', icon: Box },
     { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length },
   ];
 
@@ -620,18 +624,6 @@ function Shell() {
                   </p>
                 }
               >
-                {activeTab === 'production' && (
-                  <ProductionView
-                    key={route.panel + ':' + route.query?.toString()}
-                    selectedClusterId={selectedClusterId}
-                    spaces={spaces}
-                    spaceId={route.panel}
-                    canExecute={isGlobalAdmin}
-                    memberNames={memberNames}
-                    onRefreshGlobal={loadGlobal}
-                    initialView={route.query?.get('view') || undefined}
-                  />
-                )}
                 {activeTab === 'overview' && (
                   <OverviewView
                     selectedClusterId={selectedClusterId}
@@ -661,6 +653,8 @@ function Shell() {
                     initialSpaceId={jumpSpaceId}
                     routeSpaceId={route.spaceId}
                     initialTab={route.panel === 'templates' ? 'templates' : 'spaces'}
+                    initialEnvFilter={route.tab === 'spaces' ? (route.query?.get('env') || '') : ''}
+                    initialView={route.tab === 'spaces' ? (route.query?.get('view') || undefined) : undefined}
                     onClearInitialSpace={() => setJumpSpaceId(undefined)}
                     onGoIssuePack={(spaceId) => {
                       setPreselectSpaceForPack(spaceId);

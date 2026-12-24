@@ -186,7 +186,7 @@ export function buildReminders(
       issues.push({key:'services-'+sp.id,tone:failed?'danger':'attention',
         heading:failed?serviceSummary(report,zh):text('服务检查未完成','Service checks unavailable'),
         context:[sp.name,...affectedServices.map(s=>s.name)].join(' · '),
-        href:'#/production/'+encodeURIComponent(sp.id), action:text('检查服务','Review services')})
+        href:'#/spaces/'+encodeURIComponent(sp.id), action:text('检查服务','Review services')})
     }
     const list = live[sp.id];
     const affected = list?.filter((w) => w.status !== 'ready');
@@ -203,8 +203,8 @@ export function buildReminders(
         context: [sp.name, affected?.map((w) => w.name + ' ' + w.ready + '/' + w.desired).join(' · ')]
           .filter(Boolean)
           .join(' · '),
-        action: text('查看应用', 'Open production'),
-        href: '#/production/' + sp.id,
+        action: text('查看应用', 'Open space'),
+        href: '#/spaces/' + sp.id,
       });
   }
   for (const tr of tracks) {
@@ -221,7 +221,7 @@ export function buildReminders(
             : text('缺少发布前配置快照', 'No pre-release snapshot'),
           context: [tr.name, r.version, space.name].join(' · '),
           action: failure ? text('排查原因', 'Diagnose') : text('核对恢复范围', 'Check restore options'),
-          href: '#/production/' + space.id + '?view=' + (failure ? 'diagnosis' : 'restore'),
+          href: '#/spaces/' + space.id + '?view=' + (failure ? 'diagnosis' : 'restore'),
         });
       }
     }

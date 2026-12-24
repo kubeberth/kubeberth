@@ -39,7 +39,7 @@ export function DeliveryFlow({ tracks, spaces, live, serviceReports, zh }: Props
   const spaceAt = (stage: Stage) => spaces.find((s) => s.id === ids[stage]);
   const title = { dev: text('开发', 'Development'), test: text('测试', 'Test'), prod: text('生产', 'Production') };
   const link = '#/releases?track=' + encodeURIComponent(tr.id);
-  const productionLink = tr.prodSpaceId ? '#/production/' + encodeURIComponent(tr.prodSpaceId) : '#/production';
+  const productionLink = tr.prodSpaceId ? '#/spaces/' + encodeURIComponent(tr.prodSpaceId) : '#/spaces?env=__prod__';
   const details = () => {
     const space = spaceAt(focus);
     const fallback = { href: link, action: text('查看发布通道', 'Open release track') };

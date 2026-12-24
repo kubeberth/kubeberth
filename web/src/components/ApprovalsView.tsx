@@ -543,7 +543,7 @@ export const ApprovalsView: React.FC<Props> = ({
                     {tab !== 'history' && r.rejectReason && <span className="text-rose-600 dark:text-rose-400">{r.rejectReason}</span>}
                   </div>
                   <div className="kb-request-links">
-                  {(r.type==='release_prod'||r.type==='production_change') && <a className="text-sm text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/production/'+r.spaceId}>{zh?'查看生产应用':'View production application'}</a>}
+                  {(r.type==='release_prod'||r.type==='production_change') && <a className="text-sm text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/spaces/'+r.spaceId}>{zh?'查看项目空间':'View space'}</a>}
                   {r.status==='approved' && ['storage','route','nodeport'].includes(r.type) && canExecute &&
                     <a className="text-sm inline-block text-indigo-700 dark:text-indigo-300 hover:underline" href={'#/pools/'+(r.type==='storage'?'storage':'routes')+'?space='+encodeURIComponent(r.spaceId)+'&resource='+encodeURIComponent(r.claimName||r.resourceName||r.volumeName||'')}>
                       {zh?'核对资源状态':'Check resource status'}

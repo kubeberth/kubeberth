@@ -194,7 +194,7 @@ export function SpacesWithoutTracks({
         <ol>
           {list.map((sp) => (
             <li key={sp.id}>
-              <a href={(isProduction(sp) ? '#/production/' : '#/spaces/') + encodeURIComponent(sp.id)}>
+              <a href={'#/spaces/' + encodeURIComponent(sp.id)}>
                 <span className="kb-step-icon">
                   <Layers size={16} />
                 </span>

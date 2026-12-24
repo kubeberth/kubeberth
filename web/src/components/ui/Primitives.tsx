@@ -177,7 +177,6 @@ export const CommandPalette: React.FC<{
       { id: 'nav-portal', group: t.nav.coreSection, title: `${t.nav.portal} (${lang === 'zh' ? '申请空间 / 获取接入包' : 'Developer Portal'})`, tab: 'portal', icon: <Sparkles className="w-4 h-4 text-cyan-500" /> },
       { id: 'nav-spaces', group: t.nav.coreSection, title: t.nav.spaces, tab: 'spaces', icon: <Layers className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-releases', group: t.nav.coreSection, title: t.nav.releases, tab: 'releases', icon: <Rocket className="w-4 h-4 text-rose-500" /> },
-      { id: 'nav-production', group: t.nav.coreSection, title: lang === 'zh' ? '生产应用' : 'Production', tab: 'production', icon: <ShieldCheck className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-approvals', group: t.nav.coreSection, title: `${t.nav.approvals} (${pendingRequests.length})`, tab: 'approvals', icon: <CheckSquare className="w-4 h-4 text-amber-500" /> },
       { id: 'nav-teams', group: t.nav.infraSection, title: t.nav.teams, tab: 'teams', icon: <Users className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-clusters', group: t.nav.infraSection, title: t.nav.clusters, tab: 'clusters', icon: <Server className="w-4 h-4 text-emerald-500" /> },

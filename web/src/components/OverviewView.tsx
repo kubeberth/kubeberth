@@ -488,7 +488,7 @@ function SpaceDistributionCard({
             const prod = isProduction(sp);
             const grantCount = activeBySpace.get(sp.id) || 0;
             const badge = envBadge(sp);
-            const href = (prod ? '#/production/' : '#/spaces/') + encodeURIComponent(sp.id);
+            const href = '#/spaces/' + encodeURIComponent(sp.id);
             return (
               <div
                 key={sp.id}
@@ -544,7 +544,7 @@ function SpaceDistributionCard({
                     {text(`${grantCount} 个 AI 授权`, `${grantCount} grant${grantCount === 1 ? '' : 's'}`)}
                   </span>
                   <a href={href} className="kb-btn-secondary py-1.5 px-3 text-xs">
-                    {prod ? text('管理生产', 'Manage prod') : text('进入空间', 'Open')}
+                    {text('进入空间', 'Open')}
                     <ArrowRight size={13} />
                   </a>
                 </div>
@@ -617,7 +617,7 @@ export function OverviewView({
             <div className="kb-inventory">
               {admin && <a href="#/clusters">{summary(selected.length, '集群', 'cluster')}</a>}
               <a href="#/spaces">{summary(scoped.length, '项目空间', 'space')}</a>
-              <a href="#/production">{summary(production.length, '受保护生产空间', 'production space')}</a>
+              <a href="#/spaces?env=__prod__">{summary(production.length, '受保护生产空间', 'production space')}</a>
             </div>
           )}
         </div>

@@ -78,7 +78,7 @@ test('a new test does not hide missing recovery evidence on a prior production a
   assert.equal(lastProductionRun(tr), initial);
   assert.equal(stageStatus('prod', tr, latest, true).label, '未发布');
   assert.equal(stageStatus('test', tr, latest, true).label, '待验收');
-  assert.equal(reminders()[0].href, '#/production/p?view=restore');
+  assert.equal(reminders()[0].href, '#/spaces/p?view=restore');
   // Without a bound production space, only the pending test verification reminder appears.
   assert.deepEqual(reminders(tr, {}, []).map((x) => x.key), ['verify-test-r2']);
   assert.deepEqual(reminders({ ...tr, releases: [{ ...initial, prodPreSnapshotId: 'valid' }] }), []);
@@ -90,7 +90,7 @@ test('rolled back, pending review and failed are distinct states', () => {
   assert.equal(stageStatus('prod', tr, { ...initial, prodStatus: 'rolled_back' }, true).label, '已恢复配置');
   assert.equal(
     reminders({ ...tr, releases: [{ ...latest, prodStatus: 'failed' }, initial] })[0].href,
-    '#/production/p?view=diagnosis'
+    '#/spaces/p?view=diagnosis'
   );
 });
 test('missing or unlinked environments do not assert deployment or successful verification', () => {
@@ -228,7 +228,7 @@ for (const { name, report, summary, tone, affected = [] } of [
           heading: (tone === 'attention' ? unavailable : summary)[i],
           context: [prod.name, ...affected].join(' · '),
           action: zh ? '检查服务' : 'Review services',
-          href: '#/production/p',
+          href: '#/spaces/p',
         },
       ]);
     }
@@ -245,7 +245,7 @@ test('a failed service check is scoped to its production space even when service
   const issues = buildReminders([prod, other], [], {}, [], {}, true, true, reports);
   assert.equal(issues.length, 1);
   assert.equal(issues[0].context, 'east · orders');
-  assert.equal(issues[0].href, '#/production/prod%2Feast');
+  assert.equal(issues[0].href, '#/spaces/prod%2Feast');
 });
 
 test('only a recorded console service check reports a manual verification outcome', () => {

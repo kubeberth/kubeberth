@@ -202,7 +202,7 @@ export function ReleaseHistory({
           </button>
         )}
         {(hasRun || activeReview) && tr.prodSpaceId && (
-          <a className="kb-text-link text-xs px-1" href={'#/production/' + tr.prodSpaceId}>
+          <a className="kb-text-link text-xs px-1" href={'#/spaces/' + tr.prodSpaceId}>
             {text('线上', 'Live')}
             <ArrowRight size={12} />
           </a>
@@ -231,7 +231,7 @@ export function ReleaseHistory({
             <div>
               <strong>{title}</strong>
               {id ? (
-                <a href={(stage === 'prod' ? '#/production/' : '#/spaces/') + id} title={ns || name}>
+                <a href={'#/spaces/' + id} title={ns || name}>
                   {name || id}
                 </a>
               ) : (
@@ -268,7 +268,7 @@ export function ReleaseHistory({
               )}
             </div>
             {liveRelease && tr.prodSpaceId && (
-              <a href={'#/production/' + tr.prodSpaceId} className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0">
+              <a href={'#/spaces/' + tr.prodSpaceId} className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0">
                 {text('查看线上', 'View live')}
               </a>
             )}
