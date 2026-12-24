@@ -190,6 +190,7 @@ export const TeamsAccessView: React.FC<Props> = ({
     memoryLimit: '32Gi',
     storageLimit: '200Gi',
     maxPods: 80,
+    maxSpaces: 0,
   });
 
   // Member modal (create & edit)
@@ -327,6 +328,7 @@ export const TeamsAccessView: React.FC<Props> = ({
       memoryLimit: '32Gi',
       storageLimit: '200Gi',
       maxPods: 80,
+      maxSpaces: 0,
     });
     setErrMsg('');
     setShowTeamModal(true);
@@ -357,6 +359,7 @@ export const TeamsAccessView: React.FC<Props> = ({
       memoryLimit: tm.quota?.memoryLimit || '',
       storageLimit: tm.quota?.storageLimit || '',
       maxPods: tm.quota?.maxPods || 0,
+      maxSpaces: tm.quota?.maxSpaces || 0,
     });
     setErrMsg('');
     setShowTeamModal(true);
@@ -379,6 +382,7 @@ export const TeamsAccessView: React.FC<Props> = ({
           memoryLimit: teamForm.memoryLimit,
           storageLimit: teamForm.storageLimit,
           maxPods: Number(teamForm.maxPods) || 0,
+          maxSpaces: Number(teamForm.maxSpaces) || 0,
         },
       };
       if (editTeamId) {
@@ -734,7 +738,8 @@ export const TeamsAccessView: React.FC<Props> = ({
               const limMem = parseBytesGi(tm.quota?.memoryLimit);
               const limStorage = parseBytesGi(tm.quota?.storageLimit);
               const limPods = tm.quota?.maxPods || 0;
-              const hasAnyBudget = limCPU > 0 || limMem > 0 || limStorage > 0 || limPods > 0;
+              const limSpaces = tm.quota?.maxSpaces || 0;
+              const hasAnyBudget = limCPU > 0 || limMem > 0 || limStorage > 0 || limPods > 0 || limSpaces > 0;
 
               return (
                 <SpotlightCard key={tm.id} className="p-4">
@@ -781,7 +786,9 @@ export const TeamsAccessView: React.FC<Props> = ({
                       </span>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
                         <Layers className="w-3 h-3" />
-                        {zh ? `${tmSpaces.length} 个空间` : `${tmSpaces.length} spaces`}
+                        {limSpaces > 0
+                          ? (zh ? `${tmSpaces.length} / ${limSpaces} 个空间` : `${tmSpaces.length} / ${limSpaces} spaces`)
+                          : (zh ? `${tmSpaces.length} 个空间` : `${tmSpaces.length} spaces`)}
                       </span>
                     </div>
 
@@ -840,6 +847,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                         <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
                           {zh ? '团队资源预算（累计已分配空间 / 上限）' : 'Team budget (allocated spaces / limit)'}
                         </div>
+                        {limSpaces > 0 && <BudgetBar label={zh ? '空间数' : 'Spaces'} used={tmSpaces.length} limit={limSpaces} unit={zh ? ' 个' : ''} />}
                         {limCPU > 0 && <BudgetBar label="CPU" used={usedCPU} limit={limCPU} unit={zh ? ' 核' : 'c'} />}
                         {limMem > 0 && <BudgetBar label={zh ? '内存' : 'Memory'} used={usedMem} limit={limMem} unit="Gi" />}
                         {limStorage > 0 && <BudgetBar label={zh ? '存储' : 'Storage'} used={usedStorage} limit={limStorage} unit="Gi" />}
@@ -1522,7 +1530,7 @@ export const TeamsAccessView: React.FC<Props> = ({
                 {zh ? '团队资源预算上限' : 'Team Resource Budget Limits'}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400 -mt-1">
-                {zh ? '限制该团队下所有项目空间配额累计总和；留空或填 0 表示该项不限制。' : 'Caps the total quota allocated across all spaces in this team. Leave empty or 0 for unlimited.'}
+                {zh ? '限制该团队下所有项目空间配额累计总和与最大空间数；设置预算的维度在新建空间时必须填写正数配额，留空或填 0 表示该项不限制。' : 'Caps total allocated space quotas and max space count in this team. Spaces must specify positive quotas for every budgeted dimension; leave empty or 0 for unlimited.'}
               </p>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -1540,6 +1548,10 @@ export const TeamsAccessView: React.FC<Props> = ({
                 <div>
                   <label className="kb-label">{zh ? 'Pod 预算上限' : 'Pod Budget'}</label>
                   <input type="number" min={0} value={teamForm.maxPods} onChange={(e) => setTeamForm({ ...teamForm, maxPods: Number(e.target.value) || 0 })} className="kb-input kb-mono" placeholder="100" />
+                </div>
+                <div className="col-span-2">
+                  <label className="kb-label">{zh ? '最大项目空间数上限（0 表示不限）' : 'Max Spaces Limit (0 = unlimited)'}</label>
+                  <input type="number" min={0} value={teamForm.maxSpaces} onChange={(e) => setTeamForm({ ...teamForm, maxSpaces: Number(e.target.value) || 0 })} className="kb-input kb-mono" placeholder={zh ? '0（不限，如填 10）' : '0 (unlimited)'} />
                 </div>
               </div>
             </div>

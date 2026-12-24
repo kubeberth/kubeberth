@@ -652,6 +652,7 @@ function Shell() {
                     selectedClusterId={selectedClusterId}
                     clusters={clusters}
                     teams={teams}
+                    allSpaces={spaces}
                     memberNames={memberNames}
                     plugins={plugins}
                     marketInstalls={marketInstalls}

@@ -23,6 +23,7 @@ export interface ResourceQuotaSpec {
   memoryLimit?: string;
   storageLimit?: string;
   maxPods?: number;
+  maxSpaces?: number;
 }
 
 export interface ApprovalPolicy {

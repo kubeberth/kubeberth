@@ -60,6 +60,7 @@ interface Props {
   selectedClusterId: string;
   clusters: Cluster[];
   teams: Team[];
+  allSpaces?: Space[];
   memberNames?: Record<string, string>;
   plugins: Plugin[];
   marketInstalls?: MarketInstall[];
@@ -72,11 +73,50 @@ interface Props {
   onRefreshGlobal: () => void;
 }
 
+function parseCpuCores(raw?: string): number {
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  if (s.endsWith('m')) return Number(s.slice(0, -1)) / 1000 || 0;
+  return Number(s) || 0;
+}
+
+function parseBytesGi(raw?: string): number {
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  const m = s.match(/^([0-9]*\.?[0-9]+)\s*(Ki|Mi|Gi|Ti|K|M|G|T)?$/i);
+  if (!m) return 0;
+  const val = Number(m[1]) || 0;
+  const unit = (m[2] || '').toLowerCase();
+  if (unit === 'ti' || unit === 't') return val * 1024;
+  if (unit === 'gi' || unit === 'g' || unit === '') return val;
+  if (unit === 'mi' || unit === 'm') return val / 1024;
+  if (unit === 'ki' || unit === 'k') return val / (1024 * 1024);
+  return val;
+}
+
+function fmtNum(n: number): string {
+  const safe = Math.max(0, Math.round(n * 100) / 100);
+  return Number.isInteger(safe) ? String(safe) : safe.toFixed(1).replace(/\.0$/, '');
+}
+
+function formatCpuDefault(cores: number): string {
+  if (cores >= 1) return fmtNum(cores);
+  const milli = Math.max(100, Math.floor(cores * 1000));
+  return `${milli}m`;
+}
+
+function formatGiDefault(gi: number): string {
+  if (gi >= 1) return `${fmtNum(Math.floor(gi * 10) / 10)}Gi`;
+  const mi = Math.max(128, Math.floor(gi * 1024));
+  return `${mi}Mi`;
+}
+
 export const SpacesView: React.FC<Props> = ({
   selectedClusterId,
   canExecute,
   clusters,
   teams,
+  allSpaces,
   memberNames,
   plugins,
   marketInstalls = [],
@@ -91,9 +131,24 @@ export const SpacesView: React.FC<Props> = ({
   const { t, lang } = useI18n();
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceSearch,setSpaceSearch]=useState('');
+  const [envFilter, setEnvFilter] = useState('');
+  const [spacePage, setSpacePage] = useState(1);
+  const SPACE_PAGE_SIZE = 12;
   const [spaceError,setSpaceError]=useState('');
   const listGeneration=React.useRef(0);
-  const visibleSpaces=spaces.filter(s=>[s.name,s.namespace,s.clusterName,s.teamName,s.ownerUsername,s.ownerUsername && memberNames?.[s.ownerUsername]].some(x=>x?.toLowerCase().includes(spaceSearch.trim().toLowerCase())));
+  const availableEnvs = Array.from(new Set(spaces.map((s) => (s.environment || s.clusterEnv || '').trim()).filter(Boolean)));
+  const visibleSpaces = spaces.filter((s) => {
+    const q = spaceSearch.trim().toLowerCase();
+    if (q && ![s.name, s.namespace, s.clusterName, s.teamName, s.ownerUsername, s.ownerUsername && memberNames?.[s.ownerUsername]].some((x) => x?.toLowerCase().includes(q))) {
+      return false;
+    }
+    if (envFilter === '__prod__') return isProduction(s);
+    if (envFilter) return (s.environment || s.clusterEnv || '').trim() === envFilter;
+    return true;
+  });
+  const totalSpacePages = Math.max(1, Math.ceil(visibleSpaces.length / SPACE_PAGE_SIZE));
+  const safeSpacePage = Math.min(spacePage, totalSpacePages);
+  const pagedSpaces = visibleSpaces.slice((safeSpacePage - 1) * SPACE_PAGE_SIZE, safeSpacePage * SPACE_PAGE_SIZE);
   const [teamFilter, setTeamFilter] = useState('');
   const [listTab, setListTab] = useState<'spaces' | 'templates'>(initialTab);
   const [templateCount, setTemplateCount] = useState<number | null>(null);
@@ -181,13 +236,86 @@ export const SpacesView: React.FC<Props> = ({
     blockStatefulDelete: true,
   };
   const [form, setForm] = useState(defaults);
+  const budgetPool = allSpaces && allSpaces.length >= spaces.length ? allSpaces : spaces;
+  const computeTeamBudget = (teamId?: string, excludeSpaceId?: string) => {
+    const team = teams.find((tm) => tm.id === teamId);
+    const limCPU = parseCpuCores(team?.quota?.cpuLimit);
+    const limMem = parseBytesGi(team?.quota?.memoryLimit);
+    const limStorage = parseBytesGi(team?.quota?.storageLimit);
+    const limPods = team?.quota?.maxPods || 0;
+    const limSpaces = team?.quota?.maxSpaces || 0;
+    const teamSpacesList = budgetPool.filter((sp) => sp.teamId === teamId && sp.id !== excludeSpaceId);
+    const usedCPU = teamSpacesList.reduce((sum, sp) => sum + parseCpuCores(sp.quota?.cpuLimit), 0);
+    const usedMem = teamSpacesList.reduce((sum, sp) => sum + parseBytesGi(sp.quota?.memoryLimit), 0);
+    const usedStorage = teamSpacesList.reduce((sum, sp) => sum + parseBytesGi(sp.quota?.storageLimit), 0);
+    const usedPods = teamSpacesList.reduce((sum, sp) => sum + (sp.quota?.maxPods || 0), 0);
+    const usedSpaces = teamSpacesList.length;
+    const remCPU = Math.max(0, limCPU - usedCPU);
+    const remMem = Math.max(0, limMem - usedMem);
+    const remStorage = Math.max(0, limStorage - usedStorage);
+    const remPods = Math.max(0, limPods - usedPods);
+    const remSpaces = Math.max(0, limSpaces - usedSpaces);
+    const hasAnyBudget = limCPU > 0 || limMem > 0 || limStorage > 0 || limPods > 0 || limSpaces > 0;
+    let blockedReason = '';
+    if (!excludeSpaceId && limSpaces > 0 && remSpaces <= 0) {
+      blockedReason = zh
+        ? `已达到该团队最大空间数上限（${usedSpaces}/${limSpaces}），无法继续新建，请联系平台管理员扩容或删除闲置空间。`
+        : `Team space limit reached (${usedSpaces}/${limSpaces}). Ask a platform admin to increase the limit or remove unused spaces.`;
+    } else if (
+      (limCPU > 0 && remCPU <= 0) ||
+      (limMem > 0 && remMem <= 0) ||
+      (limStorage > 0 && remStorage <= 0) ||
+      (limPods > 0 && remPods <= 0)
+    ) {
+      const exhausted = [
+        limCPU > 0 && remCPU <= 0 ? 'CPU' : '',
+        limMem > 0 && remMem <= 0 ? (zh ? '内存' : 'Memory') : '',
+        limStorage > 0 && remStorage <= 0 ? (zh ? '存储' : 'Storage') : '',
+        limPods > 0 && remPods <= 0 ? (zh ? '实例数' : 'Pods') : '',
+      ].filter(Boolean).join(zh ? '、' : ', ');
+      blockedReason = zh
+        ? `当前团队剩余可用预算不足（${exhausted} 已用满），无法新建空间，请联系平台管理员调整团队预算或缩减/清理已有空间。`
+        : `Team remaining budget exhausted (${exhausted}). Ask a platform admin to raise the team budget or trim existing spaces.`;
+    }
+    return {
+      team,
+      limCPU,
+      limMem,
+      limStorage,
+      limPods,
+      limSpaces,
+      usedCPU,
+      usedMem,
+      usedStorage,
+      usedPods,
+      usedSpaces,
+      remCPU,
+      remMem,
+      remStorage,
+      remPods,
+      remSpaces,
+      hasAnyBudget,
+      blockedReason,
+    };
+  };
+  const clampedDefaultsForTeam = (teamId?: string) => {
+    const b = computeTeamBudget(teamId);
+    return {
+      cpuLimit: b.limCPU > 0 && b.remCPU > 0 && b.remCPU < 4 ? formatCpuDefault(b.remCPU) : defaults.cpuLimit,
+      memoryLimit: b.limMem > 0 && b.remMem > 0 && b.remMem < 8 ? formatGiDefault(b.remMem) : defaults.memoryLimit,
+      storageLimit: b.limStorage > 0 && b.remStorage > 0 && b.remStorage < 50 ? formatGiDefault(b.remStorage) : defaults.storageLimit,
+      maxPods: b.limPods > 0 && b.remPods > 0 && b.remPods < 30 ? b.remPods : defaults.maxPods,
+    };
+  };
   const openCreate = () => {
     setNsManual(false);
     setErrMsg('');
     const targetClusterId = selectedClusterId || clusters[0]?.id || '';
     const targetClusterEnv = clusters.find(c => c.id === targetClusterId)?.env || 'dev';
     const defaultEnv = isProdEnvValue(targetClusterEnv) && !canExecute ? 'dev' : targetClusterEnv;
-    setForm({...defaults, environment: defaultEnv, teamId:teamFilter || teams[0]?.id || '', clusterId: targetClusterId});
+    const defaultTeamId = canExecute ? (teamFilter || teams[0]?.id || '') : (teams[0]?.id || '');
+    const clamped = clampedDefaultsForTeam(defaultTeamId);
+    setForm({ ...defaults, ...clamped, environment: defaultEnv, teamId: defaultTeamId, clusterId: targetClusterId });
     setShowCreate(true);
   };
   const purpose = (space: Space) => {
@@ -560,7 +688,7 @@ export const SpacesView: React.FC<Props> = ({
       const created = await api.createSpace({
         clusterId: form.clusterId || clusters[0]?.id,
         environment: form.environment,
-        teamId: form.teamId || 'default',
+        teamId: form.teamId || teams[0]?.id || 'default',
         name: form.name,
         namespace: form.namespace || `dev-${form.name}`,
         description: form.description,
@@ -1421,24 +1549,44 @@ export const SpacesView: React.FC<Props> = ({
               </select>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-3">
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaCpu}</label>
-                <input value={editQuota.cpuLimit} onChange={(e) => setEditQuota({ ...editQuota, cpuLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaMem}</label>
-                <input value={editQuota.memoryLimit} onChange={(e) => setEditQuota({ ...editQuota, memoryLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaStorage}</label>
-                <input value={editQuota.storageLimit} onChange={(e) => setEditQuota({ ...editQuota, storageLimit: e.target.value })} className="kb-input kb-mono" />
-              </div>
-              <div>
-                <label className="kb-label">{t.spaces.fieldQuotaPods}</label>
-                <input type="number" value={editQuota.maxPods} onChange={(e) => setEditQuota({ ...editQuota, maxPods: Number(e.target.value) })} className="kb-input kb-mono" />
-              </div>
-            </div>
+            {(() => {
+              const b = computeTeamBudget(activeSpace.teamId, activeSpace.id);
+              return (
+                <div className="pt-4 border-t border-slate-100 dark:border-white/10 space-y-3">
+                  {b.hasAnyBudget && (
+                    <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-400/20 px-3 py-2 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
+                      <span className="font-semibold">
+                        {teamDisplayName(b.team?.name, activeSpace.teamId)} · {zh ? '本空间可分配上限（含当前空间）' : 'Available team budget (incl. this space)'}：
+                      </span>
+                      {[
+                        b.limCPU > 0 ? `CPU ${fmtNum(b.remCPU)}${zh ? ' 核' : 'c'}` : '',
+                        b.limMem > 0 ? `${zh ? '内存' : 'Mem'} ${fmtNum(b.remMem)}Gi` : '',
+                        b.limStorage > 0 ? `${zh ? '存储' : 'Storage'} ${fmtNum(b.remStorage)}Gi` : '',
+                        b.limPods > 0 ? `${zh ? '实例' : 'Pods'} ${b.remPods}` : '',
+                      ].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaCpu}{b.limCPU > 0 ? ' *' : ''}</label>
+                      <input required={b.limCPU > 0} value={editQuota.cpuLimit} onChange={(e) => setEditQuota({ ...editQuota, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaMem}{b.limMem > 0 ? ' *' : ''}</label>
+                      <input required={b.limMem > 0} value={editQuota.memoryLimit} onChange={(e) => setEditQuota({ ...editQuota, memoryLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaStorage}{b.limStorage > 0 ? ' *' : ''}</label>
+                      <input required={b.limStorage > 0} value={editQuota.storageLimit} onChange={(e) => setEditQuota({ ...editQuota, storageLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaPods}{b.limPods > 0 ? ' *' : ''}</label>
+                      <input required={b.limPods > 0} min={b.limPods > 0 ? 1 : 0} type="number" value={editQuota.maxPods} onChange={(e) => setEditQuota({ ...editQuota, maxPods: Number(e.target.value) })} className="kb-input kb-mono" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex items-center gap-3">
               <button type="submit" disabled={saving} className="kb-btn-primary">
@@ -1790,11 +1938,22 @@ export const SpacesView: React.FC<Props> = ({
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.spaces.subtitle}</p>
         </div>
         {listTab === 'spaces' && (
-          <div className="flex items-center gap-2">
-            <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} className="kb-input w-40 py-1.5 text-xs">
-              <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
-              {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
-            </select>
+          <div className="flex flex-wrap items-center gap-2">
+            {(canExecute || teams.length > 1) && (
+              <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => { setTeamFilter(e.target.value); setSpacePage(1); }} className="kb-input w-40 py-1.5 text-xs">
+                <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
+              </select>
+            )}
+            {spaces.length > 0 && (
+              <select aria-label={zh ? '环境筛选' : 'Filter environment'} value={envFilter} onChange={(e) => { setEnvFilter(e.target.value); setSpacePage(1); }} className="kb-input w-36 py-1.5 text-xs">
+                <option value="">{zh ? '全部环境' : 'All environments'}</option>
+                <option value="__prod__">{zh ? '受生产保护' : 'Protected prod'}</option>
+                {availableEnvs.map((ev) => (
+                  <option key={ev} value={ev}>{formatEnvLabel(ev, zh)}</option>
+                ))}
+              </select>
+            )}
             {spaces.length > 0 && (
               <button onClick={openCreate} className="kb-btn-primary">
                 <Plus className="w-4 h-4" />
@@ -1865,13 +2024,13 @@ export const SpacesView: React.FC<Props> = ({
             <h2>{zh?'项目空间':'Spaces'} <span>{visibleSpaces.length}</span></h2>
             <label>
               <Search size={16}/>
-              <input type="search" value={spaceSearch} onChange={e=>setSpaceSearch(e.target.value)}
+              <input type="search" value={spaceSearch} onChange={e=>{setSpaceSearch(e.target.value);setSpacePage(1);}}
                 aria-label={zh?'查找项目空间':'Find a space'}
                 placeholder={zh?'按名称、命名空间或负责人查找':'Space, namespace or owner'}/>
             </label>
           </header>
-          {!visibleSpaces.length && <p className="p-6 text-center">{zh?'没有匹配的空间。':'No matching spaces.'} <button className="kb-text-link" onClick={()=>setSpaceSearch('')}>{zh?'清空搜索':'Clear search'}</button></p>}
-          {visibleSpaces.map(sp=>{
+          {!visibleSpaces.length && <p className="p-6 text-center">{zh?'没有匹配的空间。':'No matching spaces.'} <button className="kb-text-link" onClick={()=>{setSpaceSearch('');setEnvFilter('');}}>{zh?'清空筛选':'Clear filters'}</button></p>}
+          {pagedSpaces.map(sp=>{
             const prod=isProduction(sp);
             const controlled=sp.strictGuardrails || sp.guardrails?.restrictEgress || sp.guardrails?.restrictSecrets || sp.guardrails?.restrictServiceAccounts || sp.guardrails?.disableServiceAccountAutomount;
             const status=prod?(zh?'生产保护':'Production protection'):sp.frozen?t.spaces.frozenBadge:sp.sleeping?t.spaces.sleepingBadge:controlled?t.spaces.guardrailsOn:t.spaces.guardrailsOff;
@@ -1911,6 +2070,19 @@ export const SpacesView: React.FC<Props> = ({
               </div>
             </article>
           })}
+          {totalSpacePages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200/70 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+              <span>{zh ? `共 ${visibleSpaces.length} 个空间 · 第 ${safeSpacePage} / ${totalSpacePages} 页` : `${visibleSpaces.length} spaces · Page ${safeSpacePage}/${totalSpacePages}`}</span>
+              <div className="flex items-center gap-1.5">
+                <button type="button" disabled={safeSpacePage <= 1} onClick={() => setSpacePage((p) => Math.max(1, p - 1))} className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40">
+                  {zh ? '上一页' : 'Prev'}
+                </button>
+                <button type="button" disabled={safeSpacePage >= totalSpacePages} onClick={() => setSpacePage((p) => Math.min(totalSpacePages, p + 1))} className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40">
+                  {zh ? '下一页' : 'Next'}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1932,9 +2104,29 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               <div>
                 <label className="kb-label">{t.common.team}</label>
-                <select required aria-label={t.common.team} value={form.teamId} onChange={(e) => setForm({ ...form, teamId: e.target.value })} className="kb-input">
-                  {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
-                </select>
+                {canExecute && teams.length > 1 ? (
+                  <select
+                    required
+                    aria-label={t.common.team}
+                    value={form.teamId}
+                    onChange={(e) => {
+                      const nextTeamId = e.target.value;
+                      setForm({ ...form, teamId: nextTeamId, ...clampedDefaultsForTeam(nextTeamId) });
+                    }}
+                    className="kb-input"
+                  >
+                    {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
+                  </select>
+                ) : (
+                  <div className="kb-input flex items-center justify-between bg-slate-50/90 dark:bg-zinc-800/70 text-slate-700 dark:text-zinc-200 cursor-not-allowed">
+                    <span className="truncate font-medium">
+                      {teamDisplayName(teams.find((tm) => tm.id === form.teamId)?.name || teams[0]?.name, form.teamId || teams[0]?.id)}
+                    </span>
+                    <span className="text-[11px] text-slate-400 dark:text-zinc-400 shrink-0 ml-2">
+                      {zh ? '仅限本团队' : 'Your team'}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="sm:col-span-2 space-y-2">
                 <label className="kb-label">{zh ? '环境标签（常用预设或自定义）' : 'Environment label (preset or custom)'}</label>
@@ -2035,12 +2227,54 @@ export const SpacesView: React.FC<Props> = ({
                 <input placeholder={zh?'例如 22:00（留空不自动休眠）':'22:00 (optional)'} disabled={isProdEnvValue(form.environment)||clusters.some(c=>c.id===form.clusterId&&isProdEnvValue(c.env))} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              <div><label className="kb-label">{t.spaces.fieldQuotaCpu}</label><input value={form.cpuLimit} onChange={(e) => setForm({ ...form, cpuLimit: e.target.value })} className="kb-input kb-mono" /></div>
-              <div><label className="kb-label">{t.spaces.fieldQuotaMem}</label><input value={form.memoryLimit} onChange={(e) => setForm({ ...form, memoryLimit: e.target.value })} className="kb-input kb-mono" /></div>
-              <div><label className="kb-label">{t.spaces.fieldQuotaStorage}</label><input value={form.storageLimit} onChange={(e) => setForm({ ...form, storageLimit: e.target.value })} className="kb-input kb-mono" /></div>
-              <div><label className="kb-label">{t.spaces.fieldQuotaPods}</label><input type="number" value={form.maxPods} onChange={(e) => setForm({ ...form, maxPods: Number(e.target.value) })} className="kb-input kb-mono" /></div>
-            </div>
+            {(() => {
+              const b = computeTeamBudget(form.teamId || teams[0]?.id);
+              return (
+                <div className="space-y-2.5">
+                  {b.hasAnyBudget && (
+                    <div
+                      className={`rounded-xl border px-3 py-2.5 text-xs leading-relaxed ${
+                        b.blockedReason
+                          ? 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-400/25 text-rose-700 dark:text-rose-300'
+                          : 'bg-indigo-50/70 dark:bg-indigo-500/10 border-indigo-200/70 dark:border-indigo-400/20 text-indigo-800 dark:text-indigo-200'
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        {teamDisplayName(b.team?.name, form.teamId)} · {zh ? '剩余可用预算' : 'Remaining team budget'}
+                      </div>
+                      <div className="kb-mono text-[11px] mt-0.5">
+                        {[
+                          b.limSpaces > 0 ? `${zh ? '空间数' : 'Spaces'} ${b.usedSpaces}/${b.limSpaces}${zh ? `（剩 ${b.remSpaces}）` : ` (${b.remSpaces} left)`}` : '',
+                          b.limCPU > 0 ? `CPU ${fmtNum(b.remCPU)}/${fmtNum(b.limCPU)}${zh ? ' 核' : 'c'}` : '',
+                          b.limMem > 0 ? `${zh ? '内存' : 'Mem'} ${fmtNum(b.remMem)}/${fmtNum(b.limMem)}Gi` : '',
+                          b.limStorage > 0 ? `${zh ? '存储' : 'Storage'} ${fmtNum(b.remStorage)}/${fmtNum(b.limStorage)}Gi` : '',
+                          b.limPods > 0 ? `${zh ? '实例' : 'Pods'} ${b.remPods}/${b.limPods}` : '',
+                        ].filter(Boolean).join(' · ')}
+                      </div>
+                      {b.blockedReason && <div className="mt-1 font-medium">{b.blockedReason}</div>}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-4 gap-2">
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaCpu}{b.limCPU > 0 ? ' *' : ''}</label>
+                      <input required={b.limCPU > 0} value={form.cpuLimit} onChange={(e) => setForm({ ...form, cpuLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaMem}{b.limMem > 0 ? ' *' : ''}</label>
+                      <input required={b.limMem > 0} value={form.memoryLimit} onChange={(e) => setForm({ ...form, memoryLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaStorage}{b.limStorage > 0 ? ' *' : ''}</label>
+                      <input required={b.limStorage > 0} value={form.storageLimit} onChange={(e) => setForm({ ...form, storageLimit: e.target.value })} className="kb-input kb-mono" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{t.spaces.fieldQuotaPods}{b.limPods > 0 ? ' *' : ''}</label>
+                      <input required={b.limPods > 0} min={b.limPods > 0 ? 1 : 0} type="number" value={form.maxPods} onChange={(e) => setForm({ ...form, maxPods: Number(e.target.value) })} className="kb-input kb-mono" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
             <div className="bg-slate-50 dark:bg-zinc-950/60 border border-slate-200/80 dark:border-white/10 rounded-xl p-3 space-y-2 text-xs text-slate-700 dark:text-zinc-300">
               <div className="font-semibold text-slate-800 dark:text-white">{t.spaces.guardrailsTitle}</div>
               <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.blockDirectPvc} onChange={(e) => setForm({ ...form, blockDirectPvc: e.target.checked })} /> {t.spaces.guardPvc}</label>
@@ -2050,7 +2284,7 @@ export const SpacesView: React.FC<Props> = ({
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowCreate(false)} className="kb-btn-secondary">{t.common.cancel}</button>
-              <button type="submit" disabled={saving} className="kb-btn-primary">{t.common.create}</button>
+              <button type="submit" disabled={saving || Boolean(computeTeamBudget(form.teamId || teams[0]?.id).blockedReason)} className="kb-btn-primary">{t.common.create}</button>
             </div>
           </form>
         </div>

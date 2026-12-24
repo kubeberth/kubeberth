@@ -1,11 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   GitBranch,
   Lock,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   Rocket,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,10 +23,11 @@ import {
   Team,
 } from '../api';
 import { useI18n } from '../i18n';
-import { formatTime } from '../utils';
 import { formatEnvLabel } from '../envLabel';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { ReleaseHistory } from './ReleaseHistory';
+import { ReleaseDiffModal } from './ReleaseDiffModal';
+import { stageStatus } from './workbench';
 
 interface Props {
   initialTrack?: string;
@@ -30,6 +36,9 @@ interface Props {
   teams: Team[];
   onRefreshGlobal: () => void;
 }
+
+type TrackFilter = 'all' | 'review' | 'live' | 'issue';
+const TRACK_PAGE_SIZE = 10;
 
 function parseSecretMapText(text: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -51,18 +60,41 @@ function formatSecretMapText(m?: Record<string, string>): string {
     .join('\n');
 }
 
+function trackSummaryState(tr: ReleaseTrack): { hasLive: boolean; hasApproval: boolean; hasVerify: boolean; hasIssue: boolean; liveVersion: string } {
+  const rels = tr.releases || [];
+  const liveRel = rels.find((r) => r.prodStatus === 'deployed');
+  const hasApproval = rels.some((r) => r.prodStatus === 'approval_pending');
+  const hasVerify = !!tr.testSpaceId && rels.some((r) => r.testStatus === 'deployed' && !r.testVerifiedAt && r.prodStatus !== 'deployed');
+  const hasIssue = rels.some((r) => r.prodStatus === 'failed' || r.testStatus === 'failed');
+  return { hasLive: !!liveRel, hasApproval, hasVerify, hasIssue, liveVersion: liveRel?.version || '' };
+}
+
 export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onRefreshGlobal, canExecute }) => {
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
-  const teamDisplayName = (name?: string, id?: string) => (zh && (name === 'Default Team' || (!name && id === 'default'))) ? '默认团队' : (!zh && (name === '默认团队' || (!name && id === 'default'))) ? 'Default Team' : (name || id || '—');
+  const text = (cn: string, en: string) => (zh ? cn : en);
+  const teamDisplayName = (name?: string, id?: string) =>
+    zh && (name === 'Default Team' || (!name && id === 'default'))
+      ? '默认团队'
+      : !zh && (name === '默认团队' || (!name && id === 'default'))
+        ? 'Default Team'
+        : name || id || '—';
+
   const [tracks, setTracks] = useState<ReleaseTrack[]>([]);
-  const [trackError,setTrackError]=useState(false);
+  const [trackError, setTrackError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errMsg, setErrMsg] = useState('');
   const [toast, setToast] = useState('');
 
-  // Create/Edit Track Modal
+  // Master list controls
+  const [search, setSearch] = useState('');
+  const [teamFilter, setTeamFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<TrackFilter>('all');
+  const [page, setPage] = useState(1);
+
+  // Create / Edit Track Modal
   const [showTrackModal, setShowTrackModal] = useState(false);
+  const [editTrackId, setEditTrackId] = useState<string | null>(null);
   const defaults = {
     name: '',
     description: '',
@@ -83,27 +115,59 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     autoFreezeProd: true,
   };
   const [trackForm, setTrackForm] = useState(defaults);
-  const [restore, setRestore] = useState<{space:Space;release:AppRelease}>();
-  const openTrack = () => {
+  const [restore, setRestore] = useState<{ space: Space; release: AppRelease }>();
+
+  const openCreateTrack = () => {
     setErrMsg('');
-    setTrackForm(defaults);
+    setEditTrackId(null);
+    setTrackForm({ ...defaults, teamId: teamFilter || teams[0]?.id || '' });
     setShowTrackModal(true);
   };
-  const teamSpaces = spaces.filter(s => s.teamId === trackForm.teamId);
-  const eligibleFor = (stage: 'dev'|'test'|'prod') => teamSpaces.filter(sp =>
-    (stage === 'prod' ? !sp.sleeping : !sp.frozen && !isProduction(sp)) &&
-    (stage === 'dev' || sp.id !== trackForm.devSpaceId) &&
-    (stage === 'test' || sp.id !== trackForm.testSpaceId) &&
-    (stage === 'prod' || sp.id !== trackForm.prodSpaceId));
+
+  const openEditTrack = (tr: ReleaseTrack) => {
+    setErrMsg('');
+    setEditTrackId(tr.id);
+    setTrackForm({
+      name: tr.name,
+      description: tr.description || '',
+      teamId: tr.teamId,
+      devSpaceId: tr.devSpaceId || '',
+      testSpaceId: tr.testSpaceId || '',
+      prodSpaceId: tr.prodSpaceId || '',
+      testReplicas: tr.testOverlay?.replicas ?? 1,
+      testGatewayHost: tr.testOverlay?.gatewayHost || '',
+      testSecretMap: formatSecretMapText(tr.testOverlay?.vaultSecretMap),
+      prodReplicas: tr.prodOverlay?.replicas ?? 2,
+      prodCpuLimit: tr.prodOverlay?.cpuLimit || '',
+      prodMemLimit: tr.prodOverlay?.memoryLimit || '',
+      prodGatewayHost: tr.prodOverlay?.gatewayHost || '',
+      prodRegistryPrefix: tr.prodOverlay?.registryPrefix || '',
+      prodSecretMap: formatSecretMapText(tr.prodOverlay?.vaultSecretMap),
+      requireTestPass: tr.requireTestPass,
+      autoFreezeProd: tr.autoFreezeProd,
+    });
+    setShowTrackModal(true);
+  };
+
+  const teamSpaces = spaces.filter((s) => s.teamId === trackForm.teamId);
+  const eligibleFor = (stage: 'dev' | 'test' | 'prod') =>
+    teamSpaces.filter(
+      (sp) =>
+        (stage === 'prod' ? !sp.sleeping : sp.id === (stage === 'dev' ? trackForm.devSpaceId : trackForm.testSpaceId) || (!sp.frozen && !isProduction(sp))) &&
+        (stage === 'dev' || sp.id !== trackForm.devSpaceId) &&
+        (stage === 'test' || sp.id !== trackForm.testSpaceId) &&
+        (stage === 'prod' || sp.id !== trackForm.prodSpaceId)
+    );
 
   // Cut Release Modal
   const [cutTrack, setCutTrack] = useState<ReleaseTrack | null>(null);
   const [cutForm, setCutForm] = useState({ version: '', notes: '' });
 
-  // Diff Modal
+  // Split-pane Diff Modal
   const [diffModal, setDiffModal] = useState<{
     release: AppRelease;
     stage: 'test' | 'prod';
+    stageLabel?: string;
     targetSpaceName: string;
     targetNamespace: string;
     clusterName: string;
@@ -111,15 +175,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
   } | null>(null);
 
   const [busyId, setBusyId] = useState('');
-
-  useEffect(() => {
-    if (!diffModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDiffModal(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [diffModal]);
+  const [reviewError, setReviewError] = useState('');
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -144,41 +200,75 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     load();
   }, []);
 
+  const activeTrack = initialTrack ? tracks.find((tr) => tr.id === initialTrack) || null : null;
+
+  const filteredTracks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return tracks.filter((tr) => {
+      if (teamFilter && tr.teamId !== teamFilter) return false;
+      if (q) {
+        const hit =
+          tr.name.toLowerCase().includes(q) ||
+          (tr.description || '').toLowerCase().includes(q) ||
+          (tr.teamName || '').toLowerCase().includes(q) ||
+          (tr.devSpaceName || '').toLowerCase().includes(q) ||
+          (tr.prodSpaceName || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      const st = trackSummaryState(tr);
+      if (statusFilter === 'live') return st.hasLive;
+      if (statusFilter === 'review') return st.hasApproval || st.hasVerify;
+      if (statusFilter === 'issue') return st.hasIssue;
+      return true;
+    });
+  }, [tracks, search, teamFilter, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredTracks.length / TRACK_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageTracks = filteredTracks.slice((safePage - 1) * TRACK_PAGE_SIZE, safePage * TRACK_PAGE_SIZE);
+
   const missingTest = !!trackForm.prodSpaceId && !trackForm.testSpaceId && trackForm.requireTestPass;
-  const handleCreateTrack = async (e: React.FormEvent) => {
+
+  const handleSaveTrack = async (e: React.FormEvent) => {
     e.preventDefault();
     if (missingTest) return;
-    setBusyId('create-track');
+    setBusyId('save-track');
     setErrMsg('');
+    const payload = {
+      name: trackForm.name,
+      description: trackForm.description,
+      teamId: trackForm.teamId || undefined,
+      devSpaceId: trackForm.devSpaceId,
+      testSpaceId: trackForm.testSpaceId || undefined,
+      prodSpaceId: trackForm.prodSpaceId || undefined,
+      testOverlay: {
+        replicas: Number(trackForm.testReplicas) || undefined,
+        gatewayHost: trackForm.testGatewayHost.trim() || undefined,
+        vaultSecretMap: parseSecretMapText(trackForm.testSecretMap),
+      },
+      prodOverlay: {
+        replicas: Number(trackForm.prodReplicas) || undefined,
+        cpuLimit: trackForm.prodCpuLimit.trim() || undefined,
+        memoryLimit: trackForm.prodMemLimit.trim() || undefined,
+        gatewayHost: trackForm.prodGatewayHost.trim() || undefined,
+        registryPrefix: trackForm.prodRegistryPrefix.trim() || undefined,
+        vaultSecretMap: parseSecretMapText(trackForm.prodSecretMap),
+      },
+      requireTestPass: trackForm.requireTestPass,
+      autoFreezeProd: trackForm.autoFreezeProd,
+    };
     try {
-      await api.createReleaseTrack({
-        name: trackForm.name,
-        description: trackForm.description,
-        teamId: trackForm.teamId || undefined,
-        devSpaceId: trackForm.devSpaceId,
-        testSpaceId: trackForm.testSpaceId || undefined,
-        prodSpaceId: trackForm.prodSpaceId || undefined,
-        testOverlay: {
-          replicas: Number(trackForm.testReplicas) || undefined,
-          gatewayHost: trackForm.testGatewayHost.trim() || undefined,
-          vaultSecretMap: parseSecretMapText(trackForm.testSecretMap),
-        },
-        prodOverlay: {
-          replicas: Number(trackForm.prodReplicas) || undefined,
-          cpuLimit: trackForm.prodCpuLimit.trim() || undefined,
-          memoryLimit: trackForm.prodMemLimit.trim() || undefined,
-          gatewayHost: trackForm.prodGatewayHost.trim() || undefined,
-          registryPrefix: trackForm.prodRegistryPrefix.trim() || undefined,
-          vaultSecretMap: parseSecretMapText(trackForm.prodSecretMap),
-        },
-        requireTestPass: trackForm.requireTestPass,
-        autoFreezeProd: trackForm.autoFreezeProd,
-      });
+      if (editTrackId) {
+        await api.updateReleaseTrack(editTrackId, payload);
+        showToast(zh ? '已保存发布通道配置。' : 'Release track updated.');
+      } else {
+        await api.createReleaseTrack(payload);
+        showToast(zh ? '已创建发布通道。' : 'Release track created.');
+      }
       setShowTrackModal(false);
-      if (initialTrack) window.location.hash='#/releases';
+      setEditTrackId(null);
       onRefreshGlobal();
       await load();
-      showToast(zh ? '已创建发布通道。' : 'Release Track created');
     } catch (e: any) {
       setErrMsg(e.message);
     } finally {
@@ -196,9 +286,11 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
       setCutTrack(null);
       setCutForm({ version: '', notes: '' });
       await load();
-      showToast(zh
-        ? `已创建版本 ${rel.version}，包含 ${rel.resources?.length || 0} 项资源配置。`
-        : `Release ${rel.version} captured (${rel.resources?.length || 0} resources)`);
+      showToast(
+        zh
+          ? `已创建版本 ${rel.version}，包含 ${rel.resources?.length || 0} 项资源配置。`
+          : `Release ${rel.version} captured (${rel.resources?.length || 0} resources)`
+      );
     } catch (e: any) {
       setErrMsg(e.message);
     } finally {
@@ -210,34 +302,39 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     setBusyId(`diff-${rel.id}-${stage}`);
     try {
       const res = await api.diffRelease(rel.id, stage);
+      const tr = tracks.find((item) => item.id === rel.trackId);
+      const rawStageEnv = stage === 'prod' ? tr?.prodEnv || 'prod' : tr?.testEnv || 'test';
       setDiffModal({
         release: rel,
         stage,
+        stageLabel: formatEnvLabel(rawStageEnv, zh),
         targetSpaceName: res.targetSpaceName,
         targetNamespace: res.targetNamespace,
         clusterName: res.clusterName,
         diffs: res.diffs || [],
       });
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(e.message || (zh ? '未能获取变更差异。' : 'Could not load diff.'));
     } finally {
       setBusyId('');
     }
   };
 
-  const [reviewError,setReviewError]=useState('');
-  const reviewMessage=(error:unknown)=>{
-    const raw=error instanceof Error?error.message:'';
-    if(!zh)return raw || 'Unable to confirm the release. Check the test space.';
-    if(/not ready/.test(raw))return '工作负载或服务后端尚未就绪。请在测试空间查看镜像、事件与服务状态，再确认验收。';
-    if(/target changed|identity missing|configuration unavailable|identity is unavailable/.test(raw))return '测试目标已变化或缺少部署记录，请核对差异后重新部署到测试环境。';
-    if(/production review/.test(raw))return '请先处理进行中的生产审批，再部署到测试环境。';
-    if(/another test operation/.test(raw))return '该空间正在处理另一项测试操作，请稍后刷新。';
+  const reviewMessage = (error: unknown) => {
+    const raw = error instanceof Error ? error.message : '';
+    if (!zh) return raw || 'Unable to confirm the release. Check the test space.';
+    if (/not ready/.test(raw)) return '工作负载或服务后端尚未就绪。请在测试空间查看镜像、事件与服务状态，再确认验收。';
+    if (/target changed|identity missing|configuration unavailable|identity is unavailable/.test(raw)) return '测试目标已变化或缺少部署记录，请核对差异后重新部署到测试环境。';
+    if (/production review/.test(raw)) return '请先处理进行中的生产审批，再部署到测试环境。';
+    if (/another test operation/.test(raw)) return '该空间正在处理另一项测试操作，请稍后刷新。';
     return '测试操作未完成，请检查集群连接、空间状态与操作权限。';
   };
 
   const handlePromoteTest = async (rel: AppRelease) => {
-    if (rel.testStatus === 'verified' && !confirm(zh ? '该版本已通过测试验收。重新部署将清空验收记录，是否继续？' : 'This release is QA verified. Redeploying will clear sign-off. Continue?')) {
+    if (
+      rel.testStatus === 'verified' &&
+      !confirm(zh ? '该版本已通过测试验收。重新部署将清空验收记录，是否继续？' : 'This release is QA verified. Redeploying will clear sign-off. Continue?')
+    ) {
       return;
     }
     setReviewError('');
@@ -245,9 +342,11 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     try {
       const res = await api.promoteReleaseToTest(rel.id);
       await load();
-      showToast(zh
-        ? `已将版本 ${rel.version} 的 ${res.applied} 项资源配置下发到测试环境，请检查运行情况并验收。`
-        : `Applied ${res.applied} resources for ${rel.version} in Test. Verify the deployment before sign-off.`);
+      showToast(
+        zh
+          ? `已将版本 ${rel.version} 的 ${res.applied} 项资源配置下发到测试环境，请检查运行情况并验收。`
+          : `Applied ${res.applied} resources for ${rel.version} in Test. Verify the deployment before sign-off.`
+      );
     } catch (e: any) {
       setReviewError(reviewMessage(e));
     } finally {
@@ -271,15 +370,14 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
   const handlePromoteProd = async (rel: AppRelease) => {
     setBusyId(`prod-${rel.id}`);
+    setReviewError('');
     try {
-      const res = await api.promoteReleaseToProd(rel.id);
+      await api.promoteReleaseToProd(rel.id, `Request production rollout for ${rel.version}`);
       await load();
       onRefreshGlobal();
-      showToast(zh
-        ? `版本 ${rel.version} 的生产发布申请编号为 ${res.request.id}，请在审批中心查看进度。`
-        : `Production request ${res.request.id} for ${rel.version}. Check its status in Approvals.`);
+      showToast(zh ? `已提交 ${rel.version} 生产发布审批申请。` : `Submitted ${rel.version} for production approval.`);
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(e.message || (zh ? '提交生产发布申请失败。' : 'Failed to submit production request.'));
     } finally {
       setBusyId('');
     }
@@ -288,197 +386,455 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
   const handleExportHelm = async (tr: ReleaseTrack, rel: AppRelease, stage: 'dev' | 'test' | 'prod') => {
     setBusyId(`helm-${rel.id}`);
     try {
-      const safeName = tr.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-      const ver = rel.version.replace(/^v/, '');
-      await api.downloadReleaseHelm(rel.id, stage, `${safeName}-${ver}.tgz`);
-      showToast(zh ? `已导出 Helm 包 ${safeName}-${ver}.tgz` : `Exported standard Helm Chart: ${safeName}-${ver}.tgz`);
+      await api.downloadReleaseHelm(rel.id, stage, `${tr.name}-${rel.version}.tgz`);
+      showToast(zh ? `已导出 Helm v3 包：${tr.name}-${rel.version}.tgz` : `Exported Helm chart ${tr.name}-${rel.version}.tgz`);
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(e.message || (zh ? '导出 Helm 包失败。' : 'Export Helm failed.'));
     } finally {
       setBusyId('');
     }
   };
 
   const handleDeleteTrack = async (tr: ReleaseTrack) => {
-    if (!confirm(zh
-      ? `确认删除发布通道「${tr.name}」及其全部版本记录？此操作不可撤销。`
-      : `Delete release track "${tr.name}" and all of its release records? This cannot be undone.`)) return;
+    if (!confirm(zh ? `确认删除发布通道「${tr.name}」及其版本历史？` : `Delete release track "${tr.name}" and its version history?`)) return;
+    setBusyId(`del-${tr.id}`);
     try {
       await api.deleteReleaseTrack(tr.id);
-      if (initialTrack===tr.id) window.location.hash='#/releases';
+      if (initialTrack === tr.id) window.location.hash = '#/releases';
       onRefreshGlobal();
       await load();
+      showToast(zh ? `已删除发布通道「${tr.name}」。` : `Deleted track "${tr.name}".`);
     } catch (e: any) {
-      alert(e.message);
+      setReviewError(e.message || (zh ? '删除发布通道失败。' : 'Failed to delete track.'));
+    } finally {
+      setBusyId('');
     }
   };
+
+  const openTrackDetail = (trackId: string) => {
+    setReviewError('');
+    window.location.hash = '#/releases?track=' + encodeURIComponent(trackId);
+  };
+
+  const stageDotTone = (tone: string) =>
+    tone === 'good'
+      ? 'bg-emerald-500'
+      : tone === 'danger'
+        ? 'bg-rose-500'
+        : tone === 'attention'
+          ? 'bg-amber-500'
+          : 'bg-slate-300 dark:bg-zinc-600';
 
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
             <Rocket className="w-5 h-5 text-indigo-500" />
-            {t.releases.title}
+            {activeTrack ? (
+              <span className="flex items-center gap-2 flex-wrap">
+                <a href="#/releases" className="text-slate-400 hover:text-indigo-600 font-medium text-base inline-flex items-center gap-1">
+                  <ArrowLeft className="w-4 h-4" />
+                  {t.releases.title}
+                </a>
+                <span className="text-slate-300 dark:text-zinc-600">/</span>
+                <span>{activeTrack.name}</span>
+              </span>
+            ) : (
+              t.releases.title
+            )}
           </h1>
-          <p className="text-sm text-slate-600 dark:text-zinc-300 mt-0.5">{t.releases.subtitle}</p>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+            {text(
+              '团队管理员负责日常通道、切版本与测试验收；平台管理员负责绑定生产空间并最终放行上线（同时拥有全局兜底视角）。',
+              'Team admins manage tracks, cut versions, and verify tests. Platform admins bind production spaces and approve releases.'
+            )}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <button onClick={load} className="kb-btn-secondary">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             {t.common.refresh}
           </button>
-          <button
-            onClick={() => {
-              setErrMsg('');
-              openTrack();
-            }}
-            className="kb-btn-primary"
-          >
-            <Plus className="w-4 h-4" />
-            {t.releases.newTrack}
-          </button>
+          {!activeTrack && (
+            <button onClick={openCreateTrack} className="kb-btn-primary">
+              <Plus className="w-4 h-4" />
+              {t.releases.newTrack}
+            </button>
+          )}
         </div>
       </div>
 
-      {reviewError && <div role="alert" className="kb-card p-4 text-sm flex items-center justify-between gap-2 flex-wrap">
-        <p className="text-amber-800 dark:text-amber-200">{reviewError}</p>
-        <button className="kb-text-link" onClick={()=>setReviewError('')}>{t.common.close}</button>
-      </div>}
+      {reviewError && (
+        <div role="alert" className="kb-card p-3.5 text-sm flex items-center justify-between gap-2 flex-wrap border-amber-200 dark:border-amber-500/30">
+          <p className="text-amber-800 dark:text-amber-200">{reviewError}</p>
+          <button className="kb-text-link" onClick={() => setReviewError('')}>{t.common.close}</button>
+        </div>
+      )}
       {toast && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/30 text-xs font-medium text-emerald-800 dark:text-emerald-200">
           {toast}
         </div>
       )}
+      {trackError && (
+        <p className="kb-soft-message" role="alert">
+          {text('未能读取发布通道，请刷新重试。', 'Could not load tracks. Please refresh.')}
+        </p>
+      )}
 
-      {trackError && <p className="kb-soft-message" role="alert">{zh?'未能读取发布通道，请刷新重试。':'Could not load tracks. Please refresh.'}</p>}
-      {initialTrack && !loading && !trackError && <div className="kb-context-filter">
-        <span>{tracks.some(t => t.id === initialTrack)
-          ? (zh?'当前只显示所选通道。':'Showing the selected track.')
-          : (zh?'该通道已不存在或无权查看。':'This track is unavailable or outside your access.')}</span>
-        <a href="#/releases" className="kb-text-link">{zh?'查看全部通道':'Show all tracks'}</a>
-      </div>}
-      {tracks.length === 0 && !loading && !initialTrack && !trackError ? (
+      {/* DETAIL VIEW (single selected track) */}
+      {initialTrack && !loading && !trackError && !activeTrack ? (
+        <div className="kb-card p-8 text-center space-y-3">
+          <p className="text-sm text-slate-600 dark:text-zinc-300">
+            {text('该发布通道已不存在或不在当前访问范围内。', 'This track is unavailable or outside your access.')}
+          </p>
+          <a href="#/releases" className="kb-btn-secondary inline-flex">
+            <ArrowLeft className="w-3.5 h-3.5" />
+            {text('返回发布通道列表', 'Back to tracks')}
+          </a>
+        </div>
+      ) : activeTrack ? (
+        <section className="kb-card kb-track-card">
+          <div>
+            <div className="kb-track-header">
+              <div>
+                <div className="flex items-center flex-wrap gap-2">
+                  <GitBranch className="w-4 h-4 text-indigo-500" />
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">{activeTrack.name}</h2>
+                  {activeTrack.teamName && (
+                    <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                      {teamDisplayName(activeTrack.teamName, activeTrack.teamId)}
+                    </span>
+                  )}
+                  {activeTrack.prodFrozen && (
+                    <span className="kb-protected-label">
+                      <Lock className="w-3 h-3" />
+                      {t.releases.frozenBadge}
+                    </span>
+                  )}
+                </div>
+                {activeTrack.description && (
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{activeTrack.description}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button onClick={() => openEditTrack(activeTrack)} className="kb-btn-secondary py-1.5 px-3 text-xs">
+                  <Pencil className="w-3.5 h-3.5" />
+                  {text('编辑通道', 'Edit track')}
+                </button>
+                <button
+                  onClick={() => {
+                    setErrMsg('');
+                    setCutTrack(activeTrack);
+                    setCutForm({ version: `v1.0.${(activeTrack.releases || []).length}`, notes: '' });
+                  }}
+                  className="kb-btn-primary py-1.5 px-3 text-xs"
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  {t.releases.cutRelease}
+                </button>
+                <button
+                  disabled={!canExecute && !!activeTrack.prodSpaceId}
+                  title={!canExecute && !!activeTrack.prodSpaceId ? text('含生产空间的通道仅平台管理员可删除', 'Only platform admins can delete tracks linked to production') : t.common.delete}
+                  aria-label={t.common.delete}
+                  onClick={() => handleDeleteTrack(activeTrack)}
+                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <ReleaseHistory
+              track={activeTrack}
+              canExecute={canExecute}
+              production={spaces.find((sp) => sp.id === activeTrack.prodSpaceId)}
+              busy={!!busyId}
+              onDiff={handleOpenDiff}
+              onDeploy={handlePromoteTest}
+              onVerify={handleVerifyTest}
+              onRequest={handlePromoteProd}
+              onRestore={(space, release) => setRestore({ space, release })}
+              onExport={(rel) => handleExportHelm(activeTrack, rel, 'prod')}
+            />
+          </div>
+        </section>
+      ) : tracks.length === 0 && !loading && !trackError ? (
         <div className="kb-card p-10 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
             <GitBranch className="w-6 h-6" />
           </div>
           <div className="text-base font-semibold text-slate-900 dark:text-white">{t.releases.noTracks}</div>
           <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">{t.releases.noTracksDesc}</p>
-          <button onClick={openTrack} className="kb-btn-primary mx-auto mt-2">
+          <button onClick={openCreateTrack} className="kb-btn-primary mx-auto mt-2">
             <Plus className="w-4 h-4" />
             {t.releases.newTrack}
           </button>
         </div>
       ) : (
-        <div className="space-y-6">
-          {tracks.filter(tr => !initialTrack || tr.id === initialTrack).map((tr) => {
-            const rels = tr.releases || [];
+        /* MASTER LIST VIEW (scales cleanly to dozens/hundreds of projects) */
+        <section className="kb-card overflow-hidden">
+          <div className="p-4 border-b border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {([
+                ['all', text(`全部 (${tracks.length})`, `All (${tracks.length})`)],
+                ['review', text('待验收 / 审批中', 'Pending')],
+                ['live', text('已上线', 'Live')],
+                ['issue', text('有异常', 'Issues')],
+              ] as [TrackFilter, string][]).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => { setStatusFilter(key); setPage(1); }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    statusFilter === key
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
-            return (
-              <section key={tr.id} className="kb-card kb-track-card">
-                <div>
-                  {/* Track Header */}
-                  <div className="kb-track-header">
-                    <div>
-                      <div className="flex items-center flex-wrap gap-2">
-                        <GitBranch className="w-4 h-4 text-indigo-500" />
-                        <h2 className="text-base font-bold text-slate-900 dark:text-white">{tr.name}</h2>
-                        {tr.teamName && (
-                          <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                            {teamDisplayName(tr.teamName, tr.teamId)}
-                          </span>
-                        )}
-                        {tr.prodFrozen && (
-                          <span className="kb-protected-label">
-                            <Lock className="w-3 h-3" />
-                            {t.releases.frozenBadge}
-                          </span>
-                        )}
-                      </div>
-                      {tr.description && (
-                        <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{tr.description}</p>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => {
-                          setErrMsg('');
-                          setCutTrack(tr);
-                          setCutForm({ version: `v1.0.${rels.length}`, notes: '' });
-                        }}
-                        className="kb-btn-primary py-1.5 px-3 text-xs"
-                      >
-                        <Package className="w-3.5 h-3.5" />
-                        {t.releases.cutRelease}
-                      </button>
-                      <button
-                        disabled={!canExecute && !!tr.prodSpaceId} aria-label={t.common.delete} onClick={() => handleDeleteTrack(tr)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
-                        title={t.common.delete}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              {(canExecute || teams.length > 1) && (
+                <select
+                  aria-label={t.spaces.filterTeam}
+                  value={teamFilter}
+                  onChange={(e) => { setTeamFilter(e.target.value); setPage(1); }}
+                  className="kb-input w-full sm:w-36 py-1.5 text-xs"
+                >
+                  <option value="">{text('全部团队', 'All teams')}</option>
+                  {teams.map((tm) => (
+                    <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
+                  ))}
+                </select>
+              )}
+              <div className="relative flex-1 sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                  placeholder={text('搜索通道或项目空间…', 'Search tracks or spaces…')}
+                  className="kb-input pl-8 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+          </div>
 
-                  <ReleaseHistory track={tr} canExecute={canExecute} production={spaces.find(sp=>sp.id===tr.prodSpaceId)}
-                    busy={!!busyId} onDiff={handleOpenDiff} onDeploy={handlePromoteTest} onVerify={handleVerifyTest}
-                    onRequest={handlePromoteProd} onRestore={(space,release)=>setRestore({space,release})}
-                    onExport={rel=>handleExportHelm(tr,rel,'prod')}/>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50/80 dark:bg-zinc-900/60 text-xs text-slate-500 dark:text-zinc-400 text-left border-b border-slate-200/70 dark:border-white/10">
+                <tr>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('发布通道', 'Track')}</th>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('团队', 'Team')}</th>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('线上版本', 'Live')}</th>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('环境状态', 'Stages')}</th>
+                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('版本数', 'Versions')}</th>
+                  <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">{text('操作', 'Action')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                {loading && !tracks.length ? (
+                  <tr><td colSpan={6} className="py-10 text-center text-xs text-slate-400">{t.common.loading}</td></tr>
+                ) : pageTracks.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+                      {text('没有匹配的发布通道。', 'No matching release tracks.')}{' '}
+                      <button type="button" className="kb-text-link" onClick={() => { setSearch(''); setTeamFilter(''); setStatusFilter('all'); }}>
+                        {text('清空筛选', 'Reset filters')}
+                      </button>
+                    </td>
+                  </tr>
+                ) : (
+                  pageTracks.map((tr) => {
+                    const rels = tr.releases || [];
+                    const latest = rels[0];
+                    const st = trackSummaryState(tr);
+                    const devSt = stageStatus('dev', tr, latest, zh);
+                    const testSt = tr.testSpaceId ? stageStatus('test', tr, latest, zh) : null;
+                    const prodSt = tr.prodSpaceId ? stageStatus('prod', tr, latest, zh) : null;
+                    return (
+                      <tr
+                        key={tr.id}
+                        className="hover:bg-slate-50/80 dark:hover:bg-white/[0.025] cursor-pointer"
+                        onClick={() => openTrackDetail(tr.id)}
+                      >
+                        <td className="py-3.5 px-4 min-w-[200px]">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />
+                            <span className="font-semibold text-slate-900 dark:text-white">{tr.name}</span>
+                            {st.hasApproval && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                                {text('审批中', 'Pending')}
+                              </span>
+                            )}
+                            {!st.hasApproval && st.hasVerify && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300">
+                                {text('待验收', 'Sign-off')}
+                              </span>
+                            )}
+                            {st.hasIssue && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300">
+                                {text('异常', 'Issue')}
+                              </span>
+                            )}
+                          </div>
+                          {tr.description && (
+                            <p className="text-xs text-slate-500 dark:text-zinc-400 truncate max-w-xs mt-0.5">{tr.description}</p>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+                          {teamDisplayName(tr.teamName, tr.teamId)}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          {st.liveVersion ? (
+                            <span className="kb-mono px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                              {st.liveVersion}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-zinc-300">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={`w-2 h-2 rounded-full ${stageDotTone(devSt.tone)}`} />
+                              {formatEnvLabel(tr.devEnv || 'dev', zh)}
+                            </span>
+                            {testSt && (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className={`w-2 h-2 rounded-full ${stageDotTone(testSt.tone)}`} />
+                                {formatEnvLabel(tr.testEnv || 'test', zh)}
+                              </span>
+                            )}
+                            {prodSt && (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className={`w-2 h-2 rounded-full ${stageDotTone(prodSt.tone)}`} />
+                                {formatEnvLabel(tr.prodEnv || 'prod', zh)}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs kb-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                          {rels.length}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openTrackDetail(tr.id)}
+                              className="kb-btn-secondary py-1 px-2.5 text-xs"
+                            >
+                              {text('管理版本', 'Open')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditTrack(tr)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 cursor-pointer"
+                              aria-label={text('编辑通道', 'Edit track')}
+                              title={text('编辑通道', 'Edit track')}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200/70 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+              <span>{text(`共 ${filteredTracks.length} 个通道 · 第 ${safePage} / ${totalPages} 页`, `${filteredTracks.length} tracks · Page ${safePage}/${totalPages}`)}</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} /> {text('上一页', 'Prev')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
+                >
+                  {text('下一页', 'Next')} <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
-      {/* Create Release Track Modal */}
-       {restore && <ProductionReview space={restore.space} canExecute={canExecute}
-        change={{action:'restore',snapshotId:restore.release.prodPreSnapshotId!,releaseId:restore.release.id}}
-        onClose={()=>setRestore(undefined)}
-        onDone={requested=>{setRestore(undefined);load();onRefreshGlobal();showToast(requested?(zh?'已提交恢复申请':'Request submitted'):(zh?'配置已下发，请到生产应用验证实际状态。':'Configuration applied. Verify the service in Production.'));}} />}
+      {/* Restore Modal */}
+      {restore && (
+        <ProductionReview
+          space={restore.space}
+          canExecute={canExecute}
+          change={{ action: 'restore', snapshotId: restore.release.prodPreSnapshotId!, releaseId: restore.release.id }}
+          onClose={() => setRestore(undefined)}
+          onDone={async (requested) => {
+            setRestore(undefined);
+            await load();
+            onRefreshGlobal();
+            showToast(requested ? text('已提交配置恢复申请。', 'Restore request submitted.') : text('配置恢复已下发。', 'Restore applied.'));
+          }}
+        />
+      )}
+
+      {/* Create / Edit Release Track Modal */}
       {showTrackModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="kb-card max-w-2xl w-full p-6 space-y-4 my-8 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowTrackModal(false)}>
+          <div className="kb-card max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">{t.releases.newTrack}</h3>
-              <button onClick={() => setShowTrackModal(false)} aria-label={t.common.close} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {editTrackId ? text('编辑发布通道', 'Edit Release Track') : t.releases.newTrack}
+              </h3>
+              <button onClick={() => setShowTrackModal(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
-            <form onSubmit={handleCreateTrack} className="space-y-4">
+            <form onSubmit={handleSaveTrack} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="kb-label">{zh ? '发布通道名称 *' : 'Track Name *'}</label>
+                  <label className="kb-label">{text('发布通道名称 *', 'Track Name *')}</label>
                   <input
                     required
-                    placeholder={zh ? '例如 order-app' : 'e.g. order-app'}
+                    placeholder={text('例如 order-app', 'e.g. order-app')}
                     value={trackForm.name}
                     onChange={(e) => setTrackForm({ ...trackForm, name: e.target.value })}
                     className="kb-input"
                   />
                 </div>
                 <div>
-                  <label className="kb-label">{zh ? '所属团队' : 'Team'}</label>
+                  <label className="kb-label">{text('所属团队', 'Team')}</label>
                   <select
-                    aria-label={zh?'所属团队':'Team'} value={trackForm.teamId}
+                    disabled={!!editTrackId}
+                    aria-label={text('所属团队', 'Team')}
+                    value={trackForm.teamId}
                     onChange={(e) => setTrackForm({ ...trackForm, teamId: e.target.value, devSpaceId: '', testSpaceId: '', prodSpaceId: '' })}
-                    className="kb-input"
+                    className="kb-input disabled:opacity-60"
                   >
                     {teams.map((tm) => (
-                      <option key={tm.id} value={tm.id}>
-                        {teamDisplayName(tm.name, tm.id)}
-                      </option>
+                      <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
                     ))}
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="kb-label">{zh ? '用途说明（可选）' : 'Description'}</label>
+                <label className="kb-label">{text('用途说明（可选）', 'Description')}</label>
                 <input
                   value={trackForm.description}
                   onChange={(e) => setTrackForm({ ...trackForm, description: e.target.value })}
@@ -488,14 +844,15 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="kb-label">{zh ? '开发空间 *' : 'Dev Space *'}</label>
+                  <label className="kb-label">{text('开发空间 *', 'Dev Space *')}</label>
                   <select
                     required
-                    aria-label={zh?'开发空间':'Dev Space'} value={trackForm.devSpaceId}
+                    aria-label={text('开发空间', 'Dev Space')}
+                    value={trackForm.devSpaceId}
                     onChange={(e) => setTrackForm({ ...trackForm, devSpaceId: e.target.value })}
                     className="kb-input"
                   >
-                    <option value="">{zh ? '请选择开发空间' : '-- Select Dev --'}</option>
+                    <option value="">{text('请选择开发空间', '-- Select Dev --')}</option>
                     {eligibleFor('dev').map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
@@ -504,13 +861,14 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   </select>
                 </div>
                 <div>
-                  <label className="kb-label">{zh ? '测试空间' : 'Test Space'}</label>
+                  <label className="kb-label">{text('测试空间', 'Test Space')}</label>
                   <select
-                    aria-label={zh?'测试空间':'Test Space'} value={trackForm.testSpaceId}
+                    aria-label={text('测试空间', 'Test Space')}
+                    value={trackForm.testSpaceId}
                     onChange={(e) => setTrackForm({ ...trackForm, testSpaceId: e.target.value })}
                     className="kb-input"
                   >
-                    <option value="">{zh ? '可选' : '-- Optional --'}</option>
+                    <option value="">{text('可选（留空则为两段直通）', '-- Optional (2-stage) --')}</option>
                     {eligibleFor('test').map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
@@ -519,15 +877,16 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   </select>
                 </div>
                 <div>
-                  <label className="kb-label">{zh ? '生产空间' : 'Prod Space'}</label>
+                  <label className="kb-label">{text('生产空间', 'Prod Space')}</label>
                   <select
                     disabled={!canExecute}
-                    title={!canExecute ? (zh ? '仅平台管理员可绑定生产空间' : 'Only platform admins can bind a production space') : undefined}
-                    aria-label={zh?'生产空间':'Prod Space'} value={trackForm.prodSpaceId}
+                    title={!canExecute ? text('仅平台管理员可绑定生产空间', 'Only platform admins can bind a production space') : undefined}
+                    aria-label={text('生产空间', 'Prod Space')}
+                    value={trackForm.prodSpaceId}
                     onChange={(e) => setTrackForm({ ...trackForm, prodSpaceId: e.target.value })}
                     className="kb-input disabled:opacity-60"
                   >
-                    <option value="">{zh ? (canExecute ? '可选' : '需平台管理员绑定') : (canExecute ? '-- Optional --' : '-- Admin only --')}</option>
+                    <option value="">{canExecute ? text('可选', '-- Optional --') : text('需平台管理员绑定', '-- Admin only --')}</option>
                     {eligibleFor('prod').map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} · {s.clusterName || s.clusterId} ({formatEnvLabel(s.environment || s.clusterEnv || s.namespace, zh)})
@@ -536,152 +895,82 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   </select>
                 </div>
               </div>
-              {eligibleFor('dev').length === 0 && (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    {zh
-                      ? '当前所选团队还没有可用的开发空间。请先去「我的工作空间」领取或到「项目空间」创建一个开发空间。'
-                      : 'This team has no eligible dev spaces yet. Claim or create a dev space first.'}
-                  </span>
-                  <div className="flex gap-2">
-                    <a href="#/portal" onClick={() => setShowTrackModal(false)} className="underline font-medium">
-                      {zh ? '去我的工作空间' : 'My Workspace'}
-                    </a>
-                    <a href="#/spaces" onClick={() => setShowTrackModal(false)} className="underline font-medium">
-                      {zh ? '去新建空间' : 'New Space'}
-                    </a>
-                  </div>
-                </div>
+
+              {missingTest && (
+                <p role="alert" className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/10 p-2.5 rounded-xl">
+                  {text('已勾选「生产发布前必须通过测试验收」，请选择测试空间或取消勾选。', 'Select a test space or uncheck required verification.')}
+                </p>
               )}
-              <p className="text-xs text-slate-600 dark:text-zinc-300">{zh?'提示：开发 / 测试 / 生产需分别选择同团队的不同空间。绑定生产空间后，平台会立刻禁止 AI 直接写入该空间，并停用定时休眠。':'Each stage requires a different space in this team. Production binding restricts tool writes and disables auto-sleep.'}</p>
 
-
-              {missingTest && <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">{zh?'已要求验收，请选择测试空间。':'Select a test space for required verification.'}</p>}
               {trackForm.testSpaceId && (
-
-              <div className="p-3.5 rounded-xl bg-cyan-50/40 dark:bg-cyan-500/5 border border-cyan-200/60 dark:border-cyan-500/20 space-y-2.5">
-                <div className="text-xs font-bold text-cyan-800 dark:text-cyan-300">{zh ? '测试环境配置' : 'Test Environment Overlay'}</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="kb-label">{zh ? '测试副本数' : 'Test Replicas'}</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={trackForm.testReplicas}
-                      onChange={(e) => setTrackForm({ ...trackForm, testReplicas: Number(e.target.value) })}
-                      className="kb-input"
-                    />
+                <div className="p-3.5 rounded-xl bg-cyan-50/40 dark:bg-cyan-500/5 border border-cyan-200/60 dark:border-cyan-500/20 space-y-2.5">
+                  <div className="text-xs font-bold text-cyan-800 dark:text-cyan-300">{text('测试环境覆盖规则', 'Test Environment Overlay')}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="kb-label">{text('测试副本数', 'Test Replicas')}</label>
+                      <input type="number" min={1} value={trackForm.testReplicas} onChange={(e) => setTrackForm({ ...trackForm, testReplicas: Number(e.target.value) })} className="kb-input" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{text('测试访问域名', 'Test Gateway Host')}</label>
+                      <input placeholder="order-test.example.local" value={trackForm.testGatewayHost} onChange={(e) => setTrackForm({ ...trackForm, testGatewayHost: e.target.value })} className="kb-input" />
+                    </div>
                   </div>
                   <div>
-                    <label className="kb-label">{zh ? '测试访问域名' : 'Test Gateway Host'}</label>
-                    <input
-                      placeholder="order-test.203.0.113.10.nip.io"
-                      value={trackForm.testGatewayHost}
-                      onChange={(e) => setTrackForm({ ...trackForm, testGatewayHost: e.target.value })}
-                      className="kb-input"
-                    />
+                    <label className="kb-label">{text('测试环境密钥映射（开发密钥名=测试密钥名，每行一组）', 'Test Vault Secret Mapping (devSecret=testSecret)')}</label>
+                    <textarea rows={2} placeholder="dev-llm-keys=test-llm-keys" value={trackForm.testSecretMap} onChange={(e) => setTrackForm({ ...trackForm, testSecretMap: e.target.value })} className="kb-input kb-mono text-xs" />
                   </div>
                 </div>
-                <div>
-                  <label className="kb-label">{zh ? '测试环境密钥引用（开发密钥名=测试密钥名，每行一组）' : 'Test Vault Secret Mapping (devSecret=testSecret, one per line)'}</label>
-                  <textarea
-                    rows={2}
-                    placeholder="dev-llm-keys=test-llm-keys"
-                    value={trackForm.testSecretMap}
-                    onChange={(e) => setTrackForm({ ...trackForm, testSecretMap: e.target.value })}
-                    className="kb-input kb-mono text-xs"
-                  />
-                </div>
-              </div>
               )}
+
               {trackForm.prodSpaceId && (
                 <div className="p-3.5 rounded-xl bg-rose-50/40 dark:bg-rose-500/5 border border-rose-200/60 dark:border-rose-500/20 space-y-2.5">
-                <div className="text-xs font-bold text-rose-800 dark:text-rose-300">{zh ? '生产环境配置' : 'Prod Environment Overlay (Secret Isolation)'}</div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="kb-label">{zh ? '生产副本数' : 'Prod Replicas'}</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={trackForm.prodReplicas}
-                      onChange={(e) => setTrackForm({ ...trackForm, prodReplicas: Number(e.target.value) })}
-                      className="kb-input"
-                    />
+                  <div className="text-xs font-bold text-rose-800 dark:text-rose-300">{text('生产环境覆盖规则', 'Prod Environment Overlay')}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="kb-label">{text('生产副本数', 'Prod Replicas')}</label>
+                      <input type="number" min={1} value={trackForm.prodReplicas} onChange={(e) => setTrackForm({ ...trackForm, prodReplicas: Number(e.target.value) })} className="kb-input" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{text('容器 CPU 上限', 'CPU Limit')}</label>
+                      <input value={trackForm.prodCpuLimit} onChange={(e) => setTrackForm({ ...trackForm, prodCpuLimit: e.target.value })} className="kb-input" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{text('容器内存上限', 'Memory Limit')}</label>
+                      <input value={trackForm.prodMemLimit} onChange={(e) => setTrackForm({ ...trackForm, prodMemLimit: e.target.value })} className="kb-input" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="kb-label">{text('生产访问域名', 'Prod Gateway Host')}</label>
+                      <input placeholder="order.example.com" value={trackForm.prodGatewayHost} onChange={(e) => setTrackForm({ ...trackForm, prodGatewayHost: e.target.value })} className="kb-input" />
+                    </div>
+                    <div>
+                      <label className="kb-label">{text('生产镜像仓库前缀（可选）', 'Prod Registry Prefix (optional)')}</label>
+                      <input placeholder="harbor.corp.local/prod" value={trackForm.prodRegistryPrefix} onChange={(e) => setTrackForm({ ...trackForm, prodRegistryPrefix: e.target.value })} className="kb-input" />
+                    </div>
                   </div>
                   <div>
-                    <label className="kb-label">{zh ? '每个容器的 CPU 上限' : 'CPU Limit'}</label>
-                    <input
-                      value={trackForm.prodCpuLimit}
-                      onChange={(e) => setTrackForm({ ...trackForm, prodCpuLimit: e.target.value })}
-                      className="kb-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="kb-label">{zh ? '每个容器的内存上限' : 'Memory Limit'}</label>
-                    <input
-                      value={trackForm.prodMemLimit}
-                      onChange={(e) => setTrackForm({ ...trackForm, prodMemLimit: e.target.value })}
-                      className="kb-input"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="kb-label">{zh ? '生产访问域名' : 'Prod Gateway Host'}</label>
-                    <input
-                      placeholder="order-prod.203.0.113.10.nip.io"
-                      value={trackForm.prodGatewayHost}
-                      onChange={(e) => setTrackForm({ ...trackForm, prodGatewayHost: e.target.value })}
-                      className="kb-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="kb-label">{zh ? '生产镜像仓库前缀（可选）' : 'Prod Registry Prefix (optional)'}</label>
-                    <input
-                      placeholder="harbor.corp.local/prod"
-                      value={trackForm.prodRegistryPrefix}
-                      onChange={(e) => setTrackForm({ ...trackForm, prodRegistryPrefix: e.target.value })}
-                      className="kb-input"
-                    />
+                    <label className="kb-label">{text('生产环境密钥映射（开发密钥名=生产密钥名，每行一组）', 'Prod Vault Secret Mapping (devSecret=prodSecret)')}</label>
+                    <textarea rows={2} placeholder="dev-llm-keys=prod-llm-keys" value={trackForm.prodSecretMap} onChange={(e) => setTrackForm({ ...trackForm, prodSecretMap: e.target.value })} className="kb-input kb-mono text-xs" />
                   </div>
                 </div>
-                <div>
-                  <label className="kb-label">{zh ? '生产环境密钥引用（开发密钥名=生产密钥名，每行一组）' : 'Prod Vault Secret Mapping (devSecret=prodSecret, one per line)'}</label>
-                  <textarea
-                    rows={2}
-                    placeholder="dev-llm-keys=prod-llm-keys"
-                    value={trackForm.prodSecretMap}
-                    onChange={(e) => setTrackForm({ ...trackForm, prodSecretMap: e.target.value })}
-                    className="kb-input kb-mono text-xs"
-                  />
-                </div>
-              </div>
               )}
-              <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
+
+              <div className="flex flex-col gap-2 text-xs text-slate-700 dark:text-zinc-300">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={trackForm.requireTestPass}
-                    onChange={(e) => setTrackForm({ ...trackForm, requireTestPass: e.target.checked })}
-                  />
-                  {zh ? '生产发布前必须通过测试验收' : 'Require verification when a test space is configured'}
+                  <input type="checkbox" checked={trackForm.requireTestPass} onChange={(e) => setTrackForm({ ...trackForm, requireTestPass: e.target.checked })} />
+                  {text('生产发布前必须通过测试验收', 'Require verification when a test space is configured')}
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={trackForm.autoFreezeProd}
-                    onChange={(e) => setTrackForm({ ...trackForm, autoFreezeProd: e.target.checked })}
-                  />
-                  {zh ? '即使以后删除或解绑发布通道，仍继续禁止 AI 直接修改该生产空间（推荐）' : 'Keep blocking direct AI writes to the production space even after unbinding this track (recommended)'}
+                  <input type="checkbox" checked={trackForm.autoFreezeProd} onChange={(e) => setTrackForm({ ...trackForm, autoFreezeProd: e.target.checked })} />
+                  {text('解绑或删除通道后仍继续禁止 AI 直写生产空间（推荐）', 'Keep blocking direct AI writes to prod even after unbinding (recommended)')}
                 </label>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowTrackModal(false)} className="kb-btn-secondary">
-                  {t.common.cancel}
-                </button>
-                <button type="submit" disabled={!trackForm.devSpaceId || !trackForm.teamId || missingTest || busyId === 'create-track'} className="kb-btn-primary">
-                  {t.common.create}
+                <button type="button" onClick={() => setShowTrackModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={!trackForm.devSpaceId || !trackForm.teamId || missingTest || busyId === 'save-track'} className="kb-btn-primary">
+                  {editTrackId ? t.common.save : t.common.create}
                 </button>
               </div>
             </form>
@@ -691,8 +980,8 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
       {/* Cut Release Modal */}
       {cutTrack && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="kb-card max-w-md w-full p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setCutTrack(null)}>
+          <div className="kb-card max-w-md w-full p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {t.releases.cutRelease} · {cutTrack.name}
@@ -704,144 +993,29 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 p-2.5 rounded-xl">{errMsg}</div>}
             <form onSubmit={handleCutRelease} className="space-y-3">
               <div>
-                <label className="kb-label">{zh ? '版本号' : 'Version Tag'}</label>
-                <input
-                  required
-                  placeholder="v1.0.0"
-                  value={cutForm.version}
-                  onChange={(e) => setCutForm({ ...cutForm, version: e.target.value })}
-                  className="kb-input kb-mono"
-                />
+                <label className="kb-label">{text('版本号', 'Version Tag')}</label>
+                <input required placeholder="v1.0.0" value={cutForm.version} onChange={(e) => setCutForm({ ...cutForm, version: e.target.value })} className="kb-input kb-mono" />
               </div>
               <div>
-                <label className="kb-label">{zh ? '发布说明' : 'Release Notes'}</label>
-                <textarea
-                  rows={3}
-                  placeholder={zh ? '说明本次发布的变更和影响' : 'What changed in this release?'}
-                  value={cutForm.notes}
-                  onChange={(e) => setCutForm({ ...cutForm, notes: e.target.value })}
-                  className="kb-input"
-                />
+                <label className="kb-label">{text('发布说明', 'Release Notes')}</label>
+                <textarea rows={3} placeholder={text('说明本次发布的变更和影响', 'What changed in this release?')} value={cutForm.notes} onChange={(e) => setCutForm({ ...cutForm, notes: e.target.value })} className="kb-input" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setCutTrack(null)} className="kb-btn-secondary">
-                  {t.common.cancel}
-                </button>
-                <button type="submit" disabled={busyId === 'cut'} className="kb-btn-primary">
-                  {t.releases.cutRelease}
-                </button>
+                <button type="button" onClick={() => setCutTrack(null)} className="kb-btn-secondary">{t.common.cancel}</button>
+                <button type="submit" disabled={busyId === 'cut'} className="kb-btn-primary">{t.releases.cutRelease}</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Manifest Diff Modal */}
+      {/* IDE-style Split-Pane Diff Modal */}
       {diffModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="kb-card max-w-4xl w-full p-6 space-y-4 max-h-[88vh] flex flex-col">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {zh ? '资源配置变更' : 'Manifest Diff'} · {diffModal.release.version} →{' '}
-                  {zh ? (diffModal.stage === 'prod' ? '生产环境' : '测试环境') : diffModal.stage.toUpperCase()}{' '}
-                  ({diffModal.targetSpaceName} / ns/{diffModal.targetNamespace})
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  {zh ? '目标集群' : 'Cluster:'} {diffModal.clusterName}
-                </p>
-              </div>
-              <button onClick={() => setDiffModal(null)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/80 dark:border-white/10 rounded-xl px-3 py-2">
-              {(['create', 'update', 'retain', 'unchanged'] as const).map((act) => {
-                const count = diffModal.diffs.filter((item) => item.action === act).length;
-                if (count === 0) return null;
-                const cls =
-                  act === 'create'
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                    : act === 'update'
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                    : act === 'retain'
-                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
-                    : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300';
-                const lbl = zh
-                  ? { create: '新增', update: '更新', retain: '保留现有', unchanged: '不变' }[act]
-                  : act;
-                return (
-                  <span key={act} className={`px-2 py-0.5 rounded-full font-semibold ${cls}`}>
-                    {lbl} {count}
-                  </span>
-                );
-              })}
-              <span className="text-slate-500 dark:text-zinc-400">
-                {zh
-                  ? '已存在的存储卷（PVC）与卷内数据本次发布不会修改，展开详情可核对 YAML。'
-                  : 'Existing PVCs and volume data are retained unchanged during release. Expand items to inspect YAML.'}
-              </span>
-            </div>
-            <div className="overflow-y-auto space-y-3 flex-1 pr-1">
-              {diffModal.diffs.map((d) => (
-                <div key={d.resource} className="rounded-xl border border-slate-200 dark:border-white/10 p-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="kb-mono text-xs font-bold text-slate-900 dark:text-white">{d.resource}</span>
-                    <span
-                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-full ${
-                        d.action === 'create'
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                          : d.action === 'update'
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                          : d.action === 'retain'
-                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
-                          : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
-                      }`}
-                    >
-                      {zh
-                        ? { create: '新增', update: '更新', retain: '保留现有 · 不修改', unchanged: '不变' }[d.action] || d.action
-                        : d.action === 'retain' ? 'RETAINED · UNCHANGED' : d.action.toUpperCase()} ·{' '}
-                      {zh
-                        ? d.summary
-                            .replace(/^New resource will be created in (.+)$/, '将在命名空间 $1 中创建')
-                            .replace(/^Migration Job will run as a new timestamped Job in (.+)$/, '迁移 Job 将在 $1 中以新时间戳名称重新执行')
-                            .replace(/^Existing PVC will be retained unchanged \(volume data preserved\)$/, '目标空间已存在同名存储卷，保留原数据且不修改')
-                            .replace(/^Exists in (.+) and is not in this release \(kept untouched\)$/, '存在于 $1 但不在本次发布中（保持原样）')
-                            .replace(/^No spec changes detected$/, '未检测到配置变化')
-                            .replace(/^\+(\d+) \/ -(\d+) lines modified$/, '新增 $1 行，删除 $2 行')
-                        : d.summary}
-                    </span>
-                  </div>
-                  {(d.beforeYaml || d.afterYaml) && (
-                    <details open={d.action === 'create' || d.action === 'update'}>
-                      <summary className="text-[11px] text-slate-500 dark:text-zinc-400 cursor-pointer select-none hover:text-indigo-600">
-                        {zh ? '展开查看配置 YAML（对比当前线上与目标版本）' : 'Inspect manifest YAML (current vs target)'}
-                      </summary>
-                      <div className={`mt-2 grid gap-2 ${d.beforeYaml && d.afterYaml && d.action === 'update' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
-                        {d.beforeYaml && (
-                          <div>
-                            <div className="text-[10px] font-semibold text-slate-500 mb-1">{zh ? '当前线上 YAML' : 'Current live YAML'}</div>
-                            <pre className="text-[11px] kb-mono bg-slate-900 text-slate-200 p-3 rounded-lg overflow-x-auto max-h-56">
-                              {d.beforeYaml}
-                            </pre>
-                          </div>
-                        )}
-                        {d.afterYaml && (
-                          <div>
-                            <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mb-1">{zh ? '目标版本 YAML' : 'Incoming release YAML'}</div>
-                            <pre className="text-[11px] kb-mono bg-slate-950 text-slate-100 p-3 rounded-lg overflow-x-auto max-h-56">
-                              {d.afterYaml}
-                            </pre>
-                          </div>
-                        )}
-                      </div>
-                    </details>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ReleaseDiffModal
+          {...diffModal}
+          zh={zh}
+          onClose={() => setDiffModal(null)}
+        />
       )}
     </div>
   );
