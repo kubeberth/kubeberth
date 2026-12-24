@@ -1937,30 +1937,11 @@ export const SpacesView: React.FC<Props> = ({
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">{t.spaces.title}</h1>
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.spaces.subtitle}</p>
         </div>
-        {listTab === 'spaces' && (
-          <div className="flex flex-wrap items-center gap-2">
-            {(canExecute || teams.length > 1) && (
-              <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => { setTeamFilter(e.target.value); setSpacePage(1); }} className="kb-input w-40 py-1.5 text-xs">
-                <option value="">{t.spaces.filterTeam}: {t.common.all}</option>
-                {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
-              </select>
-            )}
-            {spaces.length > 0 && (
-              <select aria-label={zh ? '环境筛选' : 'Filter environment'} value={envFilter} onChange={(e) => { setEnvFilter(e.target.value); setSpacePage(1); }} className="kb-input w-36 py-1.5 text-xs">
-                <option value="">{zh ? '全部环境' : 'All environments'}</option>
-                <option value="__prod__">{zh ? '受生产保护' : 'Protected prod'}</option>
-                {availableEnvs.map((ev) => (
-                  <option key={ev} value={ev}>{formatEnvLabel(ev, zh)}</option>
-                ))}
-              </select>
-            )}
-            {spaces.length > 0 && (
-              <button onClick={openCreate} className="kb-btn-primary">
-                <Plus className="w-4 h-4" />
-                {t.spaces.createBtn}
-              </button>
-            )}
-          </div>
+        {listTab === 'spaces' && spaces.length > 0 && (
+          <button onClick={openCreate} className="kb-btn-primary shrink-0">
+            <Plus className="w-4 h-4" />
+            {t.spaces.createBtn}
+          </button>
         )}
       </div>
 
@@ -2021,13 +2002,28 @@ export const SpacesView: React.FC<Props> = ({
       ) : (
         <section className="kb-card kb-space-list">
           <header>
-            <h2>{zh?'项目空间':'Spaces'} <span>{visibleSpaces.length}</span></h2>
-            <label>
-              <Search size={16}/>
-              <input type="search" value={spaceSearch} onChange={e=>{setSpaceSearch(e.target.value);setSpacePage(1);}}
-                aria-label={zh?'查找项目空间':'Find a space'}
-                placeholder={zh?'按名称、命名空间或负责人查找':'Space, namespace or owner'}/>
-            </label>
+            <h2 className="shrink-0">{zh?'项目空间':'Spaces'} <span>{visibleSpaces.length}</span></h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {(canExecute || teams.length > 1) && (
+                <select aria-label={t.spaces.filterTeam} value={teamFilter} onChange={(e) => { setTeamFilter(e.target.value); setSpacePage(1); }} className="kb-input !w-auto min-w-[130px] py-1.5 text-xs">
+                  <option value="">{zh ? '全部团队' : 'All teams'}</option>
+                  {teams.map((tm) => <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>)}
+                </select>
+              )}
+              <select aria-label={zh ? '环境筛选' : 'Filter environment'} value={envFilter} onChange={(e) => { setEnvFilter(e.target.value); setSpacePage(1); }} className="kb-input !w-auto min-w-[110px] py-1.5 text-xs">
+                <option value="">{zh ? '全部环境' : 'All envs'}</option>
+                <option value="__prod__">{zh ? '生产保护' : 'Protected prod'}</option>
+                {availableEnvs.map((ev) => (
+                  <option key={ev} value={ev}>{formatEnvLabel(ev, zh)}</option>
+                ))}
+              </select>
+              <label>
+                <Search size={15}/>
+                <input type="search" value={spaceSearch} onChange={e=>{setSpaceSearch(e.target.value);setSpacePage(1);}}
+                  aria-label={zh?'查找项目空间':'Find a space'}
+                  placeholder={zh?'按名称、命名空间或负责人查找':'Space, namespace or owner'}/>
+              </label>
+            </div>
           </header>
           {!visibleSpaces.length && <p className="p-6 text-center">{zh?'没有匹配的空间。':'No matching spaces.'} <button className="kb-text-link" onClick={()=>{setSpaceSearch('');setEnvFilter('');}}>{zh?'清空筛选':'Clear filters'}</button></p>}
           {pagedSpaces.map(sp=>{
@@ -2038,34 +2034,41 @@ export const SpacesView: React.FC<Props> = ({
             const href='#/spaces/'+sp.id;
             return <article className="kb-space-row" key={sp.id} data-prod={prod}>
               <div className="kb-space-id">
-                <span className="kb-protected-mark">{prod?<ShieldCheck size={20}/>:<Layers size={20}/>}</span>
-                <div>
-                  <a className="kb-item-name" href={href}>{sp.name}</a>
-                  <p>{sp.clusterName || sp.clusterId} / {sp.namespace}</p>
-                  {sp.description && <p>{sp.description}</p>}
+                <span className="kb-protected-mark">{prod?<ShieldCheck size={16}/>:<Layers size={16}/>}</span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <a className="kb-item-name truncate" href={href}>{sp.name}</a>
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 shrink-0">
+                      {purpose(sp)}
+                    </span>
+                  </div>
+                  <p className="truncate" title={[sp.clusterName || sp.clusterId, sp.namespace, sp.description].filter(Boolean).join(' · ')}>
+                    <span className="kb-mono">{sp.clusterName || sp.clusterId} / {sp.namespace}</span>
+                    {sp.description ? ` · ${sp.description}` : ''}
+                  </p>
                 </div>
               </div>
-              <div><strong>{teamDisplayName(sp.teamName, sp.teamId)}</strong>
-                <p>{sp.ownerUsername?formatMemberLabel(sp.ownerUsername, memberNames):zh?'未指定负责人':'No owner'}</p></div>
-              <div>
-                <span className="kb-space-policy"><Icon size={14}/>{status}</span>
-                <p>{prod?(zh?`环境 · ${purpose(sp)} · 限制工具直接写入`:`${purpose(sp)} · Direct writes restricted`):(zh?'环境 · ':'Environment · ')+purpose(sp)}</p>
+              <div className="min-w-0"><strong className="truncate block">{teamDisplayName(sp.teamName, sp.teamId)}</strong>
+                <p className="truncate">{sp.ownerUsername?formatMemberLabel(sp.ownerUsername, memberNames):zh?'未指定负责人':'No owner'}</p></div>
+              <div className="min-w-0">
+                <span className="kb-space-policy truncate"><Icon size={13}/>{status}</span>
+                {prod && <p className="truncate">{zh?'限制工具直写':'Direct writes restricted'}</p>}
               </div>
-              <div>
-                <strong>{[sp.quota?.cpuLimit && 'CPU ≤ '+sp.quota.cpuLimit, sp.quota?.memoryLimit && (zh?'内存':'Memory')+' ≤ '+sp.quota.memoryLimit].filter(Boolean).join(' · ')|| (zh?'未设置计算配额':'No compute quota set')}</strong>
-                <p>{zh?'创建于 ':'Created '}{formatTime(sp.createdAt)}</p>
+              <div className="min-w-0">
+                <strong className="truncate block">{[sp.quota?.cpuLimit && 'CPU '+sp.quota.cpuLimit, sp.quota?.memoryLimit && (zh?'内存 ':'Mem ')+sp.quota.memoryLimit].filter(Boolean).join(' · ')|| (zh?'未设配额':'No quota')}</strong>
+                <p className="truncate">{formatTime(sp.createdAt)}</p>
               </div>
               <div className="kb-space-actions">
-                <a href={href} className="kb-btn-secondary">{zh?'查看空间':'Details'}</a>
-                {prod?<a href={'#/production/'+sp.id} className="kb-text-link">{zh?'管理生产应用':'Production'}<ArrowRight size={14}/></a>:
+                <a href={href} className="kb-btn-secondary !py-1 !px-2.5 !text-xs">{zh?'查看':'Open'}</a>
+                {prod?<a href={'#/production/'+sp.id} className="kb-text-link text-xs whitespace-nowrap">{zh?'生产':'Prod'}<ArrowRight size={13}/></a>:
                   <>
-                    <button onClick={()=>onGoIssuePack(sp.id)} className="kb-text-link">{t.spaces.issuePackBtn}</button>
-                    <button className="kb-icon-action kb-delete" disabled={sp.frozen} aria-label={t.common.delete+' '+sp.name}
+                    <button onClick={()=>onGoIssuePack(sp.id)} className="kb-text-link text-xs whitespace-nowrap">{zh?'授权':'Grant'}</button>
+                    <button className="kb-icon-action kb-delete !p-1" disabled={sp.frozen} aria-label={t.common.delete+' '+sp.name}
                       title={t.common.delete+' '+sp.name} onClick={async()=>{
                         if(!confirm(t.common.confirmDelete+'\n'+sp.name+' / '+sp.namespace)) return;
                         try { await api.deleteSpace(sp.id); loadSpaces(); onRefreshGlobal(); }
-                        catch { alert(zh?'删除未完成，请核对空间权限和保护状态。':'Could not delete. Check access and space protection.'); }
-                      }}><Trash2 size={15}/></button>
+                        catch (err: any) { alert(err?.message || (zh?'删除未完成，请核对空间权限和保护状态。':'Could not delete. Check access and space protection.')); }
+                      }}><Trash2 size={14}/></button>
                   </>}
               </div>
             </article>

@@ -604,7 +604,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
                   aria-label={t.spaces.filterTeam}
                   value={teamFilter}
                   onChange={(e) => { setTeamFilter(e.target.value); setPage(1); }}
-                  className="kb-input w-full sm:w-36 py-1.5 text-xs"
+                  className="kb-input !w-auto min-w-[130px] py-1.5 text-xs"
                 >
                   <option value="">{text('全部团队', 'All teams')}</option>
                   {teams.map((tm) => (

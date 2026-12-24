@@ -157,15 +157,23 @@
 .kb-space-list header input::placeholder {
   color: var(--kb-secondary);
 }
+.kb-space-list header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+}
 .kb-space-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.8fr) minmax(0, 0.97fr) minmax(0, 1.23fr) auto;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 0.85fr) minmax(0, 0.95fr) minmax(0, 0.95fr) auto;
+  gap: 14px;
   align-items: center;
-  padding: 21px 22px;
+  padding: 10px 16px;
   border-top: 1px solid var(--kb-line);
   color: var(--kb-body);
-  font-size: 13px;
+  font-size: 12px;
 }
 .kb-space-row:hover {
   background: var(--kb-subtle);
@@ -176,26 +184,38 @@
 .kb-space-row strong {
   font-weight: 550;
   color: var(--kb-ink);
-  font-size: 14px;
+  font-size: 12.5px;
 }
 .kb-space-row p {
   color: var(--kb-secondary);
-  font-size: 13px;
-  margin-top: 4px;
+  font-size: 11.5px;
+  margin-top: 1px;
+  line-height: 1.35;
 }
 .kb-space-id {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+}
+.kb-space-id > div {
+  min-width: 0;
+}
+.kb-space-row .kb-protected-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
 }
 .kb-space-row[data-prod='false'] .kb-protected-mark {
   background: var(--kb-hover);
   color: var(--kb-secondary);
 }
 .kb-item-name {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 640;
   color: var(--kb-ink);
+  line-height: 1.3;
 }
 .kb-item-name:hover {
   color: var(--kb-primary);
@@ -205,26 +225,27 @@
 .kb-protected-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   color: var(--kb-body);
   font-weight: 550;
+  font-size: 12px;
 }
 .kb-space-row[data-prod='true'] .kb-space-policy,
 .kb-protected-label {
   color: var(--kb-primary);
 }
 .kb-protected-label {
-  font-size: 13px;
+  font-size: 12px;
   background: var(--kb-tint);
   border-radius: 6px;
-  padding: 3px 8px;
+  padding: 2px 7px;
 }
 .kb-space-actions {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .kb-space-actions .kb-delete {
   color: var(--kb-secondary);
