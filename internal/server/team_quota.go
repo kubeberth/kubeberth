@@ -10,8 +10,11 @@ import (
 	"github.com/kubeberth/kubeberth/internal/store"
 )
 
-// checkTeamQuotaBudget enforces a team's aggregate resource budget across all spaces in the team.
+// checkTeamQuotaBudget enforces a team's aggregate resource budget and optional space count cap
+// across all spaces in the team.
 // Any empty or non-positive team quota field is treated as unlimited for that dimension.
+// Whenever a team sets a positive budget on a dimension, every space created or updated under that
+// team must specify a positive quota on that dimension so blank/zero values cannot bypass the cap.
 func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceID string, next store.ResourceQuotaSpec) error {
 	if strings.TrimSpace(teamID) == "" {
 		return nil
@@ -34,7 +37,8 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 		return err
 	}
 	hasPods := team.Quota.MaxPods > 0
-	if !hasCPU && !hasMem && !hasStorage && !hasPods {
+	hasSpaces := team.Quota.MaxSpaces > 0
+	if !hasCPU && !hasMem && !hasStorage && !hasPods && !hasSpaces {
 		return nil
 	}
 
@@ -45,10 +49,12 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 
 	var usedCPU, usedMem, usedStorage resource.Quantity
 	usedPods := 0
+	existingSpaces := 0
 	for _, sp := range spaces {
 		if sp == nil || sp.ID == excludeSpaceID {
 			continue
 		}
+		existingSpaces++
 		if hasCPU && strings.TrimSpace(sp.Quota.CPULimit) != "" {
 			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.CPULimit)); qErr == nil {
 				usedCPU.Add(q)
@@ -69,10 +75,22 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 		}
 	}
 
-	if hasCPU && strings.TrimSpace(next.CPULimit) != "" {
-		addCPU, err := resource.ParseQuantity(strings.TrimSpace(next.CPULimit))
+	// Enforce team-level space count cap on space creation or transfer into this team.
+	if hasSpaces && excludeSpaceID == "" && existingSpaces+1 > team.Quota.MaxSpaces {
+		return fmt.Errorf("team space count limit reached: already have %d spaces (team limit %d)", existingSpaces, team.Quota.MaxSpaces)
+	}
+
+	if hasCPU {
+		raw := strings.TrimSpace(next.CPULimit)
+		if raw == "" {
+			return fmt.Errorf("CPU quota is required because team %q enforces a CPU budget (%s)", team.Name, limitCPU.String())
+		}
+		addCPU, err := resource.ParseQuantity(raw)
 		if err != nil {
 			return fmt.Errorf("invalid CPU quota %q: %w", next.CPULimit, err)
+		}
+		if addCPU.Sign() <= 0 {
+			return fmt.Errorf("CPU quota must be greater than 0 because team %q enforces a CPU budget (%s)", team.Name, limitCPU.String())
 		}
 		total := usedCPU.DeepCopy()
 		total.Add(addCPU)
@@ -81,10 +99,17 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 		}
 	}
 
-	if hasMem && strings.TrimSpace(next.MemoryLimit) != "" {
-		addMem, err := resource.ParseQuantity(strings.TrimSpace(next.MemoryLimit))
+	if hasMem {
+		raw := strings.TrimSpace(next.MemoryLimit)
+		if raw == "" {
+			return fmt.Errorf("memory quota is required because team %q enforces a memory budget (%s)", team.Name, limitMem.String())
+		}
+		addMem, err := resource.ParseQuantity(raw)
 		if err != nil {
 			return fmt.Errorf("invalid memory quota %q: %w", next.MemoryLimit, err)
+		}
+		if addMem.Sign() <= 0 {
+			return fmt.Errorf("memory quota must be greater than 0 because team %q enforces a memory budget (%s)", team.Name, limitMem.String())
 		}
 		total := usedMem.DeepCopy()
 		total.Add(addMem)
@@ -93,10 +118,17 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 		}
 	}
 
-	if hasStorage && strings.TrimSpace(next.StorageLimit) != "" {
-		addStorage, err := resource.ParseQuantity(strings.TrimSpace(next.StorageLimit))
+	if hasStorage {
+		raw := strings.TrimSpace(next.StorageLimit)
+		if raw == "" {
+			return fmt.Errorf("storage quota is required because team %q enforces a storage budget (%s)", team.Name, limitStorage.String())
+		}
+		addStorage, err := resource.ParseQuantity(raw)
 		if err != nil {
 			return fmt.Errorf("invalid storage quota %q: %w", next.StorageLimit, err)
+		}
+		if addStorage.Sign() <= 0 {
+			return fmt.Errorf("storage quota must be greater than 0 because team %q enforces a storage budget (%s)", team.Name, limitStorage.String())
 		}
 		total := usedStorage.DeepCopy()
 		total.Add(addStorage)
@@ -105,7 +137,10 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 		}
 	}
 
-	if hasPods && next.MaxPods > 0 {
+	if hasPods {
+		if next.MaxPods <= 0 {
+			return fmt.Errorf("pod quota must be greater than 0 because team %q enforces a pod budget (%d)", team.Name, team.Quota.MaxPods)
+		}
 		totalPods := usedPods + next.MaxPods
 		if totalPods > team.Quota.MaxPods {
 			return fmt.Errorf("team pod budget exceeded: already allocated %d, requested %d (total %d > team limit %d)", usedPods, next.MaxPods, totalPods, team.Quota.MaxPods)

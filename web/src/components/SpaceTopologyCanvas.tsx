@@ -30,14 +30,29 @@ import { Space, SpaceTopology, TopologyNode, VaultSecretMeta } from '../api';
 import { useTheme } from '../theme';
 import { useI18n } from '../i18n';
 
-const AutoFitView: React.FC<{ count: number; spaceId: string }> = ({ count, spaceId }) => {
+const AutoFitView: React.FC<{ count: number; spaceId: string; containerRef: React.RefObject<HTMLDivElement | null> }> = ({ count, spaceId, containerRef }) => {
   const { fitView } = useReactFlow();
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fitView({ padding: 0.16, maxZoom: 0.92, duration: 220 });
-    }, 60);
-    return () => clearTimeout(timer);
-  }, [count, spaceId, fitView]);
+    const el = containerRef.current;
+    if (!el) return;
+    let timer: number | undefined;
+    const scheduleFit = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          fitView({ padding: 0.22, maxZoom: 0.92, duration: 180 });
+        }
+      }, 60);
+    };
+    scheduleFit();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleFit()) : null;
+    ro?.observe(el);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      ro?.disconnect();
+    };
+  }, [count, spaceId, fitView, containerRef]);
   return null;
 };
 
@@ -256,8 +271,9 @@ export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSec
     return { nodes: outNodes, edges: outEdges };
   }, [space, topology, vaultSecrets]);
 
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   return (
-    <div className="relative h-[400px] w-full rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-950/80">
+    <div ref={containerRef} className="relative h-[400px] w-full rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-zinc-950/80">
       {/* Status Overlays (Frozen / Sleep) */}
       <div className="absolute top-3 left-3 z-20 flex items-center gap-2 pointer-events-none">
         {space.frozen && (
@@ -278,13 +294,13 @@ export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSec
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView
-        fitViewOptions={{ padding: 0.16, maxZoom: 0.92 }}
+        fitViewOptions={{ padding: 0.22, maxZoom: 0.92 }}
         minZoom={0.35}
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}
         onNodeClick={(_, node) => setSelected(node.data as unknown as KBNodeData)}
       >
-        <AutoFitView count={nodes.length} spaceId={space.id} />
+        <AutoFitView count={nodes.length} spaceId={space.id} containerRef={containerRef} />
         <Background
           variant={BackgroundVariant.Dots}
           gap={20}

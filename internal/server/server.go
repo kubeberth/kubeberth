@@ -414,10 +414,20 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // --- Teams ---
 
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
 	items, err := s.store.ListTeams(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if !isGlobalAdmin(me) {
+		filtered := make([]*store.Team, 0, 1)
+		for _, tm := range items {
+			if tm != nil && me != nil && me.TeamID != "" && tm.ID == me.TeamID {
+				filtered = append(filtered, tm)
+			}
+		}
+		items = filtered
 	}
 	if items == nil {
 		items = []*store.Team{}
@@ -1033,11 +1043,20 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "clusterId, name, and namespace are required")
 		return
 	}
+	req.TeamID = strings.TrimSpace(req.TeamID)
+	if isTeamLead(me) {
+		if me.TeamID == "" {
+			writeErr(w, http.StatusForbidden, "team admin must belong to a team")
+			return
+		}
+		if req.TeamID != "" && req.TeamID != me.TeamID {
+			writeErr(w, http.StatusForbidden, "team admin can only create spaces in their own team")
+			return
+		}
+		req.TeamID = me.TeamID
+	}
 	if req.TeamID == "" {
 		req.TeamID = "default"
-	}
-	if isTeamLead(me) {
-		req.TeamID = me.TeamID
 	}
 	c, err := s.store.GetCluster(r.Context(), req.ClusterID)
 	if err != nil {
@@ -1190,6 +1209,7 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 	if req.Description != "" {
 		sp.Description = strings.TrimSpace(req.Description)
 	}
+	oldTeamID := sp.TeamID
 	if req.TeamID != "" {
 		sp.TeamID = req.TeamID
 	}
@@ -1273,14 +1293,25 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		}
 		sp.AutoSleepSchedule = sched
 	}
-	if req.Quota != nil {
-		if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, sp.ID, *req.Quota); err != nil {
+	teamChanged := sp.TeamID != oldTeamID
+	if req.Quota != nil || teamChanged {
+		targetQuota := sp.Quota
+		if req.Quota != nil {
+			targetQuota = *req.Quota
+		}
+		excludeID := sp.ID
+		if teamChanged {
+			excludeID = ""
+		}
+		if err := s.checkTeamQuotaBudget(r.Context(), sp.TeamID, excludeID, targetQuota); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		sp.Quota = *req.Quota
-		if c, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil {
-			_ = s.k8sMgr.SyncSpaceQuota(r.Context(), c, sp.Namespace, sp.Quota)
+		if req.Quota != nil {
+			sp.Quota = *req.Quota
+			if c, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil {
+				_ = s.k8sMgr.SyncSpaceQuota(r.Context(), c, sp.Namespace, sp.Quota)
+			}
 		}
 	}
 	if err := s.store.UpdateSpace(r.Context(), sp); err != nil {

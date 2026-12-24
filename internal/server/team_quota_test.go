@@ -53,27 +53,62 @@ func TestCheckTeamQuotaBudget(t *testing.T) {
 	}
 
 	// Exceeds CPU
-	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "2"})
+	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "2", MemoryLimit: "1Gi", StorageLimit: "5Gi", MaxPods: 2})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cpu") {
 		t.Fatalf("expected CPU budget error, got %v", err)
 	}
 
 	// Exceeds Memory
-	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{MemoryLimit: "5Gi"})
+	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "5Gi", StorageLimit: "5Gi", MaxPods: 2})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "memory") {
 		t.Fatalf("expected memory budget error, got %v", err)
 	}
 
 	// Exceeds Storage
-	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{StorageLimit: "25Gi"})
+	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "1Gi", StorageLimit: "25Gi", MaxPods: 2})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "storage") {
 		t.Fatalf("expected storage budget error, got %v", err)
 	}
 
 	// Exceeds MaxPods
-	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{MaxPods: 11})
+	err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "1Gi", StorageLimit: "5Gi", MaxPods: 11})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "pod") {
 		t.Fatalf("expected pod budget error, got %v", err)
+	}
+
+	// Blank or zero quotas cannot bypass team budget
+	if err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "", MemoryLimit: "1Gi", StorageLimit: "5Gi", MaxPods: 2}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "cpu") {
+		t.Fatalf("expected empty CPU quota to be rejected, got %v", err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "0", MemoryLimit: "1Gi", StorageLimit: "5Gi", MaxPods: 2}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "cpu") {
+		t.Fatalf("expected zero CPU quota to be rejected, got %v", err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "", StorageLimit: "5Gi", MaxPods: 2}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "memory") {
+		t.Fatalf("expected empty memory quota to be rejected, got %v", err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "1Gi", StorageLimit: "", MaxPods: 2}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "storage") {
+		t.Fatalf("expected empty storage quota to be rejected, got %v", err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "alpha", "", store.ResourceQuotaSpec{CPULimit: "500m", MemoryLimit: "1Gi", StorageLimit: "5Gi", MaxPods: 0}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "pod") {
+		t.Fatalf("expected zero pod quota to be rejected, got %v", err)
+	}
+
+	// Team maxSpaces cap blocks new spaces once reached, while still allowing edits to existing spaces
+	if err := st.CreateTeam(ctx, &store.Team{
+		ID:    "capped",
+		Name:  "Capped Team",
+		Quota: store.ResourceQuotaSpec{MaxSpaces: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSpace(ctx, &store.Space{ID: "sp-cap-1", ClusterID: "c1", TeamID: "capped", Name: "s1", Namespace: "cap-s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "capped", "", store.ResourceQuotaSpec{}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "space count limit") {
+		t.Fatalf("expected maxSpaces error, got %v", err)
+	}
+	if err = srv.checkTeamQuotaBudget(ctx, "capped", "sp-cap-1", store.ResourceQuotaSpec{}); err != nil {
+		t.Fatalf("expected updating existing space within capped team to pass, got %v", err)
 	}
 
 	// Updating sp-1 excludes its own existing quota

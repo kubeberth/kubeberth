@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -112,5 +113,33 @@ func TestBeta5SecurityAndRBACGuards(t *testing.T) {
 	_ = repo.CreateReleaseTrack(ctx, &store.ReleaseTrack{ID: "trk1", Name: "orders", TeamID: "t1", DevSpaceID: "sp-dev"})
 	if rec := call(s.handleDeleteSpace, http.MethodDelete, "/api/v1/spaces/sp-dev", "", admin, map[string]string{"id": "sp-dev"}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 deleting track-linked space, got %d", rec.Code)
+	}
+
+	// 10. Team lead only sees own team in GET /api/v1/teams and cannot create space in another team
+	recLeadTeams := call(s.handleListTeams, http.MethodGet, "/api/v1/teams", "", lead, nil)
+	if recLeadTeams.Code != http.StatusOK {
+		t.Fatalf("expected 200 for lead list teams, got %d", recLeadTeams.Code)
+	}
+	var leadTeamsResp struct {
+		Items []store.Team `json:"items"`
+	}
+	if err := json.Unmarshal(recLeadTeams.Body.Bytes(), &leadTeamsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(leadTeamsResp.Items) != 1 || leadTeamsResp.Items[0].ID != "t1" {
+		t.Fatalf("expected lead to see only own team t1, got %+v", leadTeamsResp.Items)
+	}
+
+	recAdminTeams := call(s.handleListTeams, http.MethodGet, "/api/v1/teams", "", admin, nil)
+	var adminTeamsResp struct {
+		Items []store.Team `json:"items"`
+	}
+	_ = json.Unmarshal(recAdminTeams.Body.Bytes(), &adminTeamsResp)
+	if len(adminTeamsResp.Items) != 2 {
+		t.Fatalf("expected admin to see all 2 teams, got %d", len(adminTeamsResp.Items))
+	}
+
+	if rec := call(s.handleCreateSpace, http.MethodPost, "/api/v1/spaces", `{"clusterId":"c1","teamId":"t2","name":"cross","namespace":"dev-cross","environment":"dev","createNamespace":false}`, lead, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when lead tries to create space in another team, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

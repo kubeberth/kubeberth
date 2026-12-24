@@ -1056,19 +1056,26 @@ export const SpacesView: React.FC<Props> = ({
                   )}
                 </div>
                 {(resources.length > 0 || (topology?.nodes?.length ?? 0) > 0) && (
-                  <details className="kb-card p-4 space-y-3" open={!production}>
-                    <summary className="cursor-pointer font-semibold text-sm">{zh?'应用依赖图':'Application dependencies'}</summary>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{t.spaces.topologyTitle}</h2>
+                  <details
+                    className="kb-card p-4 space-y-3"
+                    open={!production}
+                    onToggle={(e) => {
+                      if ((e.currentTarget as HTMLDetailsElement).open) {
+                        window.dispatchEvent(new Event('resize'));
+                      }
+                    }}
+                  >
+                    <summary className="cursor-pointer font-semibold text-sm flex items-center justify-between gap-2">
+                      <span>{t.spaces.topologyTitle}</span>
                       {topology && (
-                        <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
+                        <span className="flex items-center gap-3 text-xs kb-mono font-normal text-slate-500 dark:text-zinc-400">
                           <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
                           <span>Routes {topology.summary.routeCount}</span>
                           <span>PVCs {topology.summary.pvcCount}</span>
                           <span>Secrets {vaultSecrets.length}</span>
-                        </div>
+                        </span>
                       )}
-                    </div>
+                    </summary>
                     <SpaceTopologyCanvas
                       space={activeSpace}
                       topology={topology}

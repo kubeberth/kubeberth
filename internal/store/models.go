@@ -30,6 +30,7 @@ type ResourceQuotaSpec struct {
 	MemoryLimit  string `json:"memoryLimit,omitempty"`  // e.g. "16Gi"
 	StorageLimit string `json:"storageLimit,omitempty"` // e.g. "100Gi"
 	MaxPods      int    `json:"maxPods,omitempty"`      // e.g. 50
+	MaxSpaces    int    `json:"maxSpaces,omitempty"`    // team-level cap on total spaces (0 = unlimited)
 }
 
 // ApprovalPolicy governs tri-color (Green / Yellow / Red) risk-based approval automation.
