@@ -627,6 +627,7 @@ function Shell() {
                     spaces={spaces}
                     spaceId={route.panel}
                     canExecute={isGlobalAdmin}
+                    memberNames={memberNames}
                     onRefreshGlobal={loadGlobal}
                     initialView={route.query?.get('view') || undefined}
                   />

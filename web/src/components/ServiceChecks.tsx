@@ -3,6 +3,7 @@ import {Activity, AlertTriangle, ArrowRight, CheckCircle2, History, Hourglass} f
 import {api, AuditEvent, ProductionService, ProductionStatus, ReleaseTrack, Space} from '../api';
 import {auditOutcome,shortTime} from './workbench';
 import {shortLabel,verbLabels} from './auditLabels';
+import {formatMemberLabel} from '../memberDisplay';
 import {useI18n} from '../i18n';
 
 interface Props {
@@ -12,9 +13,10 @@ interface Props {
   canExecute:boolean;
   update:()=>void;
   diagnose:()=>void;
+  memberNames?:Record<string,string>;
 }
 
-export function ServiceChecks({report,space,tracks,canExecute,update,diagnose}:Props) {
+export function ServiceChecks({report,space,tracks,canExecute,update,diagnose,memberNames}:Props) {
   const zh=useI18n().lang==='zh';
   const t=(cn:string,en:string)=>zh?cn:en;
   const [chosen,choose]=useState<ProductionService>();
@@ -87,7 +89,7 @@ export function ServiceChecks({report,space,tracks,canExecute,update,diagnose}:P
              {alert?<AlertTriangle size={15}/>:pending?<Hourglass size={15}/>:<CheckCircle2 size={15}/>}
              {unavailable?t('验证记录不可用','History unavailable'):!review?t('等待人工验证','Awaiting verification'):review.result==='passed'?t('人工验证通过','Operator verified'):t('人工验证异常','Reported issue')}
             </span>
-            {!!review && !unavailable && <p>{'@'+shortLabel(review.by)} · {shortTime(review.checkedAt)}</p>}
+            {!!review && !unavailable && <p>{formatMemberLabel(review.by, memberNames) || shortLabel(review.by)} · {shortTime(review.checkedAt)}</p>}
            </div>
            {canExecute && s.revision && <button className="kb-btn-secondary" disabled={submitting} onClick={()=>{choose(s);setError('')}}>{t('记录结果','Record result')}</button>}
          </div>
@@ -110,7 +112,7 @@ export function ServiceChecks({report,space,tracks,canExecute,update,diagnose}:P
       {activity && timeline.length===0&&!unavailable&&<p>{t('暂无记录。','No records yet.')}</p>}
       {timeline.slice(0,4).map(row=><a key={row.key} className="kb-check-entry" href={row.href}>
        <div><span className={row.failed?'kb-check-warn':''}>{row.label}</span> · {row.target}</div>
-       <time dateTime={row.when}>{shortTime(row.when)} {row.who&&' · @'+shortLabel(row.who)}</time>
+       <time dateTime={row.when}>{shortTime(row.when)} {row.who && ' · ' + (formatMemberLabel(row.who, memberNames) || shortLabel(row.who))}</time>
       </a>)}
     </section>
   </div>

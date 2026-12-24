@@ -1,7 +1,7 @@
 import {ServiceChecks} from './ServiceChecks';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { lastProductionRun, shortTime, stageStatus } from './workbench';
-import { Activity, ArrowRight, GitBranch, ShieldCheck, AlertTriangle, ArrowLeft, Box, History, RefreshCw, RotateCcw } from 'lucide-react';
+import { Activity, ArrowRight, GitBranch, ShieldCheck, AlertTriangle, ArrowLeft, Box, HardDrive, History, KeyRound, Lock, RefreshCw, RotateCcw, Globe } from 'lucide-react';
 import {
   api,
   ProductionChange,
@@ -13,10 +13,22 @@ import {
   SpaceDiagnosis,
   SpaceSnapshot,
   SpaceTopology,
+  VaultSecretMeta,
 } from '../api';
 import { useI18n } from '../i18n';
 import { formatTime } from '../utils';
 import { isProduction, productionMessage, ProductionReview } from './ProductionReview';
+import { formatMemberLabel } from '../memberDisplay';
+
+function shortImage(img: string): string {
+  const [namePart, digest] = img.split('@');
+  const slash = namePart.lastIndexOf('/');
+  const base = slash >= 0 ? namePart.slice(slash + 1) : namePart;
+  if (digest && digest.startsWith('sha256:')) {
+    return `${base} (${digest.slice(0, 14)}…)`;
+  }
+  return base;
+}
 
 interface Props {
   spaces: Space[];
@@ -24,6 +36,7 @@ interface Props {
   spaceId?: string;
   initialView?: string;
   canExecute: boolean;
+  memberNames?: Record<string, string>;
   onRefreshGlobal: () => void;
 }
 
@@ -96,6 +109,7 @@ export function ProductionView(props: Props) {
           update={update}
           initialView={props.initialView}
           canExecute={props.canExecute}
+          memberNames={props.memberNames}
           tracks={tracks.filter((t) => t.prodSpaceId === space.id)}
         />
       ) : props.spaceId ? (
@@ -290,10 +304,11 @@ interface DetailProps {
   tracks: ReleaseTrack[];
   initialView?: string;
   canExecute: boolean;
+  memberNames?: Record<string, string>;
   refresh: number;
   update: () => void;
 }
-function ProductionSpace({ space, tracks, initialView, canExecute, refresh, update }: DetailProps) {
+function ProductionSpace({ space, tracks, initialView, canExecute, memberNames, refresh, update }: DetailProps) {
   const zh = useI18n().lang === 'zh';
   const [items, setItems] = useState<ProductionWorkload[]>([]);
   const [report,setReport]=useState<ProductionStatus>();
@@ -305,6 +320,8 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
   const [snaps, setSnaps] = useState<SpaceSnapshot[]>();
   const [snapFailed, setSnapFailed] = useState(false);
   const [topology, setTopology] = useState<SpaceTopology>();
+  const [resources, setResources] = useState<ResourceItem[]>([]);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecretMeta[]>([]);
   const [change, setChange] = useState<ProductionChange>();
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -349,6 +366,18 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
       .spaceTopology(space.id)
       .then((data) => {
         if (active) setTopology(data);
+      })
+      .catch(() => {});
+    api
+      .listClusterResources(space.clusterId, space.namespace)
+      .then((data) => {
+        if (active) setResources(data.items || []);
+      })
+      .catch(() => {});
+    api
+      .listSpaceSecrets(space.id)
+      .then((data) => {
+        if (active) setVaultSecrets(data.items || []);
       })
       .catch(() => {});
     return () => {
@@ -405,75 +434,106 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
     update();
   };
   const entries = topology?.nodes?.filter((n) => n.layer === 'entry') || [];
-  const tabs = [
+  const pvcItems = resources.filter((r) => r.kind === 'PersistentVolumeClaim');
+  const cmItems = resources.filter((r) => r.kind === 'ConfigMap');
+  const svcItems = resources.filter((r) => r.kind === 'Service');
+  const readyReplicas = items.reduce((sum, w) => sum + (w.available || 0), 0);
+  const desiredReplicas = items.reduce((sum, w) => sum + (w.desired || 0), 0);
+  const primaryTrack = tracks[0];
+  const latestProdRel = primaryTrack ? lastProductionRun(primaryTrack) : undefined;
+  const totalSvcs = report?.services?.length || 0;
+  const passedSvcs = (report?.services || []).filter((s) => report?.verifications?.[s.name]?.result === 'passed').length;
+  const tabs: [string, string][] = [
     ['runtime', zh ? '运行情况' : 'Runtime'],
     ['diagnosis', zh ? '诊断与日志' : 'Events & logs'],
-    ['restore', zh ? '配置恢复' : 'Restore'],
+    ['network', zh ? `入口与存储 (${entries.length + pvcItems.length})` : `Routes & storage (${entries.length + pvcItems.length})`],
+    ['config', zh ? `密钥与配置 (${vaultSecrets.length + cmItems.length})` : `Secrets & config (${vaultSecrets.length + cmItems.length})`],
+    ['restore', zh ? '配置恢复与版本' : 'Restore & versions'],
   ];
   return (
     <div className="space-y-4 text-sm">
+      {/* Compact Production Header Card */}
       <div className="kb-card p-4 space-y-3">
-        <SpaceMeta space={space} />
-        <div className="flex flex-wrap gap-3 items-center justify-between">
-          <div className="space-y-1">
-            {tracks.map((t) => {
-              const rel = lastProductionRun(t);
-              return (
-                <p key={t.id} className="break-words">
-                  {t.name} ·{' '}
-                  {rel
-                    ? [
-                        rel.version,
-                        formatTime(rel.prodDeployedAt || rel.updatedAt),
-                        '@' + (rel.prodDeployedBy || '—'),
-                        stageStatus('prod',t,rel,zh).label,
-                      ].join(' · ')
-                    : zh
-                      ? '暂无生产发布记录'
-                      : 'No production release yet'}
-                </p>
-              );
-            })}
+        <div className="flex flex-wrap gap-3 items-start justify-between">
+          <div className="space-y-1.5 min-w-0">
+            <SpaceMeta space={space} />
             {!tracks.length && (
-              <p>
-                {zh
-                  ? '未关联发布通道，以下为集群实况。'
-                  : 'No linked release track. Live workloads are shown below.'}
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                {zh ? '未关联发布通道，以下展示集群实时运行状态。' : 'No linked release track. Showing live cluster state.'}
               </p>
             )}
-            <p className="text-slate-600 dark:text-zinc-300">
-              {zh ? '按服务查看业务验证记录' : 'Review verification per service'} ·{' '}
-              {topology
-                ? (zh ? '访问入口 ' : 'Routes ') + entries.length
-                : zh
-                  ? '入口信息暂不可用'
-                  : 'Route status unavailable'}
-            </p>
-            {entries.map((n) => (
-              <div className="break-all" key={n.id}>
-                {n.name} · {n.status} · {n.accessUrl || n.detail}
-              </div>
-            ))}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <a className="kb-btn-secondary" href={'#/spaces/' + space.id}>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a className="kb-btn-secondary py-1.5 px-3 text-xs" href={'#/spaces/' + space.id}>
               {zh ? '空间详情' : 'Space'}
             </a>
-            <a className="kb-btn-secondary" href={'#/audit?space=' + space.id}>
+            <a className="kb-btn-secondary py-1.5 px-3 text-xs" href={'#/audit?space=' + space.id}>
               {zh ? '操作审计' : 'Audit'}
             </a>
-            <a className="kb-btn-secondary" href="#/releases">
+            <a className="kb-btn-primary py-1.5 px-3 text-xs" href={primaryTrack ? '#/releases?track=' + encodeURIComponent(primaryTrack.id) : '#/releases'}>
+              <GitBranch size={13} />
               {zh ? '版本发布' : 'Releases'}
             </a>
           </div>
         </div>
+
+        {/* 4 Live KPI Summary Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100 dark:border-white/10">
+          <div className="rounded-xl bg-slate-50/90 dark:bg-zinc-900/60 border border-slate-200/70 dark:border-white/10 px-3 py-2.5">
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400">{zh ? '就绪副本' : 'Ready replicas'}</div>
+            <div className={`text-lg font-bold kb-mono mt-0.5 ${desiredReplicas > 0 && readyReplicas === desiredReplicas ? 'text-emerald-600 dark:text-emerald-400' : desiredReplicas > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-zinc-200'}`}>
+              {sample ? `${readyReplicas} / ${desiredReplicas}` : '—'}
+            </div>
+            <div className="text-[10px] text-slate-400">{items.length} {zh ? '个工作负载' : 'workloads'}</div>
+          </div>
+
+          <a
+            href={primaryTrack ? '#/releases?track=' + encodeURIComponent(primaryTrack.id) : '#/releases'}
+            className="rounded-xl bg-slate-50/90 dark:bg-zinc-900/60 border border-slate-200/70 dark:border-white/10 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors px-3 py-2.5 block"
+          >
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400">{zh ? '最近生产版本' : 'Latest prod release'}</div>
+            <div className="text-lg font-bold kb-mono text-slate-900 dark:text-white mt-0.5 truncate">
+              {latestProdRel ? latestProdRel.version : (zh ? '手动管理' : 'Manual')}
+            </div>
+            <div className="text-[10px] text-slate-400 truncate">
+              {latestProdRel
+                ? `${formatTime(latestProdRel.prodDeployedAt || latestProdRel.updatedAt)} · ${stageStatus('prod', primaryTrack!, latestProdRel, zh).label}`
+                : (zh ? '未关联发布通道' : 'No release track')}
+            </div>
+          </a>
+
+          <button
+            type="button"
+            onClick={() => setTab('runtime')}
+            className="text-left rounded-xl bg-slate-50/90 dark:bg-zinc-900/60 border border-slate-200/70 dark:border-white/10 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors px-3 py-2.5 cursor-pointer"
+          >
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400">{zh ? '业务验证' : 'Verification'}</div>
+            <div className={`text-lg font-bold kb-mono mt-0.5 ${totalSvcs > 0 && passedSvcs === totalSvcs ? 'text-emerald-600 dark:text-emerald-400' : totalSvcs > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-zinc-200'}`}>
+              {report ? `${passedSvcs} / ${totalSvcs}` : '—'}
+            </div>
+            <div className="text-[10px] text-slate-400">{zh ? '点击核对各服务状态' : 'Per-service checks'}</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('network')}
+            className="text-left rounded-xl bg-slate-50/90 dark:bg-zinc-900/60 border border-slate-200/70 dark:border-white/10 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors px-3 py-2.5 cursor-pointer"
+          >
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400">{zh ? '入口 · 存储 · 密钥' : 'Routes · PVCs · Secrets'}</div>
+            <div className="text-lg font-bold kb-mono text-slate-900 dark:text-white mt-0.5">
+              {entries.length} · {pvcItems.length} · {vaultSecrets.length}
+            </div>
+            <div className="text-[10px] text-slate-400">{zh ? '查看前置依赖资源' : 'Inspect prerequisites'}</div>
+          </button>
+        </div>
       </div>
-      <div className="flex gap-2 flex-wrap">
+
+      {/* Section Tabs */}
+      <div className="kb-section-tabs">
         {tabs.map(([id, label]) => (
           <button
             key={id}
             aria-pressed={tab === id}
-            className={tab === id ? 'kb-btn-primary' : 'kb-btn-secondary'}
             onClick={() => setTab(id)}
           >
             {label}
@@ -505,7 +565,7 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
       )}
       {tab === 'runtime' && (
         <>
-          {report && <ServiceChecks report={report} space={space} tracks={tracks} canExecute={canExecute} update={update} diagnose={()=>setTab('diagnosis')}/> }
+          {report && <ServiceChecks report={report} space={space} tracks={tracks} canExecute={canExecute} update={update} diagnose={()=>setTab('diagnosis')} memberNames={memberNames}/> }
           <div className="flex justify-between gap-2 items-center flex-wrap">
             <h2 className="font-semibold">{zh ? '生产工作负载' : 'Production workloads'}</h2>
             <span className="text-xs text-slate-600 dark:text-zinc-300">
@@ -522,21 +582,24 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
             const next = Number(counts[key] ?? w.desired);
             const disabled = Boolean(watch || w.managedBy);
             return (
-              <article className="kb-card p-5 space-y-3" key={key}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex gap-2 items-center">
-                    <Box size={17} />
-                    <strong className="break-all">{w.name}</strong>
-                    <small>{w.kind}</small>
+              <article className="kb-card px-4 py-3.5 space-y-2.5" key={key}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <Box size={16} className="text-indigo-500 shrink-0" />
+                    <strong className="break-all text-slate-900 dark:text-white">{w.name}</strong>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] kb-mono text-slate-600 dark:text-zinc-300">{w.kind}</span>
+                    {!!w.images?.length && (
+                      <span className="text-[11px] kb-mono text-slate-500 dark:text-zinc-400 truncate max-w-md" title={w.images.join('\n')}>
+                        {w.images.map(shortImage).join(', ')}
+                      </span>
+                    )}
                   </div>
-                  <Status item={w} />
-                </div>
-                <div className="text-xs break-all font-mono text-slate-600 dark:text-zinc-300">
-                  {w.images?.join(', ')}
-                </div>
-                <div>
-                  {zh ? '已更新' : 'Updated'} {w.updated} · {zh ? '可用' : 'Available'} {w.available} ·{' '}
-                  {zh ? '期望' : 'Desired'} {w.desired}
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs text-slate-500 dark:text-zinc-400 kb-mono">
+                      {zh ? `更新 ${w.updated} · 可用 ${w.available} · 期望 ${w.desired}` : `${w.updated}/${w.available}/${w.desired}`}
+                    </span>
+                    <Status item={w} />
+                  </div>
                 </div>
                 {w.managedBy ? (
                   <p>
@@ -595,6 +658,130 @@ function ProductionSpace({ space, tracks, initialView, canExecute, refresh, upda
         </>
       )}
       {tab === 'diagnosis' && <Diagnostics space={space} refresh={refresh} />}
+      {tab === 'network' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section className="kb-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                <Globe size={16} className="text-cyan-500" />
+                {zh ? `对外入口与服务 (${entries.length} / ${svcItems.length})` : `Routes & Services (${entries.length} / ${svcItems.length})`}
+              </h2>
+              <a href={'#/spaces/' + space.id} className="kb-text-link text-xs">{zh ? '申请入口 →' : 'Request route →'}</a>
+            </div>
+            {entries.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                {zh ? '当前生产空间未配置对外 HTTPRoute / TCPRoute。如需外部访问，请通过审批申请或关联网关路由。' : 'No external routes configured yet.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                {entries.map((n) => (
+                  <div key={n.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold kb-mono text-slate-900 dark:text-white truncate">{n.name}</div>
+                      {n.accessUrl ? (
+                        <a href={n.accessUrl} target="_blank" rel="noopener noreferrer" className="kb-text-link kb-mono break-all">{n.accessUrl}</a>
+                      ) : (
+                        <div className="text-slate-500 truncate">{n.detail}</div>
+                      )}
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 shrink-0">{n.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {svcItems.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-white/10 space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-500">{zh ? '集群内 Service' : 'Internal Services'}</div>
+                {svcItems.map((sv) => (
+                  <div key={sv.name} className="text-xs flex items-center justify-between gap-2">
+                    <span className="kb-mono font-medium">{sv.name}</span>
+                    <span className="text-slate-500">{sv.status} {sv.ports?.length ? `· ${sv.ports.join(', ')}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="kb-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                <HardDrive size={16} className="text-indigo-500" />
+                {zh ? `持久化存储卷 PVC (${pvcItems.length})` : `Storage Volumes (${pvcItems.length})`}
+              </h2>
+              <a href={'#/spaces/' + space.id} className="kb-text-link text-xs">{zh ? '申请存储卷 →' : 'Request PVC →'}</a>
+            </div>
+            {pvcItems.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                {zh ? '当前无挂载存储卷。有状态服务上线前建议先完成独立生产 PVC 准备与备份策略。' : 'No PersistentVolumeClaims in this production space.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                {pvcItems.map((pvc) => (
+                  <div key={pvc.name} className="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold kb-mono text-slate-900 dark:text-white">{pvc.name}</div>
+                      <div className="text-slate-500">{pvc.ready || pvc.status}</div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 kb-mono">{pvc.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+      {tab === 'config' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section className="kb-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
+                <KeyRound size={16} className="text-amber-500" />
+                {zh ? `密钥保险箱（盲引用 · ${vaultSecrets.length}）` : `Secret Vault (${vaultSecrets.length})`}
+              </h2>
+              <a href={'#/spaces/' + space.id} className="kb-text-link text-xs">{zh ? '管理密钥 →' : 'Manage Vault →'}</a>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              {zh ? '此处仅展示密钥名称与字段 Key，绝不显示明文值。' : 'Only secret names and keys are shown here. Plaintext values remain hidden.'}
+            </p>
+            {vaultSecrets.length === 0 ? (
+              <p className="text-xs text-slate-500">{zh ? '尚未录入生产密钥。' : 'No secrets stored in Vault.'}</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                {vaultSecrets.map((vs) => (
+                  <div key={vs.name} className="py-2 space-y-1">
+                    <div className="font-semibold kb-mono text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Lock size={12} className="text-amber-500" /> {vs.name}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {(vs.keys || []).map((k) => (
+                        <span key={k} className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 kb-mono text-[10px]">{k}</span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="kb-card p-4 space-y-3">
+            <h2 className="font-semibold text-slate-900 dark:text-white">
+              {zh ? `配置项 ConfigMap (${cmItems.length})` : `ConfigMaps (${cmItems.length})`}
+            </h2>
+            {cmItems.length === 0 ? (
+              <p className="text-xs text-slate-500">{zh ? '当前无业务 ConfigMap。' : 'No ConfigMaps found.'}</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                {cmItems.map((cm) => (
+                  <div key={cm.name} className="py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold kb-mono text-slate-900 dark:text-white">{cm.name}</span>
+                    <span className="text-slate-500">{cm.ready ? cm.ready.replace(/(\d+)\s*keys?/i, zh ? '$1 项' : '$1 keys') : cm.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
       {tab === 'restore' && (
         <div className="kb-card p-5 space-y-4">
           <h2 className="font-semibold flex gap-2 items-center">

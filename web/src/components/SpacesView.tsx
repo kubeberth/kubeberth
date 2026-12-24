@@ -2059,17 +2059,23 @@ export const SpacesView: React.FC<Props> = ({
                 <p className="truncate">{formatTime(sp.createdAt)}</p>
               </div>
               <div className="kb-space-actions">
-                <a href={href} className="kb-btn-secondary !py-1 !px-2.5 !text-xs">{zh?'查看':'Open'}</a>
-                {prod?<a href={'#/production/'+sp.id} className="kb-text-link text-xs whitespace-nowrap">{zh?'生产':'Prod'}<ArrowRight size={13}/></a>:
+                <a href={href} className="kb-btn-secondary !py-1 !px-2.5 !text-xs shrink-0">{zh?'查看':'Open'}</a>
+                {prod ? (
                   <>
-                    <button onClick={()=>onGoIssuePack(sp.id)} className="kb-text-link text-xs whitespace-nowrap">{zh?'授权':'Grant'}</button>
-                    <button className="kb-icon-action kb-delete !p-1" disabled={sp.frozen} aria-label={t.common.delete+' '+sp.name}
+                    <a href={'#/production/'+sp.id} className="kb-text-link text-xs whitespace-nowrap w-9 justify-center">{zh?'生产':'Prod'}</a>
+                    <span className="w-[22px] shrink-0" aria-hidden="true" />
+                  </>
+                ) : (
+                  <>
+                    <button onClick={()=>onGoIssuePack(sp.id)} className="kb-text-link text-xs whitespace-nowrap w-9 justify-center">{zh?'授权':'Grant'}</button>
+                    <button className="kb-icon-action kb-delete !p-1 w-[22px] shrink-0 flex items-center justify-center" disabled={sp.frozen} aria-label={t.common.delete+' '+sp.name}
                       title={t.common.delete+' '+sp.name} onClick={async()=>{
                         if(!confirm(t.common.confirmDelete+'\n'+sp.name+' / '+sp.namespace)) return;
                         try { await api.deleteSpace(sp.id); loadSpaces(); onRefreshGlobal(); }
                         catch (err: any) { alert(err?.message || (zh?'删除未完成，请核对空间权限和保护状态。':'Could not delete. Check access and space protection.')); }
                       }}><Trash2 size={14}/></button>
-                  </>}
+                  </>
+                )}
               </div>
             </article>
           })}
