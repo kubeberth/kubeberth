@@ -1,6 +1,6 @@
 # KubeBerth
 
-[0.1 测试版 4 · v0.1.0-beta.4](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.4)　建议先在独立开发环境试用。当前没有正式版。
+[0.1 测试版 5 · v0.1.0-beta.5](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)　建议先在独立开发环境试用。当前没有正式版。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
@@ -26,7 +26,7 @@
 
 [看中文演示 · 2:08](https://kubeberth.github.io/experience#demo-film) · [体验发布审批](https://kubeberth.github.io/#demo) · [体验故障恢复](https://kubeberth.github.io/experience#walkthrough) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment)
 
-**Beta 4 重点更新**：收敛为更适合中小与成长型团队的 3 角色模型（**平台管理员 / 团队管理员 / 团队成员**），支持团队预算与审批权限隔离；全新「我的工作空间」为成员提供只读透明窗口（实时服务状态、Pod 日志、已获批访问地址、申请进度与护栏拦截记录），并将管理员侧边栏入口收拢为「成员视角」；放开项目空间环境标签自定义（预设 + 自定义，与受保护写入开关解耦）；插件中心改为非阻塞后台同步、修复工作台加载闪烁与移动端换行、统一操作者显示名称及 ConfigMap 中文化，并在真实 k3s 集群完成多场景端到端验证。
+**Beta 5 重点更新**：完成全站按钮、输入框、策略与场景反推审查并修复全部 P0/P1 问题——加固邀请注册（拦截无密码账号接管）、收紧团队管理员 `lead` 越权（禁止增删改团队/跨团队删邀请/创建 `lead`/绑定生产空间）、补齐 `/usage` 与资源池 RBAC、SSO 校验与 `canLogin` 拦截、改密/禁用登录吊销旧会话及 iframe `sandbox`；修复自动审批策略绕过（`leaseHours` 与空间环境标签），让 `SKILL.md` / MCP 工具描述实时反映真实策略并开放只读构建/就绪检查工具；修复发布抓取吞错、Helm 导出镜像同步、差异对比 `beforeYaml`、两段式与自定义环境发布通道、审计 2000 条导出与 `console` 过滤、`PortalView` 登出与自助改密、CSV 行错误展示及空间断连错误态，并通过实机 k3s 22 项守卫复测。
 
 [示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [申请资源与审批](https://kubeberth.github.io/guide/tri-color-approvals) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy) · [版本说明](https://kubeberth.github.io/guide/changelog) · [实机验证](https://kubeberth.github.io/guide/field-test) · [路线图](./ROADMAP.md#路线图)
 
@@ -47,19 +47,19 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机试用
 
-下载 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.4)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 
 ```bash
-curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.4/install.sh -o install.sh &&
-(printf '%s  install.sh\n' 84c9c6a551143a5990625b183582e98a2f340acf9944beb363d2ca20c787e2fa | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.5/install.sh -o install.sh &&
+(printf '%s  install.sh\n' b511838e585a0c54c517cc301a7ab3270b1e75359e8df05ea97a8fae816ed216 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.4 sh ./install.sh &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.5 sh ./install.sh &&
 "$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-示例固定安装 `v0.1.0-beta.4`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
+示例固定安装 `v0.1.0-beta.5`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
 
 先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
 
@@ -96,12 +96,12 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 **Kubernetes governance and application delivery for AI agents**
 
-The current public beta is `v0.1.0-beta.4`. We recommend using a dedicated development environment. There is no stable release yet.
+The current public beta is `v0.1.0-beta.5`. We recommend using a dedicated development environment. There is no stable release yet.
 
 Give developers a scoped way to deploy in development with Cursor, Claude Code, or Codex, test locally via `port-forward`, request resources when blocked, and resume work after approval. Coding agents check scope with MCP and deploy via authorized `kubectl` without cluster-admin credentials. The management console lets teams review releases, keep secrets blind-referenced in the vault, inspect live runtime state, and manage production changes safely.
 
 - If a volume or public route requires approval, direct creation returns 403 with a clear request path. Poll the same request after approval and verify the resource before continuing.
-- In `v0.1.0-beta.4`, the console streamlines collaboration into 3 core roles (**Platform Admin / Team Admin / Team Member**), adds a read-only member space inspector (live workload status, pod logs, approved URLs, requests, and guardrail blocks), supports flexible custom environment labels decoupled from write protection, and keeps plugin catalog sync non-blocking.
+- In `v0.1.0-beta.5`, a full end-to-end audit hardened security/RBAC (blocking passwordless invite takeover, tightening team-admin scoping, enforcing RBAC on usage and pool APIs, checking `canLogin` on SSO, revoking sessions on password changes, and sandboxing legacy plugin iframes), fixed approval policy bypasses (`leaseHours` and non-dev space labels), made `SKILL.md` and MCP tool schemas reflect live policy, and resolved key UX gaps across releases, diff previews (`beforeYaml`), audit export, portal logout/password changes, and space error handling.
 - A production release target, a space marked for production, or a space on a production cluster is protected. Administrators preview changes and provide a reason; team admins can request changes for their own team.
 - Offline-embedded `envoy-gateway v0.1.1` and `local-registry v0.1.0` cluster components deploy without direct GitHub access, while the decoupled Plugin Center supports custom Helm repositories and local `.tgz` uploads.
 - Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space; they cannot prove who authored a prompt.
@@ -114,7 +114,7 @@ Give developers a scoped way to deploy in development with Cursor, Claude Code, 
 
 Verified end-to-end on a live k3s cluster: Envoy Gateway bootstrap, MCP & scoped `kubectl` deploy, `port-forward` HTTP 200, four 403 guardrail blocks, blind-reference Secret Vault, red storage approval & real PVC creation, yellow temporary `HTTPRoute` serving live HTTP 200, `dev → test → prod` release promotion with pinned SHA-256 image digest, safe config snapshot rollback keeping persistent storage intact, and task-scoped audit tracing.
 
-[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Field tests](https://kubeberth.github.io/en/guide/field-test) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.4](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.4)
+[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Field tests](https://kubeberth.github.io/en/guide/field-test) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.5](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)
 
 ## License
 
