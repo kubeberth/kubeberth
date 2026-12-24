@@ -372,7 +372,7 @@ export const ApprovalsView: React.FC<Props> = ({
       {notice && <p role="status" className="text-sm text-indigo-700 dark:text-indigo-300">{notice}</p>}
       {review?.change && reviewSpace && <ProductionReview space={reviewSpace} request={review}
         change={review.change} canExecute={canExecute} onClose={()=>setReview(undefined)}
-        onDone={()=>{setReview(undefined);setNotice(zh?'变更已下发，请到生产应用检查结果。':'Change applied. Verify the result in Production.');loadRequests();onRefreshGlobal();}}/>}
+        onDone={()=>{setReview(undefined);setNotice(zh?'变更已下发，请到对应项目空间检查结果。':'Change applied. Verify the result in the space.');loadRequests();onRefreshGlobal();}}/>}
       {review && !reviewSpace && <p role="alert">{zh?'找不到申请对应的生产空间，请刷新。':'Production space not found. Refresh the list.'}</p>}
       <div className="kb-section-tabs">
         {tabs.map((tb) => {

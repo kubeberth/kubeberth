@@ -144,7 +144,7 @@ export function DeliveryFlow({ tracks, spaces, live, serviceReports, zh }: Props
         .filter(Boolean)
         .join(' · '),
       href: productionLink,
-      action: text('查看生产应用', 'Open production'),
+      action: text('查看生产空间', 'Open production space'),
     };
   };
   const detail = details();

@@ -93,6 +93,14 @@ const VALID_TABS = new Set([
   'portal',
 ]);
 
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 function parseHashRoute(): {
   tab: string;
   spaceId?: string;
@@ -112,11 +120,11 @@ function parseHashRoute(): {
     return { tab: 'spaces', panel: 'templates', query: params };
   }
   if (parts[0] === 'spaces' && parts[1]) {
-    return { tab: 'spaces', spaceId: parts[1], query: params };
+    return { tab: 'spaces', spaceId: safeDecode(parts[1]), query: params };
   }
   // Legacy #/production links redirect seamlessly into unified SpacesView.
   if (parts[0] === 'production' && parts[1]) {
-    return { tab: 'spaces', spaceId: parts[1], query: params };
+    return { tab: 'spaces', spaceId: safeDecode(parts[1]), query: params };
   }
   if (parts[0] === 'production') {
     const nextParams = new URLSearchParams(params);

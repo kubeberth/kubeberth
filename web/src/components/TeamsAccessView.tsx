@@ -239,8 +239,8 @@ export const TeamsAccessView: React.FC<Props> = ({
   const editingSpace = editingToken && spacesById.get(editingToken.spaceId);
   const productionEdit = !!editingSpace && isProduction(editingSpace);
   const productionNotice = zh
-    ? '生产目标的开发工具接入仅限只读，由平台管理员授权。请前往“生产应用”提交变更。'
-    : 'Only platform administrators can grant read-only tool access to production. Submit changes in Production.';
+    ? '生产目标的开发工具接入仅限只读，由平台管理员授权。请前往对应生产空间提交变更。'
+    : 'Only platform administrators can grant read-only tool access to production. Submit changes in the production space.';
   const restrictLabel = zh ? '收窄为只读' : 'Restrict to read-only';
 
   const now = Date.now();

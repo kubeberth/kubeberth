@@ -29,6 +29,7 @@ import {
 import { Space, SpaceTopology, TopologyNode, VaultSecretMeta } from '../api';
 import { useTheme } from '../theme';
 import { useI18n } from '../i18n';
+import { formatMemberLabel } from '../memberDisplay';
 
 const AutoFitView: React.FC<{ count: number; spaceId: string; containerRef: React.RefObject<HTMLDivElement | null> }> = ({ count, spaceId, containerRef }) => {
   const { fitView } = useReactFlow();
@@ -60,6 +61,7 @@ interface Props {
   space: Space;
   topology: SpaceTopology | null;
   vaultSecrets: VaultSecretMeta[];
+  memberNames?: Record<string, string>;
   onInspectLogs?: (workloadName: string) => void;
 }
 
@@ -174,7 +176,7 @@ function KBNode({ data }: NodeProps<Node<KBNodeData>>) {
 const nodeTypes = { kbNode: KBNode };
 const edgeTypes = { beam: BeamEdge };
 
-export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSecrets, onInspectLogs }) => {
+export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSecrets, memberNames, onInspectLogs }) => {
   const { theme } = useTheme();
   const { t } = useI18n();
   const [selected, setSelected] = useState<KBNodeData | null>(null);
@@ -347,7 +349,7 @@ export const SpaceTopologyCanvas: React.FC<Props> = ({ space, topology, vaultSec
                 {selected.creator && (
                   <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-white/10">
                     <span className="text-slate-500 dark:text-zinc-400">{t.spaces.creator}</span>
-                    <span className="kb-mono text-indigo-600 dark:text-indigo-400">@{selected.creator}</span>
+                    <span className="text-indigo-600 dark:text-indigo-400">{formatMemberLabel(selected.creator, memberNames)}</span>
                   </div>
                 )}
                 {selected.accessUrl && (

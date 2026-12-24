@@ -106,7 +106,7 @@ export function stageStatus(
 }
 
 export function scopeHealth(items: ProductionWorkload[] | undefined | null, zh: boolean) {
-  if (items === undefined) return zh ? '请到生产应用页核对副本' : 'Check replicas in Production';
+  if (items === undefined) return zh ? '请到项目空间核对副本' : 'Check replicas in the space';
   if (items === null) return zh ? '空间运行状态未能读取' : 'Space status unavailable';
   if (!items.length) return zh ? '空间暂无可查询的工作负载' : 'No workloads in this space';
   const ready = items.reduce((n, w) => n + w.ready, 0);

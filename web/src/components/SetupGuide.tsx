@@ -146,7 +146,7 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
             <ExternalLink size={14} />
           </a>
           <a className="kb-text-link" href={guideURL(zh, 'production')} target="_blank" rel="noopener noreferrer">
-            {text('生产应用手册', 'Production guide')}
+            {text('生产治理手册', 'Production governance guide')}
             <ExternalLink size={14} />
           </a>
         </footer>

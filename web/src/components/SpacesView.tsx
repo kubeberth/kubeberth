@@ -78,6 +78,48 @@ function shortImage(img: string): string {
 
 const NETWORK_KINDS = new Set(['Service', 'HTTPRoute', 'TCPRoute', 'GRPCRoute', 'TLSRoute', 'Ingress', 'NetworkPolicy']);
 const STORAGE_CONFIG_KINDS = new Set(['PersistentVolumeClaim', 'ConfigMap', 'Secret']);
+const CONTROLLER_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob']);
+
+function safeDecodeHash(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function parseRatio(raw?: string): [number, number] | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2])];
+}
+
+function formatResourceStatus(status: string, zh: boolean): string {
+  if (!status) return '—';
+  if (!zh) return status;
+  const keyCount = status.match(/^(\d+)\s+keys?$/i);
+  if (keyCount) return `${keyCount[1]} 项`;
+  const map: Record<string, string> = {
+    Healthy: '运行正常',
+    Progressing: '更新中',
+    Running: '运行中',
+    Pending: '等待中',
+    Succeeded: '已完成',
+    Failed: '失败',
+    Bound: '已绑定',
+    Active: '正常',
+    Programmed: '已生效',
+    Accepted: '已接受',
+    Unprogrammed: '未生效',
+    Rejected: '已拒绝',
+  };
+  return map[status] || status;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 interface Props {
   canExecute: boolean;
@@ -225,6 +267,11 @@ export const SpacesView: React.FC<Props> = ({
   const [prodWatch, setProdWatch] = useState<ProductionChange | undefined>(undefined);
   const [wbError, setWbError] = useState('');
   const [kindFilter, setKindFilter] = useState('');
+  const [podSearch, setPodSearch] = useState('');
+  const [inlineDiagOpen, setInlineDiagOpen] = useState(initialView === 'diagnosis');
+  const [inlineDiagReport, setInlineDiagReport] = useState<SpaceDiagnosis | null>(null);
+  const [inlineDiagLoading, setInlineDiagLoading] = useState(false);
+  const [inlineDiagError, setInlineDiagError] = useState('');
   useEffect(() => {
     if (!routeSpaceId) setActiveSpace(null);
   }, [routeSpaceId]);
@@ -261,13 +308,28 @@ export const SpacesView: React.FC<Props> = ({
   const [diagLoading, setDiagLoading] = useState(false);
 
   // Pod / Build Logs modal
-  const [logTarget, setLogTarget] = useState<{ title: string; logs: string; loading: boolean } | null>(null);
+  const [logTarget, setLogTarget] = useState<{
+    title: string;
+    podName: string;
+    podCandidates: string[];
+    logs: string;
+    loading: boolean;
+    isBuild?: boolean;
+  } | null>(null);
+  const [logCopied, setLogCopied] = useState(false);
+  useEffect(() => {
+    if (!logTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLogTarget(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [logTarget]);
 
   // Create Space modal
   const [showCreate, setShowCreate] = useState(false);
   const [nsManual, setNsManual] = useState(false);
   const [environment, setEnvironment] = useState('');
-  const [restoreSnapshot,setRestoreSnapshot] = useState<string>();
   const zh = lang === 'zh';
   const defaults = {
     environment: 'dev',
@@ -454,7 +516,7 @@ export const SpacesView: React.FC<Props> = ({
       }
       if (initialSpaceId) {
         const found = list.find((s) => s.id === initialSpaceId);
-        const hashPath = window.location.hash.split('?')[0];
+        const hashPath = safeDecodeHash(window.location.hash.split('?')[0]);
         if (found && (hashPath === `#/spaces/${found.id}` || hashPath === `#/production/${found.id}`)) {
           const target = resolveViewTab(initialView);
           setActiveSpace(found);
@@ -476,7 +538,25 @@ export const SpacesView: React.FC<Props> = ({
 
   useEffect(() => {
     loadSpaces();
-  }, [selectedClusterId, teamFilter, initialSpaceId]);
+  }, [selectedClusterId, teamFilter]);
+
+  // Open space immediately from in-memory lists without flashing a full list reload.
+  useEffect(() => {
+    const targetId = routeSpaceId || initialSpaceId;
+    if (!targetId) return;
+    if (activeSpace?.id === targetId) {
+      if (initialSpaceId) onClearInitialSpace?.();
+      return;
+    }
+    const found = spaces.find((s) => s.id === targetId) || (allSpaces || []).find((s) => s.id === targetId);
+    if (found) {
+      const target = resolveViewTab(initialView);
+      setActiveSpace(found);
+      setSpaceTab(target.tab);
+      if (target.gov) setGovSection(target.gov);
+      if (initialSpaceId) onClearInitialSpace?.();
+    }
+  }, [routeSpaceId, initialSpaceId, spaces, allSpaces]);
 
   useEffect(() => {
     if (!form.clusterId && clusters.length > 0) {
@@ -484,11 +564,29 @@ export const SpacesView: React.FC<Props> = ({
     }
   }, [clusters, selectedClusterId]);
 
+  const loadInlineDiag = async (sp: Space) => {
+    setInlineDiagLoading(true);
+    setInlineDiagError('');
+    try {
+      const rep = await api.spaceDiagnose(sp.id);
+      setInlineDiagReport(rep);
+    } catch (err: any) {
+      setInlineDiagError(err?.message || (lang === 'zh' ? '无法采集诊断信息，请稍后重试。' : 'Failed to run diagnostics.'));
+      setInlineDiagReport(null);
+    } finally {
+      setInlineDiagLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!initialView || !activeSpace) return;
     const target = resolveViewTab(initialView);
     setSpaceTab(target.tab);
     if (target.gov) setGovSection(target.gov);
+    if (initialView === 'diagnosis') {
+      setInlineDiagOpen(true);
+      void loadInlineDiag(activeSpace);
+    }
   }, [initialView, activeSpace?.id]);
 
   const loadWorkbench = async (sp: Space, signal?: AbortSignal) => {
@@ -612,7 +710,10 @@ export const SpacesView: React.FC<Props> = ({
     });
     setEnvironment(activeSpace.environment || '');
     setKindFilter('');
-    setRestoreSnapshot(undefined);
+    setPodSearch('');
+    setInlineDiagOpen(initialView === 'diagnosis');
+    setInlineDiagReport(null);
+    setInlineDiagError('');
     setProdChange(undefined);
     setProdNotice('');
     setProdWatch(undefined);
@@ -620,6 +721,9 @@ export const SpacesView: React.FC<Props> = ({
     setEditRegistryId(activeSpace.registryId || '');
     const ctrl = new AbortController();
     loadWorkbench(activeSpace, ctrl.signal);
+    if (initialView === 'diagnosis') {
+      void loadInlineDiag(activeSpace);
+    }
     return () => ctrl.abort();
   }, [activeSpace?.id]);
 
@@ -871,7 +975,9 @@ export const SpacesView: React.FC<Props> = ({
           maxPods: Number(editQuota.maxPods) || 0,
         },
       });
-      setActiveSpace({ ...activeSpace, ...updated });
+      const merged = { ...activeSpace, ...updated };
+      setActiveSpace(merged);
+      void loadWorkbench(merged);
       onRefreshGlobal();
       setSettingsSaved(true);
       setTimeout(() => setSettingsSaved(false), 3000);
@@ -883,18 +989,41 @@ export const SpacesView: React.FC<Props> = ({
     }
   };
 
+  const fetchPodLogs = async (podName: string, podCandidates: string[]) => {
+    if (!activeSpace) return;
+    setLogCopied(false);
+    setLogTarget({ title: `Pod: ${podName}`, podName, podCandidates, logs: '', loading: true });
+    try {
+      const res = await api.getPodLogs(activeSpace.clusterId, activeSpace.namespace, podName, 200);
+      setLogTarget({ title: `Pod: ${podName}`, podName, podCandidates, logs: res.logs || (zh ? '(暂无日志输出)' : '(empty)'), loading: false });
+    } catch (err: any) {
+      setLogTarget({ title: `Pod: ${podName}`, podName, podCandidates, logs: `Error: ${err.message}`, loading: false });
+    }
+  };
+
   const openPodLogs = async (podOrWorkload: string) => {
     if (!activeSpace) return;
-    const matchPod =
-      resources.find((r) => r.kind === 'Pod' && (r.name === podOrWorkload || r.name.startsWith(podOrWorkload + '-')))?.name ||
-      podOrWorkload;
-    setLogTarget({ title: `Pod: ${matchPod}`, logs: '', loading: true });
-    try {
-      const res = await api.getPodLogs(activeSpace.clusterId, activeSpace.namespace, matchPod, 200);
-      setLogTarget({ title: `Pod: ${matchPod}`, logs: res.logs || '(empty)', loading: false });
-    } catch (err: any) {
-      setLogTarget({ title: `Pod: ${matchPod}`, logs: `Error: ${err.message}`, loading: false });
+    const allPods = resources.filter((r) => r.kind === 'Pod').map((r) => r.name);
+    const exact = allPods.find((n) => n === podOrWorkload);
+    if (exact) {
+      await fetchPodLogs(exact, [exact]);
+      return;
     }
+    const esc = escapeRegExp(podOrWorkload);
+    const deployOrSts = allPods.filter((n) => new RegExp(`^${esc}-([a-z0-9]{6,10}-[a-z0-9]{5}|\\d+)$`).test(n));
+    const candidates = deployOrSts.length > 0 ? deployOrSts : allPods.filter((n) => n.startsWith(podOrWorkload + '-'));
+    if (candidates.length === 0) {
+      setLogCopied(false);
+      setLogTarget({
+        title: `${podOrWorkload}`,
+        podName: '',
+        podCandidates: [],
+        logs: zh ? '当前工作负载暂无运行中的实例 Pod（可能副本数为 0 或正在调度中）。' : 'No running Pod instances found for this workload (may be scaled to 0 or scheduling).',
+        loading: false,
+      });
+      return;
+    }
+    await fetchPodLogs(candidates[0], candidates);
   };
 
   // --- Space Workbench Detail View ---
@@ -906,27 +1035,97 @@ export const SpacesView: React.FC<Props> = ({
     const totalSvcs = prodReport?.services?.length || 0;
     const passedSvcs = (prodReport?.services || []).filter((s) => prodReport?.verifications?.[s.name]?.result === 'passed').length;
 
-    const entries = topology?.nodes?.filter((n) => n.layer === 'entry') || [];
+    const topoEntries = topology?.nodes?.filter((n) => n.layer === 'entry') || [];
     const routeResources = resources.filter((r) => NETWORK_KINDS.has(r.kind) && r.kind !== 'Service');
+    const externalEntryMap = new Map<
+      string,
+      { id: string; kind: string; name: string; status: string; accessUrl?: string; detail?: string }
+    >();
+    for (const n of topoEntries) {
+      externalEntryMap.set(`${n.kind}/${n.name}`, {
+        id: n.id,
+        kind: n.kind,
+        name: n.name,
+        status: n.status,
+        accessUrl: n.accessUrl,
+        detail: n.detail,
+      });
+    }
+    for (const r of routeResources) {
+      const k = `${r.kind}/${r.name}`;
+      if (!externalEntryMap.has(k)) {
+        externalEntryMap.set(k, {
+          id: k,
+          kind: r.kind,
+          name: r.name,
+          status: r.status,
+          detail: r.ports?.length ? r.ports.join(', ') : undefined,
+        });
+      }
+    }
+    const externalEntries = Array.from(externalEntryMap.values());
     const svcItems = resources.filter((r) => r.kind === 'Service');
     const pvcItems = resources.filter((r) => r.kind === 'PersistentVolumeClaim');
     const cmItems = resources.filter((r) => r.kind === 'ConfigMap');
+    const vaultNameSet = new Set(vaultSecrets.map((v) => v.name));
+    const otherSecrets = resources.filter((r) => r.kind === 'Secret' && !vaultNameSet.has(r.name));
     const workloadResources = resources.filter((r) => !NETWORK_KINDS.has(r.kind) && !STORAGE_CONFIG_KINDS.has(r.kind));
-    const filteredWorkloads = kindFilter ? workloadResources.filter((r) => r.kind === kindFilter) : workloadResources;
-    const workloadKinds = Array.from(new Set(workloadResources.map((r) => r.kind))).sort();
-    const deployCount = workloadResources.filter((r) => ['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob'].includes(r.kind)).length;
+    const controllerItems = workloadResources.filter((r) => CONTROLLER_KINDS.has(r.kind));
     const podItems = workloadResources.filter((r) => r.kind === 'Pod');
-    const readyPodsCount = podItems.filter((p) => (p.status || '').toLowerCase() === 'running').length;
-    const readyReplicas = production && prodReport
-      ? prodWorkloads.reduce((sum, w) => sum + (w.available || 0), 0)
-      : readyPodsCount;
-    const desiredReplicas = production && prodReport
-      ? prodWorkloads.reduce((sum, w) => sum + (w.desired || 0), 0)
-      : podItems.length;
+    const otherWorkloadItems = workloadResources.filter((r) => !CONTROLLER_KINDS.has(r.kind) && r.kind !== 'Pod');
+    const deployCount = controllerItems.length;
+
+    const scaleControllers = controllerItems.filter((r) => ['Deployment', 'StatefulSet', 'DaemonSet'].includes(r.kind));
+    let readyReplicas = 0;
+    let desiredReplicas = 0;
+    if (production && prodReport) {
+      readyReplicas = prodWorkloads.reduce((sum, w) => sum + (w.available || 0), 0);
+      desiredReplicas = prodWorkloads.reduce((sum, w) => sum + (w.desired || 0), 0);
+    } else if (scaleControllers.some((c) => parseRatio(c.ready) !== null)) {
+      for (const c of scaleControllers) {
+        const pair = parseRatio(c.ready);
+        if (pair) {
+          readyReplicas += pair[0];
+          desiredReplicas += pair[1];
+        }
+      }
+    } else {
+      const activePods = podItems.filter((p) => (p.status || '').toLowerCase() !== 'succeeded');
+      desiredReplicas = activePods.length;
+      readyReplicas = activePods.filter((p) => {
+        const pair = parseRatio(p.ready);
+        if (pair) return pair[1] > 0 && pair[0] === pair[1];
+        return (p.status || '').toLowerCase() === 'running';
+      }).length;
+    }
+
     const showVaultSection = !production || canExecute;
     const showSettingsSection = !production || canExecute;
-    const storageConfigCount = pvcItems.length + cmItems.length + (showVaultSection ? vaultSecrets.length : 0);
-    const networkCount = entries.length + svcItems.length;
+    const storageConfigCount = pvcItems.length + cmItems.length + (showVaultSection ? vaultSecrets.length + otherSecrets.length : 0);
+    const networkCount = externalEntries.length + svcItems.length;
+    const prodWorkloadKeys = new Set(prodWorkloads.map((w) => `${w.kind}/${w.name}`));
+    const extraControllers = production ? controllerItems.filter((c) => !prodWorkloadKeys.has(`${c.kind}/${c.name}`)) : controllerItems;
+    const totalControllerCount = (production ? prodWorkloads.length : 0) + extraControllers.length;
+    const controllerKinds = Array.from(
+      new Set([
+        ...(production ? prodWorkloads.map((w) => w.kind) : []),
+        ...extraControllers.map((c) => c.kind),
+      ])
+    ).sort();
+    const visibleProdWorkloads = production
+      ? prodWorkloads.filter((w) => !kindFilter || w.kind === kindFilter)
+      : [];
+    const visibleExtraControllers = extraControllers.filter((c) => !kindFilter || c.kind === kindFilter);
+    const filteredPods = podSearch.trim()
+      ? podItems.filter((p) => p.name.toLowerCase().includes(podSearch.trim().toLowerCase()))
+      : podItems;
+    const workloadTabCount = totalControllerCount + podItems.length + otherWorkloadItems.length;
+    const isTestEmptySpace =
+      ['test', 'testing', 'staging', 'qa', 'uat', 'sit', '测试', '预发布'].includes((activeSpace.environment || '').trim().toLowerCase()) ||
+      (!activeSpace.environment && (
+        ['test', 'testing', 'staging', 'qa'].includes((clusters.find((c) => c.id === activeSpace.clusterId)?.env || '').toLowerCase()) ||
+        /(^|[-_])(test|testing|staging|qa)([-_]|$)/i.test(activeSpace.name)
+      ));
 
     const reasonLabels: Record<string, string> = zh
       ? { track: '发布目标', space: '手动指定', cluster: '生产集群', unknown: '环境待确认' }
@@ -938,7 +1137,7 @@ export const SpacesView: React.FC<Props> = ({
 
     const wbTabs = [
       { id: 'overview', label: zh ? '概览与拓扑' : 'Overview' },
-      { id: 'workloads', label: zh ? `工作负载 (${workloadResources.length})` : `Workloads (${workloadResources.length})` },
+      { id: 'workloads', label: zh ? `工作负载 (${workloadTabCount})` : `Workloads (${workloadTabCount})` },
       { id: 'network', label: zh ? `网络与访问 (${networkCount})` : `Network (${networkCount})` },
       { id: 'storage', label: zh ? `存储与配置 (${storageConfigCount})` : `Storage & Config (${storageConfigCount})` },
       { id: 'governance', label: zh ? '安全与治理' : 'Governance' },
@@ -998,9 +1197,11 @@ export const SpacesView: React.FC<Props> = ({
                 <span className="px-2 py-0.5 text-[11px] kb-mono rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                   {activeSpace.clusterName || activeSpace.clusterId}
                 </span>
-                <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200/70 dark:border-cyan-400/20">
-                  {purpose(activeSpace)}
-                </span>
+                {!(production && isProdEnvValue(activeSpace.environment || 'prod')) && (
+                  <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200/70 dark:border-cyan-400/20">
+                    {purpose(activeSpace)}
+                  </span>
+                )}
                 {(activeSpace.frozen || production) && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30">
                     <Lock className="w-3 h-3" /> {production ? (zh ? '生产保护 · 禁 AI 直写' : 'Protected · AI write blocked') : t.spaces.frozenBadge}
@@ -1230,7 +1431,12 @@ export const SpacesView: React.FC<Props> = ({
         {/* Tab 1: Overview & Topology */}
         {spaceTab === 'overview' && (
           <div className="space-y-4">
-            {resources.length === 0 && !wbLoading && !wbError ? (
+            {wbLoading && resources.length === 0 && !topology && !wbError ? (
+              <div className="kb-card p-8 text-center text-sm text-slate-500 dark:text-zinc-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+                {t.common.loading}
+              </div>
+            ) : resources.length === 0 && !wbLoading && !wbError ? (
               production ? (
                 <div className="kb-card p-6 space-y-4">
                   <div className="space-y-1.5">
@@ -1265,9 +1471,7 @@ export const SpacesView: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-              ) : ['test', 'testing', 'staging', 'qa'].includes(
-                  (clusters.find((c) => c.id === activeSpace.clusterId)?.env || '').toLowerCase()
-                ) || /(^|[-_])(test|testing|staging|qa)([-_]|$)/i.test(activeSpace.name) ? (
+              ) : isTestEmptySpace ? (
                 <div className="kb-card p-6 space-y-4">
                   <div className="space-y-1.5">
                     <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -1355,7 +1559,7 @@ export const SpacesView: React.FC<Props> = ({
                       <Globe size={14} className="text-cyan-500" />
                     </div>
                     <div className="text-xl font-bold kb-mono mt-1 text-slate-900 dark:text-white">
-                      {entries.length} <span className="text-xs font-normal text-slate-400">{zh ? '入口' : 'routes'}</span>
+                      {externalEntries.length} <span className="text-xs font-normal text-slate-400">{zh ? '入口' : 'routes'}</span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
                       {zh ? `${svcItems.length} 个集群内服务` : `${svcItems.length} internal Services`}
@@ -1432,6 +1636,64 @@ export const SpacesView: React.FC<Props> = ({
                   )}
                 </div>
 
+                {/* Compact Quota, Guardrails & Quick Access Summary Bar */}
+                <section className="kb-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0 text-slate-600 dark:text-zinc-300">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-zinc-100">
+                      <Shield className="w-3.5 h-3.5 text-indigo-500" />
+                      {zh ? '配额上限' : 'Quota'}:
+                      <span className="kb-mono font-normal text-slate-600 dark:text-zinc-300">
+                        {[
+                          activeSpace.quota?.cpuLimit ? `CPU ${activeSpace.quota.cpuLimit}` : '',
+                          activeSpace.quota?.memoryLimit ? `${zh ? '内存' : 'Mem'} ${activeSpace.quota.memoryLimit}` : '',
+                          activeSpace.quota?.storageLimit ? `${zh ? '存储' : 'Storage'} ${activeSpace.quota.storageLimit}` : '',
+                          activeSpace.quota?.maxPods ? `Pods ${activeSpace.quota.maxPods}` : '',
+                        ].filter(Boolean).join(' · ') || (zh ? '未限制' : 'Unset')}
+                      </span>
+                    </span>
+                    <span className="text-slate-500 dark:text-zinc-400">
+                      {production
+                        ? (zh ? '护栏：禁止 AI 直写 · 变更走审批' : 'Guardrails: AI write blocked')
+                        : activeSpace.strictGuardrails
+                          ? (zh ? '护栏：严格模式' : 'Guardrails: strict')
+                          : (zh ? '护栏：已启用' : 'Guardrails: active')}
+                    </span>
+                    {activeSpace.autoSleepSchedule && (
+                      <span className="kb-mono text-sky-700 dark:text-sky-300">
+                        {zh ? `定时休眠 ${activeSpace.autoSleepSchedule}` : `Auto-sleep ${activeSpace.autoSleepSchedule}`}
+                      </span>
+                    )}
+                    {activeSpace.ttlExpiresAt && (
+                      <span className="kb-mono text-amber-700 dark:text-amber-300">
+                        {zh ? `到期 ${shortTime(activeSpace.ttlExpiresAt)}` : `Expires ${shortTime(activeSpace.ttlExpiresAt)}`}
+                      </span>
+                    )}
+                    {externalEntries.filter((e) => e.accessUrl).slice(0, 2).map((e) => (
+                      <a
+                        key={e.id}
+                        href={e.accessUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="kb-text-link kb-mono text-[11px] max-w-[220px] truncate"
+                        title={e.accessUrl}
+                      >
+                        <Globe className="w-3 h-3 shrink-0" />
+                        {e.accessUrl}
+                      </a>
+                    ))}
+                  </div>
+                  {showSettingsSection && (
+                    <button
+                      type="button"
+                      onClick={() => { setGovSection('settings'); setSpaceTab('governance'); }}
+                      className="kb-text-link text-xs shrink-0"
+                    >
+                      {zh ? '调整护栏与配额' : 'Guardrails & Quota'}
+                      <ArrowRight size={13} />
+                    </button>
+                  )}
+                </section>
+
                 {/* Live Service Checks (Protected / Production Spaces) */}
                 {production && prodReport && (
                   <ServiceChecks
@@ -1440,7 +1702,11 @@ export const SpacesView: React.FC<Props> = ({
                     tracks={spaceTracks}
                     canExecute={canExecute}
                     update={() => { loadWorkbench(activeSpace); onRefreshGlobal(); }}
-                    diagnose={() => { void handleDiagnose(); }}
+                    diagnose={() => {
+                      setSpaceTab('workloads');
+                      setInlineDiagOpen(true);
+                      void loadInlineDiag(activeSpace);
+                    }}
                     memberNames={memberNames}
                   />
                 )}
@@ -1449,63 +1715,182 @@ export const SpacesView: React.FC<Props> = ({
                 )}
 
                 {/* Topology Canvas (open by default so layout never jumps on expand) */}
-                {(resources.length > 0 || (topology?.nodes?.length ?? 0) > 0) && (
-                  <section className="kb-card p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-900 dark:text-white">
-                        <Activity className="w-4 h-4 text-indigo-500" />
-                        {t.spaces.topologyTitle}
-                      </h2>
-                      {topology && (
-                        <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
-                          <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
-                          <span>Routes {topology.summary.routeCount}</span>
-                          <span>PVCs {topology.summary.pvcCount}</span>
-                          <span>Secrets {vaultSecrets.length}</span>
-                        </div>
-                      )}
+                <section className="kb-card p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-semibold text-sm flex items-center gap-2 text-slate-900 dark:text-white">
+                      <Activity className="w-4 h-4 text-indigo-500" />
+                      {t.spaces.topologyTitle}
+                    </h2>
+                    {topology && (
+                      <div className="flex items-center gap-3 text-xs kb-mono text-slate-500 dark:text-zinc-400">
+                        <span>Pods {topology.summary.readyPods}/{topology.summary.totalPods}</span>
+                        <span>Routes {topology.summary.routeCount}</span>
+                        <span>PVCs {topology.summary.pvcCount}</span>
+                        {showVaultSection && <span>Secrets {vaultSecrets.length}</span>}
+                      </div>
+                    )}
+                  </div>
+                  {(topology?.nodes?.length ?? 0) === 0 && (!showVaultSection || vaultSecrets.length === 0) ? (
+                    <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
+                      {zh ? '当前空间暂未检测到可绘制拓扑的工作负载或依赖节点。' : t.spaces.topologyEmpty}
                     </div>
+                  ) : (
                     <SpaceTopologyCanvas
                       space={activeSpace}
                       topology={topology}
-                      vaultSecrets={vaultSecrets}
+                      vaultSecrets={showVaultSection ? vaultSecrets : []}
+                      memberNames={memberNames}
                       onInspectLogs={(name) => openPodLogs(name)}
                     />
-                  </section>
-                )}
+                  )}
+                </section>
               </>
             )}
           </div>
         )}
 
-        {/* Tab 2: Workloads (Deployments, StatefulSets, Jobs, Pods + Controlled Prod Ops + Non-Prod Builds) */}
+        {/* Tab 2: Workloads (Inline Diagnostics + Zero-Duplication Controllers + Dedicated Pods + Non-Prod Builds) */}
         {spaceTab === 'workloads' && (
           <div className="space-y-4">
-            {/* Controlled Production Workload Operations */}
-            {production && prodReport && prodWorkloads.length > 0 && (
-              <section className="kb-card p-4 space-y-3">
+            {/* Inline Diagnostics & Events Panel (supports ?view=diagnosis and ServiceChecks drill-down) */}
+            {inlineDiagOpen && (
+              <section className="kb-card p-4 space-y-3 border-indigo-200/80 dark:border-indigo-500/30">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-indigo-500" />
-                      {zh ? '受控工作负载操作（预览 · 审批 · 审计）' : 'Controlled Workload Ops'}
-                    </h2>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Stethoscope className="w-4 h-4 text-cyan-500" />
+                    {zh ? '事件与健康诊断' : 'Events & Diagnostics'}
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="kb-btn-secondary !py-1 !px-2.5 !text-xs"
+                      disabled={inlineDiagLoading}
+                      onClick={() => void loadInlineDiag(activeSpace)}
+                    >
+                      <RefreshCw size={13} className={inlineDiagLoading ? 'animate-spin' : ''} />
+                      {zh ? '刷新诊断' : 'Refresh'}
+                    </button>
+                    <button
+                      type="button"
+                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                      aria-label={t.common.close}
+                      onClick={() => setInlineDiagOpen(false)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+                {inlineDiagLoading && !inlineDiagReport ? (
+                  <p className="text-xs text-slate-500">{zh ? '正在采集事件与健康状态…' : 'Collecting events and health…'}</p>
+                ) : inlineDiagError ? (
+                  <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{inlineDiagError}</p>
+                ) : inlineDiagReport ? (
+                  <div className="space-y-3 text-xs">
+                    <div className={`p-2.5 rounded-xl flex items-center gap-2 ${inlineDiagReport.healthy ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'}`}>
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {zh
+                          ? `实例就绪 ${inlineDiagReport.readyPods}/${inlineDiagReport.totalPods} · 服务 ${inlineDiagReport.services.length} · 告警事件 ${inlineDiagReport.warningEvents.length} · 采集于 ${formatTime(inlineDiagReport.diagnosedAt)}`
+                          : inlineDiagReport.summary}
+                      </span>
+                    </div>
+                    {inlineDiagReport.hints.length > 0 && (
+                      <ul className="space-y-1 text-slate-600 dark:text-zinc-300 list-disc pl-5">
+                        {inlineDiagReport.hints.map((h, i) => <li key={i}>{h}</li>)}
+                      </ul>
+                    )}
+                    {inlineDiagReport.unhealthyPods.length > 0 && (
+                      <div className="space-y-1.5">
+                        {inlineDiagReport.unhealthyPods.map((p) => (
+                          <div key={p.podName} className="rounded-lg border border-rose-200 dark:border-rose-500/30 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <span className="kb-mono text-rose-700 dark:text-rose-300">{p.podName} · {p.issue} ({zh ? `${p.restartCount} 次重启` : `${p.restartCount} restarts`})</span>
+                            <button type="button" className="kb-text-link text-xs" onClick={() => void openPodLogs(p.podName)}>{t.spaces.viewLogs}</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {inlineDiagReport.warningEvents.length > 0 && (
+                      <div className="space-y-1 max-h-40 overflow-y-auto">
+                        {inlineDiagReport.warningEvents.map((ev, idx) => (
+                          <div key={idx} className="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-400/20">
+                            <span className="kb-mono font-semibold text-amber-900 dark:text-amber-200">{ev.object} · {ev.reason}</span>
+                            <span className="text-amber-600 dark:text-amber-400 ml-2">×{ev.count}</span>
+                            <div className="text-slate-600 dark:text-zinc-300 mt-0.5 break-words">{ev.message}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </section>
+            )}
+
+            {/* Section 1: Unified Workload Controllers (Each Deployment/StatefulSet/Job rendered EXACTLY ONCE) */}
+            <section className="kb-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    {production ? <ShieldCheck className="w-4 h-4 text-indigo-500" /> : <Box className="w-4 h-4 text-indigo-500" />}
+                    {zh ? `工作负载控制器 (${totalControllerCount})` : `Workload Controllers (${totalControllerCount})`}
+                  </h2>
+                  {production && (
                     <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                       {canExecute
-                        ? (zh ? '支持在不暴露集群权限的情况下，预览并执行滚动重启与副本调整。' : 'Preview and execute rolling restarts or replica changes.')
-                        : (zh ? '团队负责人可预览变更并提交管理员/运维审批执行。' : 'Team leads can preview changes and request administrator approval.')}
+                        ? (zh ? '支持预览后执行滚动重启与副本调整，变更写入操作审计。' : 'Preview and execute rolling restarts or scaling with full audit.')
+                        : (zh ? '团队负责人可预览变更并提交管理员或运维审批执行。' : 'Team leads can preview changes and request administrator approval.')}
                     </p>
-                  </div>
-                  {prodReport.sampledAt && (
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {controllerKinds.length > 1 && (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <button
+                        onClick={() => setKindFilter('')}
+                        className={`px-2 py-1 text-xs rounded-lg cursor-pointer ${kindFilter === '' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'}`}
+                      >
+                        {t.common.all}
+                      </button>
+                      {controllerKinds.map((k) => (
+                        <button
+                          key={k}
+                          onClick={() => setKindFilter(k)}
+                          className={`px-2 py-1 text-xs rounded-lg cursor-pointer ${kindFilter === k ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'}`}
+                        >
+                          {k}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="kb-btn-secondary !py-1 !px-2.5 !text-xs"
+                    onClick={() => {
+                      const next = !inlineDiagOpen;
+                      setInlineDiagOpen(next);
+                      if (next && !inlineDiagReport) void loadInlineDiag(activeSpace);
+                    }}
+                  >
+                    <Stethoscope size={13} className="text-cyan-500" />
+                    {inlineDiagOpen ? (zh ? '收起诊断' : 'Hide diagnostics') : (zh ? '事件与诊断' : 'Diagnostics')}
+                  </button>
+                  {production && prodReport?.sampledAt && (
                     <span className="text-[11px] text-slate-400 kb-mono">{zh ? '采集于 ' : 'As of '}{formatTime(prodReport.sampledAt)}</span>
                   )}
                 </div>
+              </div>
+
+              {visibleProdWorkloads.length === 0 && visibleExtraControllers.length === 0 ? (
+                <div className="text-xs text-slate-400 py-8 text-center">
+                  {wbLoading ? t.common.loading : (zh ? '当前空间暂无工作负载控制器。' : 'No workload controllers in this space.')}
+                </div>
+              ) : (
                 <div className="space-y-2.5">
-                  {prodWorkloads.map((w) => {
+                  {visibleProdWorkloads.map((w) => {
                     const key = w.kind + '/' + w.name;
                     const next = Number(replicaDrafts[key] ?? w.desired);
                     const disabled = Boolean(prodWatch || w.managedBy);
                     const stLabel = w.status === 'ready' ? (zh ? '副本已就绪' : 'Ready') : w.status === 'stopped' ? (zh ? '已停止' : 'Stopped') : w.status === 'updating' ? (zh ? '更新中' : 'Updating') : (zh ? '未就绪' : 'Not ready');
+                    const meta = controllerItems.find((c) => c.kind === w.kind && c.name === w.name);
                     return (
                       <article className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] px-4 py-3 space-y-2.5" key={key}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1518,8 +1903,13 @@ export const SpacesView: React.FC<Props> = ({
                                 {w.images.map(shortImage).join(', ')}
                               </span>
                             )}
+                            {meta?.createdByUser && (
+                              <span className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                                {formatMemberLabel(meta.createdByUser, memberNames)}
+                              </span>
+                            )}
                           </div>
-                          <div className="flex items-center gap-3 text-xs">
+                          <div className="flex items-center gap-3 text-xs shrink-0">
                             <span className="text-slate-500 dark:text-zinc-400 kb-mono">
                               {zh ? `更新 ${w.updated} · 可用 ${w.available} · 期望 ${w.desired}` : `${w.updated}/${w.available}/${w.desired}`}
                             </span>
@@ -1528,6 +1918,11 @@ export const SpacesView: React.FC<Props> = ({
                             </span>
                           </div>
                         </div>
+                        {w.desired > 0 && (
+                          <span aria-hidden="true" className="kb-replicas" data-ready={w.status === 'ready'}>
+                            <span style={{ width: `${Math.min(100, (100 * w.ready) / w.desired)}%` }} />
+                          </span>
+                        )}
                         {w.managedBy ? (
                           <p className="text-xs text-slate-500">
                             {zh ? '此对象由外部控制器管理，请在来源系统修改。' : 'Managed by external controller.'} {w.managedBy}
@@ -1561,66 +1956,117 @@ export const SpacesView: React.FC<Props> = ({
                             >
                               {zh ? '预览调整副本' : 'Preview scaling'}
                             </button>
-                            <button
-                              type="button"
-                              className="kb-text-link text-xs ml-auto"
-                              onClick={() => void openPodLogs(w.name)}
-                            >
-                              <Terminal size={13} />
-                              {t.spaces.viewLogs}
-                            </button>
+                            {!!w.restartBlocked && (
+                              <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                                {zh ? '当前更新策略或暂停状态不支持滚动重启' : 'Rolling restart unavailable'}
+                              </span>
+                            )}
+                            <div className="flex items-center gap-3 ml-auto">
+                              <button
+                                type="button"
+                                className="kb-text-link text-xs"
+                                onClick={() => {
+                                  setInlineDiagOpen(true);
+                                  void loadInlineDiag(activeSpace);
+                                }}
+                              >
+                                <Stethoscope size={13} />
+                                {zh ? '诊断' : 'Diagnostics'}
+                              </button>
+                              <button
+                                type="button"
+                                className="kb-text-link text-xs"
+                                onClick={() => void openPodLogs(w.name)}
+                              >
+                                <Terminal size={13} />
+                                {t.spaces.viewLogs}
+                              </button>
+                            </div>
                           </div>
                         )}
                       </article>
                     );
                   })}
-                </div>
-              </section>
-            )}
 
-            {/* Workloads & Pods Inventory Table */}
+                  {visibleExtraControllers.map((it) => {
+                    const pair = parseRatio(it.ready);
+                    const pct = pair && pair[1] > 0 ? Math.min(100, (100 * pair[0]) / pair[1]) : 0;
+                    const isReady = pair ? pair[0] >= pair[1] && pair[1] > 0 : ['healthy', 'succeeded', 'active'].includes((it.status || '').toLowerCase());
+                    return (
+                      <article key={`${it.kind}/${it.name}`} className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/40 dark:bg-white/[0.015] px-4 py-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <Box size={15} className="text-indigo-500 shrink-0" />
+                            <strong className="text-sm text-slate-900 dark:text-white kb-mono break-all">{it.name}</strong>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] kb-mono text-slate-600 dark:text-zinc-300">{it.kind}</span>
+                            {!!it.images?.length && (
+                              <span className="text-[11px] kb-mono text-slate-500 dark:text-zinc-400 truncate max-w-md" title={it.images.join('\n')}>
+                                {it.images.map(shortImage).join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3 text-xs shrink-0">
+                            {it.createdByUser && (
+                              <span className="text-indigo-600 dark:text-indigo-400">
+                                {formatMemberLabel(it.createdByUser, memberNames)}
+                              </span>
+                            )}
+                            <span className={`px-2 py-0.5 rounded-full ${statusBadgeClass(it.status)}`}>
+                              {formatResourceStatus(it.status, zh)}{it.ready ? ` (${it.ready})` : ''}
+                            </span>
+                            {(it.kind === 'Deployment' || it.kind === 'StatefulSet' || it.kind === 'DaemonSet') && (
+                              <button
+                                type="button"
+                                onClick={() => void openPodLogs(it.name)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <Terminal className="w-3.5 h-3.5" />
+                                {t.spaces.viewLogs}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {pair && pair[1] > 0 && (
+                          <span aria-hidden="true" className="kb-replicas" data-ready={isReady}>
+                            <span style={{ width: `${pct}%` }} />
+                          </span>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Dedicated Pods Table */}
             <section className="kb-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {zh ? '工作负载与实例' : 'Workloads & Pods'} ({kindFilter ? `${filteredWorkloads.length} / ${workloadResources.length}` : workloadResources.length})
+                  {zh ? `运行实例 Pods (${podItems.length})` : `Pod Instances (${podItems.length})`}
                 </h2>
-                {workloadKinds.length > 0 && (
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      onClick={() => setKindFilter('')}
-                      className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
-                        kindFilter === ''
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
-                      }`}
-                    >
-                      {t.common.all}
-                    </button>
-                    {workloadKinds.map((k) => (
-                      <button
-                        key={k}
-                        onClick={() => setKindFilter(k)}
-                        className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer ${
-                          kindFilter === k
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-zinc-300'
-                        }`}
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
+                {podItems.length > 6 && (
+                  <label className="relative flex items-center">
+                    <Search size={13} className="absolute left-2.5 text-slate-400 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={podSearch}
+                      onChange={(e) => setPodSearch(e.target.value)}
+                      placeholder={zh ? '搜索 Pod 名称' : 'Filter pods'}
+                      className="kb-input !pl-8 !py-1 !text-xs !w-48"
+                    />
+                  </label>
                 )}
               </div>
-              {filteredWorkloads.length === 0 ? (
-                <div className="text-xs text-slate-400 py-8 text-center">{wbLoading ? t.common.loading : (zh ? '当前空间暂无工作负载或运行中的实例。' : t.common.empty)}</div>
+              {filteredPods.length === 0 ? (
+                <div className="text-xs text-slate-400 py-6 text-center">
+                  {wbLoading ? t.common.loading : (podItems.length ? (zh ? '没有匹配的 Pod 实例。' : 'No matching pods.') : (zh ? '当前空间暂无运行中的 Pod。' : 'No pods in this space.'))}
+                </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-left text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-white/10">
-                        <th className="pb-2 pr-3 font-medium">{zh ? '类型' : 'Kind'}</th>
-                        <th className="pb-2 pr-3 font-medium">{zh ? '名称' : 'Name'}</th>
+                        <th className="pb-2 pr-3 font-medium">{zh ? '实例名称' : 'Pod Name'}</th>
                         <th className="pb-2 pr-3 font-medium">{zh ? '镜像' : 'Image'}</th>
                         <th className="pb-2 pr-3 font-medium">{t.common.status}</th>
                         <th className="pb-2 pr-3 font-medium">{t.spaces.creator}</th>
@@ -1628,35 +2074,28 @@ export const SpacesView: React.FC<Props> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {filteredWorkloads.map((it) => (
-                        <tr key={`${it.kind}/${it.name}`} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
-                          <td className="py-2.5 pr-3">
-                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-300 kb-mono">
-                              {it.kind}
-                            </span>
-                          </td>
+                      {filteredPods.map((it) => (
+                        <tr key={it.name} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
                           <td className="py-2.5 pr-3 kb-mono font-medium text-slate-800 dark:text-zinc-200">{it.name}</td>
                           <td className="py-2.5 pr-3 kb-mono text-slate-500 dark:text-zinc-400 max-w-[260px] truncate" title={it.images?.join('\n')}>
                             {it.images?.length ? it.images.map(shortImage).join(', ') : '-'}
                           </td>
                           <td className="py-2.5 pr-3">
-                            <span className={`px-2 py-0.5 rounded-full kb-mono ${statusBadgeClass(it.status)}`}>
-                              {it.status} {it.ready ? `(${it.ready})` : ''}
+                            <span className={`px-2 py-0.5 rounded-full ${statusBadgeClass(it.status)}`}>
+                              {formatResourceStatus(it.status, zh)}{it.ready ? ` (${it.ready})` : ''}
                             </span>
                           </td>
                           <td className="py-2.5 pr-3 text-indigo-600 dark:text-indigo-400">
                             {it.createdByUser ? formatMemberLabel(it.createdByUser, memberNames) : '-'}
                           </td>
                           <td className="py-2.5 text-right">
-                            {(it.kind === 'Pod' || it.kind === 'Deployment' || it.kind === 'StatefulSet') && (
-                              <button
-                                onClick={() => openPodLogs(it.name)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
-                              >
-                                <Terminal className="w-3.5 h-3.5" />
-                                {t.spaces.viewLogs}
-                              </button>
-                            )}
+                            <button
+                              onClick={() => openPodLogs(it.name)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-indigo-600 dark:text-cyan-400 hover:bg-indigo-50 dark:hover:bg-white/5 cursor-pointer"
+                            >
+                              <Terminal className="w-3.5 h-3.5" />
+                              {t.spaces.viewLogs}
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -1665,6 +2104,28 @@ export const SpacesView: React.FC<Props> = ({
                 </div>
               )}
             </section>
+
+            {/* Optional Other Workload Objects (only when non-empty) */}
+            {otherWorkloadItems.length > 0 && (
+              <section className="kb-card p-4 space-y-2.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {zh ? `其他工作负载对象 (${otherWorkloadItems.length})` : `Other Workload Objects (${otherWorkloadItems.length})`}
+                </h2>
+                <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+                  {otherWorkloadItems.map((it) => (
+                    <div key={`${it.kind}/${it.name}`} className="py-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-white/10 kb-mono text-slate-600 dark:text-zinc-300">{it.kind}</span>
+                        <span className="kb-mono font-medium truncate">{it.name}</span>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full ${statusBadgeClass(it.status)}`}>
+                        {formatResourceStatus(it.status, zh)}{it.ready ? ` (${it.ready})` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Non-prod In-Cluster Source Builds (Kaniko) */}
             {!production && (
@@ -1700,15 +2161,16 @@ export const SpacesView: React.FC<Props> = ({
                           <div className="text-slate-400">{b.gitUrl} ({b.gitRef}) · {formatMemberLabel(b.triggeredBy, memberNames)}</div>
                         </div>
                         <button
-                          onClick={async () => {
-                            setLogTarget({ title: `Build: ${b.id}`, logs: '', loading: true });
-                            try {
-                              const res = await api.getSpaceBuildLogs(activeSpace.id, b.id);
-                              setLogTarget({ title: `Build: ${b.id} (${res.status})`, logs: res.logs, loading: false });
-                            } catch (err: any) {
-                              setLogTarget({ title: `Build: ${b.id}`, logs: err.message, loading: false });
-                            }
-                          }}
+                        onClick={async () => {
+                          setLogCopied(false);
+                          setLogTarget({ title: `Build: ${b.id}`, podName: '', podCandidates: [], logs: '', loading: true, isBuild: true });
+                          try {
+                            const res = await api.getSpaceBuildLogs(activeSpace.id, b.id);
+                            setLogTarget({ title: `Build: ${b.id} (${res.status})`, podName: '', podCandidates: [], logs: res.logs, loading: false, isBuild: true });
+                          } catch (err: any) {
+                            setLogTarget({ title: `Build: ${b.id}`, podName: '', podCandidates: [], logs: err.message, loading: false, isBuild: true });
+                          }
+                        }}
                           className="kb-btn-secondary py-1 px-2.5 text-xs"
                         >
                           <Terminal className="w-3.5 h-3.5" />
@@ -1731,7 +2193,7 @@ export const SpacesView: React.FC<Props> = ({
                 <div>
                   <h2 className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-white">
                     <Globe size={16} className="text-cyan-500" />
-                    {zh ? `对外访问入口 (${entries.length || routeResources.length})` : `External Routes (${entries.length || routeResources.length})`}
+                    {zh ? `对外访问入口 (${externalEntries.length})` : `External Routes (${externalEntries.length})`}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                     {zh ? 'HTTPRoute / TCPRoute / Ingress 经平台网关统一管控与审批。' : 'HTTPRoute, TCPRoute, and Ingress entries managed through platform guardrails.'}
@@ -1741,7 +2203,7 @@ export const SpacesView: React.FC<Props> = ({
                   {zh ? '审批记录 →' : 'Approvals →'}
                 </a>
               </div>
-              {entries.length === 0 && routeResources.length === 0 ? (
+              {externalEntries.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-zinc-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl space-y-1.5">
                   <p>{zh ? '当前空间暂无对外访问入口。' : 'No external routes configured yet.'}</p>
                   <p className="text-[11px] text-slate-400">
@@ -1750,9 +2212,9 @@ export const SpacesView: React.FC<Props> = ({
                       : (zh ? '开发者可通过 MCP 工具 request_route 提交入口申请，或本地 port-forward 自测。' : 'Request a route via MCP request_route, or test locally with port-forward.')}
                   </p>
                 </div>
-              ) : entries.length > 0 ? (
+              ) : (
                 <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
-                  {entries.map((n) => (
+                  {externalEntries.map((n) => (
                     <div key={n.id} className="py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
@@ -1765,19 +2227,7 @@ export const SpacesView: React.FC<Props> = ({
                           n.detail && <div className="text-slate-500 truncate mt-1">{n.detail}</div>
                         )}
                       </div>
-                      <span className={`px-2 py-0.5 rounded-full kb-mono shrink-0 ${statusBadgeClass(n.status)}`}>{n.status}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
-                  {routeResources.map((r) => (
-                    <div key={`${r.kind}/${r.name}`} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 kb-mono text-[10px]">{r.kind}</span>
-                        <span className="font-semibold kb-mono text-slate-900 dark:text-white truncate">{r.name}</span>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded-full kb-mono shrink-0 ${statusBadgeClass(r.status)}`}>{r.status}</span>
+                      <span className={`px-2 py-0.5 rounded-full shrink-0 ${statusBadgeClass(n.status)}`}>{formatResourceStatus(n.status, zh)}</span>
                     </div>
                   ))}
                 </div>
@@ -1843,16 +2293,25 @@ export const SpacesView: React.FC<Props> = ({
                       {zh ? '数据卷独立于容器生命周期，发布与快照回滚均保留已有 PVC 数据。' : 'PVC data persists independently across releases and snapshot rollbacks.'}
                     </p>
                   </div>
-                  {(!production || canExecute) && (
+                  {!production ? (
                     <button onClick={() => void openVolModal(activeSpace)} className="kb-btn-secondary py-1.5 px-2.5 text-xs shrink-0">
                       <Plus className="w-3.5 h-3.5" />
                       {t.spaces.allocateVolBtn}
                     </button>
+                  ) : (
+                    <a
+                      href={canExecute ? `#/pools/storage?space=${encodeURIComponent(activeSpace.id)}` : '#/approvals'}
+                      className="kb-text-link text-xs shrink-0"
+                    >
+                      {zh ? '生产存储卷需经审批申请准备 →' : 'Provision via approved requests →'}
+                    </a>
                   )}
                 </div>
                 {pvcItems.length === 0 ? (
                   <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-white/10 rounded-xl">
-                    {zh ? '当前空间暂无存储卷。有状态服务部署前可在此预分配 PVC。' : 'No PersistentVolumeClaims found in this space.'}
+                    {production
+                      ? (zh ? '当前生产空间暂无存储卷，请通过审批申请准备独立 PVC。' : 'No PVCs in this production space. Provision via approved requests.')
+                      : (zh ? '当前空间暂无存储卷。有状态服务部署前可在此预分配 PVC。' : 'No PersistentVolumeClaims found in this space.')}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
@@ -1861,11 +2320,11 @@ export const SpacesView: React.FC<Props> = ({
                         <div>
                           <div className="font-semibold kb-mono text-slate-900 dark:text-white">{pvc.name}</div>
                           <div className="text-slate-500 dark:text-zinc-400 mt-0.5">
-                            {pvc.ready || pvc.status}
+                            {pvc.ready || formatResourceStatus(pvc.status, zh)}
                             {pvc.createdByUser ? ` · ${formatMemberLabel(pvc.createdByUser, memberNames)}` : ''}
                           </div>
                         </div>
-                        <span className={`px-2 py-0.5 rounded-full kb-mono shrink-0 ${statusBadgeClass(pvc.status)}`}>{pvc.status}</span>
+                        <span className={`px-2 py-0.5 rounded-full shrink-0 ${statusBadgeClass(pvc.status)}`}>{formatResourceStatus(pvc.status, zh)}</span>
                       </div>
                     ))}
                   </div>
@@ -1897,7 +2356,7 @@ export const SpacesView: React.FC<Props> = ({
                           )}
                         </div>
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 kb-mono shrink-0">
-                          {zh ? (cm.status || '').replace(/^(\d+)\s+keys?$/i, '$1 项') : (cm.ready || cm.status)}
+                          {formatResourceStatus(cm.status || cm.ready || '', zh)}
                         </span>
                       </div>
                     ))}
@@ -1955,6 +2414,35 @@ export const SpacesView: React.FC<Props> = ({
                     ))}
                   </div>
                 )}
+              </section>
+            )}
+
+            {showVaultSection && otherSecrets.length > 0 && (
+              <section className="kb-card p-5 space-y-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-slate-500" />
+                    {zh ? `集群其他密钥（仅展示类型与名称 · ${otherSecrets.length}）` : `Other Cluster Secrets (${otherSecrets.length})`}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                    {zh ? '由 Kubernetes、镜像仓库或外部工具创建的 Secret，绝不返回明文值。' : 'Secrets managed outside Vault; values are never exposed.'}
+                  </p>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                  {otherSecrets.map((sec) => (
+                    <div key={sec.name} className="py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold kb-mono text-slate-900 dark:text-white truncate">{sec.name}</div>
+                        {sec.createdByUser && (
+                          <div className="text-slate-500 dark:text-zinc-400 mt-0.5">{formatMemberLabel(sec.createdByUser, memberNames)}</div>
+                        )}
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 kb-mono shrink-0">
+                        {sec.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </section>
             )}
           </div>
@@ -2037,7 +2525,7 @@ export const SpacesView: React.FC<Props> = ({
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
-                            <button onClick={() => production ? setRestoreSnapshot(sn.id) : handleRollback(sn.id)} disabled={saving || sn.resourceCount < 1 || (!production && activeSpace.frozen)} className="kb-btn-secondary py-1.5 px-3 text-xs">
+                            <button onClick={() => production ? setProdChange({ action: 'restore', snapshotId: sn.id, releaseId: linkedRel?.id }) : handleRollback(sn.id)} disabled={saving || sn.resourceCount < 1 || (!production && activeSpace.frozen)} className="kb-btn-secondary py-1.5 px-3 text-xs">
                               <RotateCcw className="w-3.5 h-3.5 text-indigo-500" />
                               {production ? (canExecute ? (zh ? '预览配置恢复' : 'Review restore') : (zh ? '申请恢复' : 'Request restore')) : t.spaces.snapRollbackBtn}
                             </button>
@@ -2391,9 +2879,6 @@ export const SpacesView: React.FC<Props> = ({
           </div>
         )}
 
-        {restoreSnapshot && <ProductionReview space={activeSpace} change={{action:'restore',snapshotId:restoreSnapshot}} canExecute={canExecute} onClose={()=>setRestoreSnapshot(undefined)}
-          onDone={requested=>{setRestoreSnapshot(undefined);setSnapMsg(requested?(zh?'已提交申请':'Requested'):(zh?'已下发，请验证工作负载和业务访问。':'Applied. Verify rollout and service.'));loadWorkbench(activeSpace);onRefreshGlobal();}}/>}
-
         {prodChange && <ProductionReview space={activeSpace} change={prodChange} canExecute={canExecute} onClose={()=>setProdChange(undefined)}
           onDone={requested=>prodChangeStarted(requested, prodChange)}/>}
 
@@ -2423,16 +2908,54 @@ export const SpacesView: React.FC<Props> = ({
 
         {/* Logs Modal */}
         {logTarget && (
-          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-4xl max-h-[80vh] flex flex-col overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
-                <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2 kb-mono">
-                  <FileText className="w-4 h-4 text-indigo-500" />
-                  {logTarget.title}
+          <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={(e) => { if (e.target === e.currentTarget) setLogTarget(null); }}>
+            <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-4xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2 kb-mono min-w-0">
+                  <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span className="truncate">{logTarget.title}</span>
                 </div>
-                <button onClick={() => setLogTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {logTarget.podCandidates.length > 1 && (
+                    <select
+                      aria-label={zh ? '切换实例 Pod' : 'Select Pod'}
+                      value={logTarget.podName}
+                      onChange={(e) => void fetchPodLogs(e.target.value, logTarget.podCandidates)}
+                      className="kb-input !w-auto !py-1 !text-xs kb-mono max-w-[240px]"
+                    >
+                      {logTarget.podCandidates.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  )}
+                  {logTarget.podName && !logTarget.isBuild && (
+                    <button
+                      type="button"
+                      disabled={logTarget.loading}
+                      onClick={() => void fetchPodLogs(logTarget.podName, logTarget.podCandidates)}
+                      className="kb-btn-secondary !py-1 !px-2.5 !text-xs"
+                    >
+                      <RefreshCw size={13} className={logTarget.loading ? 'animate-spin' : ''} />
+                      {t.common.refresh}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={logTarget.loading || !logTarget.logs}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(logTarget.logs).then(() => {
+                        setLogCopied(true);
+                        setTimeout(() => setLogCopied(false), 1800);
+                      }).catch(() => {});
+                    }}
+                    className="kb-btn-secondary !py-1 !px-2.5 !text-xs"
+                  >
+                    {logCopied ? t.common.copied : t.common.copy}
+                  </button>
+                  <button aria-label={t.common.close} onClick={() => setLogTarget(null)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <pre className="p-4 text-xs kb-mono bg-slate-950 text-zinc-100 overflow-auto flex-1 whitespace-pre-wrap">
                 {logTarget.loading ? t.common.loading : logTarget.logs}
@@ -2745,7 +3268,7 @@ export const SpacesView: React.FC<Props> = ({
                 <a href={href} className="kb-btn-secondary !py-1 !px-2.5 !text-xs shrink-0">{zh?'查看':'Open'}</a>
                 {prod ? (
                   <>
-                    <span className="text-[11px] text-rose-600/85 dark:text-rose-300/85 whitespace-nowrap w-9 text-center">{zh?'受控':'Guard'}</span>
+                    <a href="#/releases" className="kb-text-link text-xs whitespace-nowrap w-9 justify-center">{zh?'发布':'Rel'}</a>
                     <span className="w-[22px] shrink-0" aria-hidden="true" />
                   </>
                 ) : (
