@@ -6,8 +6,8 @@ import {
   BookOpen,
   CheckSquare,
   ChevronDown,
+  Container,
   Search,
-  Database,
   FileSpreadsheet,
   Globe,
   KeyRound,
@@ -18,6 +18,7 @@ import {
   Puzzle,
   Rocket,
   Server,
+  Settings,
   Sparkles,
   Sun,
   Users,
@@ -26,54 +27,86 @@ import {
 import { api, Cluster, Identity, Member, Plugin, RegistryConfig, ResourceRequest, Space, Team } from './api';
 import { market, MarketInstall } from './market';
 import { MarketExtensionFrame } from './components/MarketExtensionFrame';
+import { ClusterWorkspaceTabs } from './components/ClusterWorkspaceTabs';
+import './clusterNav.css';
 import { I18nProvider, useI18n } from './i18n';
 import { formatRoleLabel } from './roles';
 import { ThemeProvider, useTheme } from './theme';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { PortalView } from './components/PortalView';
+import { hasConsoleAccess } from './components/workbench';
 import { CommandPalette } from './components/ui/Primitives';
+import { isChunkLoadError, loadChunkWithReload } from './chunkRecovery';
 
-const SpacesView = React.lazy(() => import('./components/SpacesView').then((m) => ({ default: m.SpacesView })));
-const ReleasesView = React.lazy(() =>
+const lazyView = <T extends React.ComponentType<any>>(loader: () => Promise<{ default: T }>) =>
+  React.lazy(() => loadChunkWithReload(loader));
+
+const SpacesView = lazyView(() => import('./components/SpacesView').then((m) => ({ default: m.SpacesView })));
+const ReleasesView = lazyView(() =>
   import('./components/ReleasesView').then((m) => ({ default: m.ReleasesView }))
 );
-const ApprovalsView = React.lazy(() =>
+const ApprovalsView = lazyView(() =>
   import('./components/ApprovalsView').then((m) => ({ default: m.ApprovalsView }))
 );
-const ResourcePoolsView = React.lazy(() =>
+const ResourcePoolsView = lazyView(() =>
   import('./components/ResourcePoolsView').then((m) => ({ default: m.ResourcePoolsView }))
 );
-const ClustersView = React.lazy(() =>
+const ClustersView = lazyView(() =>
   import('./components/ClustersView').then((m) => ({ default: m.ClustersView }))
 );
-const TeamsAccessView = React.lazy(() =>
+const TeamsAccessView = lazyView(() =>
   import('./components/TeamsAccessView').then((m) => ({ default: m.TeamsAccessView }))
 );
-const PluginsView = React.lazy(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
-const MarketView = React.lazy(() => import('./components/MarketView').then((m) => ({ default: m.MarketView })));
-const HelmDeliveryView = React.lazy(() =>
+const PluginsView = lazyView(() => import('./components/PluginsView').then((m) => ({ default: m.PluginsView })));
+const MarketView = lazyView(() => import('./components/MarketView').then((m) => ({ default: m.MarketView })));
+const HelmDeliveryView = lazyView(() =>
   import('./components/HelmDeliveryView').then((m) => ({ default: m.HelmDeliveryView }))
 );
-const AuditView = React.lazy(() => import('./components/AuditView').then((m) => ({ default: m.AuditView })));
+const AuditView = lazyView(() => import('./components/AuditView').then((m) => ({ default: m.AuditView })));
 
-class ViewBoundary extends React.Component<{ zh: boolean; children: React.ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
+class ViewBoundary extends React.Component<
+  { zh: boolean; children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[KubeBerth ViewBoundary]', error, info.componentStack);
   }
   render() {
-    if (!this.state.failed) return this.props.children;
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    const isChunk = isChunkLoadError(error);
     return (
       <section className="kb-card p-5 space-y-3" role="alert">
-        <p>
-          {this.props.zh
-            ? '页面加载失败，版本更新后可能需要刷新。'
-            : 'This page did not load. Reload after an upgrade.'}
+        <p className="text-sm font-medium text-slate-900 dark:text-zinc-100">
+          {isChunk
+            ? this.props.zh
+              ? '控制台版本已更新或资源连接中断，未能加载此页面模块，请刷新页面获取最新版本。'
+              : 'Console assets failed to load after an upgrade or network interruption. Reload to fetch the latest version.'
+            : this.props.zh
+              ? '当前页面渲染出现异常，可先尝试重试或刷新页面。'
+              : 'This page encountered an unexpected error. Try retrying or reloading the page.'}
         </p>
-        <button className="kb-btn-secondary" onClick={() => window.location.reload()}>
-          {this.props.zh ? '刷新页面' : 'Reload page'}
-        </button>
+        {!isChunk && error.message && (
+          <p className="text-xs kb-mono text-slate-500 dark:text-zinc-400 break-all">{error.message}</p>
+        )}
+        <div className="flex items-center gap-2">
+          {!isChunk && (
+            <button
+              className="kb-btn-secondary"
+              onClick={() => this.setState({ error: null })}
+            >
+              {this.props.zh ? '重试' : 'Retry'}
+            </button>
+          )}
+          <button className="kb-btn-secondary" onClick={() => window.location.reload()}>
+            {this.props.zh ? '刷新页面' : 'Reload page'}
+          </button>
+        </div>
       </section>
     );
   }
@@ -117,7 +150,7 @@ function parseHashRoute(): {
     return { tab: 'portal', inviteCode: params.get('invite') || undefined };
   }
   if (parts[0] === 'spaces' && parts[1] === 'templates') {
-    return { tab: 'spaces', panel: 'templates', query: params };
+    return { tab: 'spaces', query: params };
   }
   if (parts[0] === 'spaces' && parts[1]) {
     return { tab: 'spaces', spaceId: safeDecode(parts[1]), query: params };
@@ -132,7 +165,7 @@ function parseHashRoute(): {
     return { tab: 'spaces', query: nextParams };
   }
   if (parts[0] === 'teams' && parts[1] === 'templates') {
-    return { tab: 'spaces', panel: 'templates' };
+    return { tab: 'spaces' };
   }
   // Historical dashboard links carried a cluster on the plugins route.
   if (parts[0] === 'plugins' && params.has('cluster')) {
@@ -173,6 +206,9 @@ function Shell() {
   const [preselectSpaceForPack, setPreselectSpaceForPack] = useState<string | undefined>(undefined);
   const [jumpSpaceId, setJumpSpaceId] = useState<string | undefined>(initRoute.spaceId);
   const [morePluginsOpen, setMorePluginsOpen] = useState(false);
+  const [platformSettingsOpen, setPlatformSettingsOpen] = useState(
+    () => initRoute.tab === 'plugins' || (initRoute.tab === 'pools' && initRoute.panel === 'registries')
+  );
   const [cmdOpen, setCmdOpen] = useState(false);
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [showGuideDrawer, setShowGuideDrawer] = useState(false);
@@ -192,6 +228,9 @@ function Shell() {
       if (isZh && dn === 'Platform Admin') dn = '平台管理员';
       if (!isZh && dn === '平台管理员') dn = 'Platform Admin';
       map[m.username] = dn || m.username;
+    }
+    if (!map.admin) {
+      map.admin = isZh ? '平台管理员' : 'Platform Admin';
     }
     return map;
   }, [members, lang]);
@@ -225,7 +264,10 @@ function Shell() {
       setMobileMenu(false);
       setActiveTabState(r.tab);
       setJumpSpaceId(r.spaceId);
-      if (r.inviteCode) setInviteCode(r.inviteCode);
+      setInviteCode(r.inviteCode);
+      if (r.tab === 'plugins' || (r.tab === 'pools' && r.panel === 'registries')) {
+        setPlatformSettingsOpen(true);
+      }
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -253,6 +295,7 @@ function Shell() {
     document.title = `KubeBerth${serverVersion ? ` ${serverVersion}` : ''} · ${t.brand.subtitle}`;
   }, [serverVersion, t.brand.subtitle]);
 
+  const lastGlobalLoadedAt = React.useRef(0);
   const loadGlobal = React.useCallback(async () => {
     try {
       const [cl, tm, sp, pl, rg, rq, mi, mb] = await Promise.all([
@@ -274,6 +317,7 @@ function Shell() {
       setPendingRequests(rq.items || []);
       setMembers(mb.items || []);
       setGlobalError(false);
+      lastGlobalLoadedAt.current = Date.now();
     } catch {
       setGlobalError(true);
     } finally {
@@ -288,7 +332,7 @@ function Shell() {
         setMode(res.mode);
         setUser(res.user);
         setServerVersion(res.version);
-        if (['admin', 'ops', 'lead'].includes(res.user.role)) await loadGlobal();
+        if (hasConsoleAccess(res.user)) await loadGlobal();
       } catch {
         setUser(null);
       } finally {
@@ -299,7 +343,10 @@ function Shell() {
 
   useEffect(() => {
     if (!user) return;
-    if (user.role === 'admin' || user.role === 'ops' || user.role === 'lead') {
+    if (!hasConsoleAccess(user)) return;
+    // Avoid re-downloading all 8 global datasets on every sidebar tab click when fresh;
+    // mutations still trigger explicit onRefreshGlobal() and logout resets lastGlobalLoadedAt.
+    if (!lastGlobalLoadedAt.current || Date.now() - lastGlobalLoadedAt.current > 60_000) {
       loadGlobal();
     }
   }, [activeTab]);
@@ -318,6 +365,20 @@ function Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [user]);
 
+  const resetConsoleCache = () => {
+    lastGlobalLoadedAt.current = 0;
+    setGlobalError(false);
+    setGlobalLoaded(false);
+    setClusters([]);
+    setTeams([]);
+    setMembers([]);
+    setSpaces([]);
+    setPlugins([]);
+    setMarketInstalls([]);
+    setRegistries([]);
+    setPendingRequests([]);
+  };
+
   const handleLogout = async () => {
     try {
       await api.logout();
@@ -325,6 +386,7 @@ function Shell() {
       // ignore
     }
     localStorage.removeItem('kb_token');
+    resetConsoleCache();
     setUser(null);
   };
 
@@ -360,17 +422,27 @@ function Shell() {
     );
   }
 
-  // Standalone Employee Self-Service Portal (#/portal or non-admin employee role)
-  if (activeTab === 'portal' || (user && user.role !== 'admin' && user.role !== 'ops' && user.role !== 'lead')) {
+  // Standalone Employee Self-Service Portal (#/portal or non-console member role)
+  if (activeTab === 'portal' || (user && !hasConsoleAccess(user))) {
+    const requestedSpaceId = activeTab === 'spaces' ? route.spaceId : undefined;
+    const requestedTrackId = activeTab === 'releases' ? (route.query?.get('track') || undefined) : undefined;
     return (
       <PortalView
         inviteCodeFromUrl={inviteCode}
+        requestedRoute={
+          activeTab !== 'portal'
+            ? { tab: activeTab, spaceId: requestedSpaceId, trackId: requestedTrackId }
+            : undefined
+        }
         onLogout={() => {
+          resetConsoleCache();
+          setInviteCode(undefined);
           setUser(null);
           setActiveTab('overview');
         }}
         onAuthChange={(u) => setUser(u)}
         onBackToConsole={() => {
+          setInviteCode(undefined);
           setActiveTab('overview');
         }}
       />
@@ -382,8 +454,9 @@ function Shell() {
       <LoginScreen
         version={serverVersion}
         onSuccess={async (u) => {
+          setGlobalError(false);
           setUser(u);
-          if (u.role === 'admin' || u.role === 'ops' || u.role === 'lead') {
+          if (hasConsoleAccess(u)) {
             if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
               setActiveTab('overview');
             }
@@ -396,27 +469,65 @@ function Shell() {
   }
 
   const isGlobalAdmin = user.role === 'admin' || user.role === 'ops';
+  const managedTeamIds = isGlobalAdmin
+    ? teams.map((tm) => tm.id)
+    : user.memberships && user.memberships.length > 0
+      ? user.memberships.filter((m) => m.role === 'lead').map((m) => m.teamId)
+      : user.role === 'lead' && user.teamId
+        ? [user.teamId]
+        : [];
+  const managedTeams = isGlobalAdmin ? teams : teams.filter((tm) => managedTeamIds.includes(tm.id));
 
-  // Logical 0 -> 1 navigation: Workspace (daily delivery flow) vs Platform & Infra (setup & governance)
-  const workspaceNav = [
-    { id: 'overview', label: t.nav.overview, icon: LayoutDashboard },
-    { id: 'spaces', label: t.nav.spaces, icon: Layers },
-    { id: 'releases', label: t.nav.releases, icon: Rocket },
-    { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length },
+  const zh = lang === 'zh';
+
+  type NavItem = {
+    id: string;
+    target?: string;
+    label: string;
+    icon: typeof Box;
+    badge?: number;
+    count?: number;
+    isActive?: boolean;
+    accent?: 'sparkle';
+  };
+
+  // Closed-Loop Command Deck Navigation: Command -> Delivery Loop -> AI & Governance -> Infrastructure
+  const coreNav: NavItem[] = [
+    { id: 'overview', label: t.nav.overview, icon: LayoutDashboard, isActive: activeTab === 'overview' },
+    { id: 'spaces', label: t.nav.spaces, icon: Layers, count: spaces.length, isActive: activeTab === 'spaces' },
+    { id: 'releases', label: t.nav.releases, icon: Rocket, isActive: activeTab === 'releases' },
+    { id: 'approvals', label: t.nav.approvals, icon: CheckSquare, badge: pendingRequests.length, isActive: activeTab === 'approvals' },
   ];
 
-  const infraNav = isGlobalAdmin
-    ? [
-        { id: 'teams', label: t.nav.teams, icon: Users },
-        { id: 'clusters', label: t.nav.clusters, icon: Server },
-        { id: 'pools', label: t.nav.pools, icon: Database },
-        { id: 'plugins', label: t.nav.plugins, icon: Puzzle },
-        { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
-      ]
-    : [
-        { id: 'teams', label: t.nav.teams, icon: Users },
-        { id: 'audit', label: lang === 'zh' ? '操作审计' : 'Audit Log', icon: FileSpreadsheet },
-      ];
+  const isRegistriesPage = activeTab === 'pools' && route.panel === 'registries';
+  const isClusterResourcePage = activeTab === 'pools' && !isRegistriesPage;
+  const activeClusterResourceTab: 'usage' | 'storage' | 'routes' =
+    route.panel === 'storage' || route.panel === 'routes' ? route.panel : 'usage';
+
+  const infraNav: NavItem[] = [
+    {
+      id: 'teams',
+      target: 'teams',
+      label: t.nav.teams,
+      icon: Users,
+      count: managedTeams.length,
+      isActive: activeTab === 'teams',
+    },
+    ...(isGlobalAdmin
+      ? [
+          {
+            id: 'clusters',
+            label: t.nav.clusters,
+            icon: Server,
+            count: clusters.length,
+            isActive: activeTab === 'clusters' || isClusterResourcePage,
+          },
+          { id: 'audit', label: zh ? '操作审计' : 'Audit Log', icon: FileSpreadsheet, isActive: activeTab === 'audit' },
+        ]
+      : []),
+  ];
+
+  const allNavItems = [...coreNav, ...infraNav];
 
   const activeGlobalPlugin = activeTab.startsWith('plugin:')
     ? globalPlugins.find((p) => `plugin:${p.id}` === activeTab)
@@ -425,31 +536,40 @@ function Shell() {
     ? sidebarMarketExtensions.find((item) => item.key === activeTab)
     : null;
 
-  const navGroup = (title: string, items: { id: string; label: string; icon: typeof Box; badge?: number }[]) => (
-    <section aria-label={title}>
+  const navGroup = (title: string, items: NavItem[], loopTrack = false) => (
+    <section aria-label={title} className={loopTrack ? 'kb-nav-loop' : undefined}>
       <h2>{title}</h2>
-      {items.map(({ id, label, icon: Icon, badge }) => (
-        <button
-          key={id}
-          onClick={() => setActiveTab(id)}
-          aria-current={activeTab === id ? 'page' : undefined}
-          title={label}
-        >
-          <Icon size={18} />
-          <span>{label}</span>
-          {!!badge && <b>{badge}</b>}
-        </button>
-      ))}
+      {items.map(({ id, target, label, icon: Icon, badge, count, isActive, accent }) => {
+        const current = isActive !== undefined ? isActive : activeTab === id;
+        return (
+          <button
+            key={id}
+            onClick={() => setActiveTab(target || id)}
+            aria-current={current ? 'page' : undefined}
+            data-accent={accent}
+            title={label}
+          >
+            <Icon size={17} />
+            <span>{label}</span>
+            {!!badge ? (
+              <b>{badge}</b>
+            ) : count !== undefined && count > 0 ? (
+              <em className="kb-nav-count">{count}</em>
+            ) : null}
+          </button>
+        );
+      })}
     </section>
   );
-  const zh = lang === 'zh';
 
   const componentPage = activeTab === 'clusters' && route.tab === 'clusters' && route.panel === 'components';
   const componentIds = componentPage ? route.query?.getAll('cluster') : undefined;
-  const componentId = componentIds?.length === 1 ? componentIds[0] : '';
-  const componentCluster = componentId ? clusters.find(c => c.id === componentId) : undefined;
-  const componentMissing = componentPage && !componentCluster;
-  const acrossClusters = !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins'].includes(activeTab);
+  const explicitComponentId = componentIds && componentIds.length > 0 ? (componentIds.length === 1 ? componentIds[0] : '__invalid__') : '';
+  const componentId = explicitComponentId || (componentPage ? (selectedClusterId || clusters[0]?.id || '') : '');
+  const componentCluster = componentId && componentId !== '__invalid__' ? clusters.find(c => c.id === componentId) : undefined;
+  const componentMissing = componentPage && !!explicitComponentId && !componentCluster;
+  const inClusterWorkspace = activeTab === 'clusters' || isClusterResourcePage;
+  const acrossClusters = !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins'].includes(activeTab) || isRegistriesPage;
   const roleLabel = formatRoleLabel(user.role, zh);
   const extensions = [
     ...(morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
@@ -483,7 +603,7 @@ function Shell() {
           {serverVersion && <small title={serverVersion}>{serverVersion}</small>}
         </a>
         <nav aria-label={zh ? '主导航' : 'Main navigation'}>
-          {navGroup(t.nav.coreSection, workspaceNav)}
+          {navGroup(t.nav.coreSection, coreNav)}
           {navGroup(t.nav.infraSection, infraNav)}
           {extensions.length > 0 && navGroup(t.nav.extensionsSection, extensions)}
           {overflowGlobalPlugins.length > 0 && (
@@ -499,22 +619,60 @@ function Shell() {
             </button>
           )}
         </nav>
-        <button
-          type="button"
-          className="kb-portal-switch"
-          onClick={() => setActiveTab('portal')}
-          title={zh ? '切换到普通成员视角（查看已分配项目空间或领个人临时沙盒）' : 'Switch to member perspective (view assigned project spaces or personal sandboxes)'}
-        >
-          <Sparkles size={14} className="shrink-0 opacity-75" />
-          <span className="truncate">{zh ? `成员视角 · ${t.nav.portal}` : `Member View · ${t.nav.portal}`}</span>
-        </button>
+        {isGlobalAdmin && (
+          <div className="kb-settings-accordion" data-open={platformSettingsOpen ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="kb-settings-trigger"
+              aria-expanded={platformSettingsOpen}
+              onClick={() => setPlatformSettingsOpen((v) => !v)}
+            >
+              <span className="kb-settings-trigger-left">
+                <Settings size={16} />
+                <span>{t.nav.platformSettings}</span>
+              </span>
+              <ChevronDown size={14} className="kb-settings-chev" />
+            </button>
+            {platformSettingsOpen && (
+              <div className="kb-settings-items" role="group" aria-label={t.nav.platformSettings}>
+                <button
+                  type="button"
+                  aria-current={activeTab === 'plugins' && !componentPage ? 'page' : undefined}
+                  onClick={() => setActiveTab('plugins')}
+                >
+                  <Puzzle size={15} />
+                  <span>{t.nav.extensions}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-current={isRegistriesPage ? 'page' : undefined}
+                  onClick={() => setActiveTab('pools/registries')}
+                >
+                  <Container size={15} />
+                  <span>{t.nav.registries}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="px-3 pb-1.5 pt-1">
+          <button
+            type="button"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer"
+            onClick={() => setActiveTab('portal')}
+            title={zh ? '以本人账号进入我的工作空间（非模拟其他成员）' : 'Open My Workspace as your own account'}
+          >
+            <Sparkles size={13} className="text-indigo-300 shrink-0" />
+            <span>{zh ? '我的工作空间' : t.nav.portal}</span>
+          </button>
+        </div>
         <footer>
           <span className="kb-avatar" aria-hidden="true">
-            {user.username.slice(0, 1).toUpperCase()}
+            {(displayName || user.username).slice(0, 1).toUpperCase()}
           </span>
           <div title={displayName + ' · @' + user.username}>
             <strong>{displayName}</strong>
-            <span>{roleLabel}</span>
+            <span>{displayName === roleLabel ? `@${user.username}` : `${roleLabel} · @${user.username}`}</span>
           </div>
           <button
             type="button"
@@ -526,10 +684,10 @@ function Shell() {
               setShowPwdModal(true);
             }}
           >
-            <KeyRound size={16} />
+            <KeyRound size={15} />
           </button>
           <button onClick={handleLogout} title={t.nav.logout} aria-label={t.nav.logout}>
-            <LogOut size={16} />
+            <LogOut size={15} />
           </button>
         </footer>
       </aside>
@@ -546,49 +704,71 @@ function Shell() {
             >
               <Menu size={19} />
             </button>
-            <Server size={16} className="hidden sm:block" />
-            {!acrossClusters && (clusters.length > 1 || componentMissing) ? (
-              <select
-                aria-label={t.common.cluster}
-                value={componentPage ? componentId : selectedClusterId}
-                onChange={(e) => {
-                  setSelectedClusterId(e.target.value);
-                  setActiveTab(componentPage ? 'clusters/components?cluster=' + encodeURIComponent(e.target.value) : activeTab);
-                }}
-              >
-                {!componentPage && (
-                  <option value="">
-                    {t.nav.allClusters} ({clusters.length})
-                  </option>
-                )}
-                {componentMissing && (
-                  <option value={componentId} disabled>
-                    {zh ? '目标集群不可用' : 'Cluster unavailable'}
-                  </option>
-                )}
-                {clusters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} · {clusterEnvironment(c.env, zh)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span title={acrossClusters
-                ? (zh ? '此页面默认展示平台下全部集群的数据' : 'This page shows data across all clusters')
-                : currentCluster
-                  ? (zh ? `当前展示集群「${currentCluster.name}」的数据` : `Showing data for cluster ${currentCluster.name}`)
-                  : (zh ? '尚未接入任何集群，请先前往集群管理接入' : 'No clusters connected yet')}
-              >
-                {clusters.length === 1 && currentCluster
-                  ? currentCluster.name
-                  : acrossClusters
-                    ? zh ? '全部集群' : 'All clusters'
-                    : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
+            <div className="kb-cluster-pill">
+              <span
+                className={
+                  'kb-cluster-dot ' +
+                  (clusters.length === 0 ? 'is-off' : 'is-on')
+                }
+                aria-hidden="true"
+              />
+              <Server size={14} className="hidden sm:block shrink-0 opacity-75" />
+              {!acrossClusters && (clusters.length > 1 || componentMissing) ? (
+                <select
+                  aria-label={t.common.cluster}
+                  value={componentPage ? componentId : selectedClusterId}
+                  onChange={(e) => {
+                    setSelectedClusterId(e.target.value);
+                    setActiveTab(componentPage ? 'clusters/components?cluster=' + encodeURIComponent(e.target.value) : activeTab);
+                  }}
+                >
+                  {!componentPage && (
+                    <option value="">
+                      {t.nav.allClusters} ({clusters.length})
+                    </option>
+                  )}
+                  {componentMissing && (
+                    <option value={componentId} disabled>
+                      {zh ? '目标集群不可用' : 'Cluster unavailable'}
+                    </option>
+                  )}
+                  {clusters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {clusterEnvironment(c.env, zh)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span title={acrossClusters
+                  ? (zh ? '此页面默认展示平台下全部集群的数据' : 'This page shows data across all clusters')
+                  : currentCluster
+                    ? (zh ? `当前展示集群「${currentCluster.name}」的数据` : `Showing data for cluster ${currentCluster.name}`)
+                    : (zh ? '尚未接入任何集群，请先前往集群管理接入' : 'No clusters connected yet')}
+                >
+                  {clusters.length === 1 && currentCluster
+                    ? currentCluster.name
+                    : acrossClusters
+                      ? zh ? '全部集群' : 'All clusters'
+                      : currentCluster?.name || (zh ? '未接入集群' : 'No cluster')}
+                </span>
+              )}
+              {!componentMissing && clusters.length === 1 && currentCluster?.env && (
+                <small>{clusterEnvironment(currentCluster.env, zh)}</small>
+              )}
+            </div>
+            <span className="kb-scope-crumb hidden lg:inline-flex">
+              <i aria-hidden="true">/</i>
+              <span>
+                {allNavItems.find((n) => n.isActive)?.label ||
+                  (componentPage
+                    ? (zh ? '集群管理 / 集群组件' : 'Clusters / Components')
+                    : isRegistriesPage
+                      ? (zh ? '平台设置 / 镜像仓库' : 'Platform Settings / Registries')
+                      : activeTab === 'plugins'
+                        ? (zh ? '平台设置 / 扩展' : 'Platform Settings / Extensions')
+                        : activeGlobalPlugin?.displayName || '')}
               </span>
-            )}
-            {!componentMissing && clusters.length === 1 && currentCluster?.env && (
-              <small>{clusterEnvironment(currentCluster.env, zh)}</small>
-            )}
+            </span>
           </div>
           <div className="kb-top-actions">
             <button className="kb-find" aria-label={t.nav.cmdTrigger} onClick={() => setCmdOpen(true)}>
@@ -640,10 +820,15 @@ function Shell() {
                     pendingRequests={pendingRequests}
                     memberNames={memberNames}
                     admin={isGlobalAdmin}
+                    currentTeamId={user.teamId}
                     loading={!globalLoaded}
                     dataError={globalError}
-                    teams={teams}
+                    teams={managedTeams}
                     onGuide={() => setShowGuideDrawer(true)}
+                    onGoIssuePack={(spaceId) => {
+                      setPreselectSpaceForPack(spaceId);
+                      setActiveTab('teams');
+                    }}
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
@@ -652,7 +837,7 @@ function Shell() {
                     canExecute={isGlobalAdmin}
                     selectedClusterId={selectedClusterId}
                     clusters={clusters}
-                    teams={teams}
+                    teams={managedTeams}
                     allSpaces={spaces}
                     memberNames={memberNames}
                     plugins={plugins}
@@ -660,7 +845,6 @@ function Shell() {
                     registries={registries}
                     initialSpaceId={jumpSpaceId}
                     routeSpaceId={route.spaceId}
-                    initialTab={route.panel === 'templates' ? 'templates' : 'spaces'}
                     initialEnvFilter={route.tab === 'spaces' ? (route.query?.get('env') || '') : ''}
                     initialView={route.tab === 'spaces' ? (route.query?.get('view') || undefined) : undefined}
                     onClearInitialSpace={() => setJumpSpaceId(undefined)}
@@ -676,7 +860,7 @@ function Shell() {
                     initialTrack={route.query?.get('track') || undefined}
                     canExecute={isGlobalAdmin}
                     spaces={spaces}
-                    teams={teams}
+                    teams={managedTeams}
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
@@ -695,13 +879,23 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
+                {inClusterWorkspace && isGlobalAdmin && (
+                  <ClusterWorkspaceTabs
+                    active={
+                      componentPage
+                        ? 'components'
+                        : isClusterResourcePage
+                          ? activeClusterResourceTab
+                          : 'overview'
+                    }
+                    clusterId={componentCluster?.id || selectedClusterId || clusters[0]?.id}
+                    onNavigate={setActiveTab}
+                  />
+                )}
                 {activeTab === 'pools' && isGlobalAdmin && (
                   <ResourcePoolsView
-                    initialTab={
-                      route.panel === 'storage' || route.panel === 'routes' || route.panel === 'registries'
-                        ? route.panel
-                        : 'usage'
-                    }
+                    embedded={!isRegistriesPage}
+                    initialTab={isRegistriesPage ? 'registries' : activeClusterResourceTab}
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialResource={route.query?.get('resource') || undefined}
                     teamNames={Object.fromEntries(teams.map((tm) => [
@@ -730,12 +924,15 @@ function Shell() {
                       route.panel === 'members' ||
                       route.panel === 'invites' ||
                       route.panel === 'access' ||
+                      route.panel === 'aikit' ||
                       route.panel === 'settings'
                         ? route.panel
                         : undefined
                     }
+                    initialAikitTeamId={route.panel === 'aikit' ? (route.query?.get('team') || undefined) : undefined}
                     isGlobalAdmin={isGlobalAdmin}
                     currentTeamId={user.teamId}
+                    managedTeamIds={managedTeamIds}
                     registries={registries}
                     preselectedSpaceId={preselectSpaceForPack}
                     onClearPreselect={() => setPreselectSpaceForPack(undefined)}
@@ -766,17 +963,24 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {(['plugins', 'clusters', 'pools'].includes(activeTab) && !isGlobalAdmin) && (
-                  <p className="kb-card p-5" role="alert">{zh ? '当前访问范围不支持此页面。' : 'This page is unavailable in your current scope.'}</p>
+                {(['plugins', 'clusters', 'pools', 'audit'].includes(activeTab) && !isGlobalAdmin) && (
+                  <p className="kb-card p-5" role="alert">
+                    {activeTab === 'audit'
+                      ? (zh ? '全局操作审计仅限平台管理员与运维查看；团队负责人可在「项目空间」与「审批中心」查看本团队变更记录。' : 'Global audit logs are restricted to Platform Admins and Ops. Team leads can view team activity inside Project Spaces and Approvals.')
+                      : (zh ? '当前访问范围不支持此页面。' : 'This page is unavailable in your current scope.')}
+                  </p>
                 )}
-                {activeTab === 'audit' && (
+                {activeTab === 'audit' && isGlobalAdmin && (
                   <AuditView
                     initialEvent={route.query?.get('event') || undefined}
                     key={route.query?.toString()}
                     selectedClusterId={selectedClusterId}
                     memberNames={memberNames}
+                    initialSpaces={spaces}
+                    initialMembers={members}
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialDenied={route.query?.get('denied') === '1'}
+                    initialHours={route.query?.get('hours') || undefined}
                   />
                 )}
                 {activeMarketExtension && (

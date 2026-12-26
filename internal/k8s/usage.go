@@ -9,6 +9,7 @@ import (
 
 	"github.com/kubeberth/kubeberth/internal/store"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,6 +97,18 @@ type podMetricsList struct {
 	} `json:"items"`
 }
 
+const usageMaxConcurrentK8s = 8
+
+type usageNamespaceSnapshot struct {
+	pods *corev1.PodList
+	pvcs *corev1.PersistentVolumeClaimList
+	rss  *appsv1.ReplicaSetList
+	deps *appsv1.DeploymentList
+	sts  *appsv1.StatefulSetList
+	ds   *appsv1.DaemonSetList
+	cjs  *batchv1.CronJobList
+}
+
 // ComputeUsageSummary aggregates live CPU/Memory/Storage/Pod usage per Team, Member, and Space.
 // Pass clusterFilter="" to aggregate across all clusters, or a specific clusterID to scope to one cluster.
 func (m *Manager) ComputeUsageSummary(
@@ -151,10 +164,14 @@ func (m *Manager) ComputeUsageSummary(
 		clusterMap[c.ID] = c
 	}
 
+	clusterOrder := make([]string, 0, len(clusterMap))
 	spacesByCluster := map[string][]*store.Space{}
 	for _, sp := range spaces {
 		if clusterFilter != "" && sp.ClusterID != clusterFilter {
 			continue
+		}
+		if _, exists := spacesByCluster[sp.ClusterID]; !exists {
+			clusterOrder = append(clusterOrder, sp.ClusterID)
 		}
 		spacesByCluster[sp.ClusterID] = append(spacesByCluster[sp.ClusterID], sp)
 		if tu, ok := teamMap[sp.TeamID]; ok {
@@ -163,65 +180,151 @@ func (m *Manager) ComputeUsageSummary(
 	}
 
 	var mu sync.Mutex
-	var wg sync.WaitGroup
+	var clusterWG sync.WaitGroup
+	sem := make(chan struct{}, usageMaxConcurrentK8s)
 
-	for cid, cSpaces := range spacesByCluster {
+	runBounded := func(fn func()) {
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-sem }()
+		if ctx.Err() != nil {
+			return
+		}
+		fn()
+	}
+
+	for _, cid := range clusterOrder {
 		c := clusterMap[cid]
 		if c == nil {
 			continue
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		cc, err := m.GetClient(c)
 		if err != nil {
 			continue
 		}
+		cSpaces := spacesByCluster[cid]
 
-		attrMap := map[string]*store.ResourceAttribution{}
-		for _, a := range allAttrs[cid] {
-			key := fmt.Sprintf("%s/%s/%s/%s", a.Namespace, a.APIGroup, a.Resource, a.Name)
-			attrMap[key] = a
-		}
+		clusterWG.Add(1)
+		go func(cid string, c *store.Cluster, cc *ClusterClient, cSpaces []*store.Space) {
+			defer clusterWG.Done()
 
-		livePodMetrics := map[string][2]int64{}
-		if rawMetrics, err := cc.Clientset.RESTClient().Get().AbsPath("/apis/metrics.k8s.io/v1beta1/pods").DoRaw(ctx); err == nil {
-			var ml podMetricsList
-			if json.Unmarshal(rawMetrics, &ml) == nil {
+			attrMap := map[string]*store.ResourceAttribution{}
+			nsHasDeployAttr := map[string]bool{}
+			for _, a := range allAttrs[cid] {
+				key := fmt.Sprintf("%s/%s/%s/%s", a.Namespace, a.APIGroup, a.Resource, a.Name)
+				attrMap[key] = a
+				if a.APIGroup == "apps" && a.Resource == "deployments" && a.Namespace != "" {
+					nsHasDeployAttr[a.Namespace] = true
+				}
+			}
+
+			// Group spaces by physical namespace within this cluster so alias spaces
+			// reuse one per-request namespace fetch instead of duplicating K8s calls.
+			nsOrder := make([]string, 0, len(cSpaces))
+			spacesByNS := map[string][]*store.Space{}
+			for _, sp := range cSpaces {
+				if _, exists := spacesByNS[sp.Namespace]; !exists {
+					nsOrder = append(nsOrder, sp.Namespace)
+				}
+				spacesByNS[sp.Namespace] = append(spacesByNS[sp.Namespace], sp)
+			}
+
+			livePodMetrics := map[string][2]int64{}
+			hasLiveMetrics := false
+			snapshots := make(map[string]*usageNamespaceSnapshot, len(nsOrder))
+			for _, ns := range nsOrder {
+				snapshots[ns] = &usageNamespaceSnapshot{}
+			}
+
+			var fetchWG sync.WaitGroup
+
+			// Fetch cluster pod metrics concurrently with namespace inventory under the shared concurrency bound.
+			fetchWG.Add(1)
+			go func() {
+				defer fetchWG.Done()
+				runBounded(func() {
+					if rawMetrics, err := cc.Clientset.RESTClient().Get().AbsPath("/apis/metrics.k8s.io/v1beta1/pods").DoRaw(ctx); err == nil {
+						var ml podMetricsList
+						if json.Unmarshal(rawMetrics, &ml) == nil {
+							hasLiveMetrics = true
+							for _, item := range ml.Items {
+								var cpuM, memB int64
+								for _, ctr := range item.Containers {
+									cpuM += parseMilli(ctr.Usage.CPU)
+									memB += parseBytes(ctr.Usage.Memory)
+								}
+								livePodMetrics[item.Metadata.Namespace+"/"+item.Metadata.Name] = [2]int64{cpuM, memB}
+							}
+						}
+					}
+				})
+			}()
+
+			for _, ns := range nsOrder {
+				if ns == "" {
+					// Never issue cluster-wide list calls for a space with an empty namespace.
+					continue
+				}
+				snap := snapshots[ns]
+				needRS := nsHasDeployAttr[ns]
+
+				fetchWG.Add(6)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() { snap.pods, _ = cc.Clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{}) })
+				}(ns, snap)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() {
+						snap.pvcs, _ = cc.Clientset.CoreV1().PersistentVolumeClaims(ns).List(ctx, metav1.ListOptions{})
+					})
+				}(ns, snap)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() { snap.deps, _ = cc.Clientset.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{}) })
+				}(ns, snap)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() { snap.sts, _ = cc.Clientset.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{}) })
+				}(ns, snap)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() { snap.ds, _ = cc.Clientset.AppsV1().DaemonSets(ns).List(ctx, metav1.ListOptions{}) })
+				}(ns, snap)
+				go func(ns string, snap *usageNamespaceSnapshot) {
+					defer fetchWG.Done()
+					runBounded(func() { snap.cjs, _ = cc.Clientset.BatchV1().CronJobs(ns).List(ctx, metav1.ListOptions{}) })
+				}(ns, snap)
+				if needRS {
+					fetchWG.Add(1)
+					go func(ns string, snap *usageNamespaceSnapshot) {
+						defer fetchWG.Done()
+						runBounded(func() { snap.rss, _ = cc.Clientset.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{}) })
+					}(ns, snap)
+				}
+			}
+			fetchWG.Wait()
+
+			if hasLiveMetrics {
 				mu.Lock()
 				summary.HasLiveMetrics = true
 				mu.Unlock()
-				for _, item := range ml.Items {
-					var cpuM, memB int64
-					for _, ctr := range item.Containers {
-						cpuM += parseMilli(ctr.Usage.CPU)
-						memB += parseBytes(ctr.Usage.Memory)
-					}
-					livePodMetrics[item.Metadata.Namespace+"/"+item.Metadata.Name] = [2]int64{cpuM, memB}
-				}
 			}
-		}
 
-		for _, sp := range cSpaces {
-			wg.Add(1)
-			go func(space *store.Space) {
-				defer wg.Done()
-				var (
-					pods *corev1.PodList
-					pvcs *corev1.PersistentVolumeClaimList
-					rss  *appsv1.ReplicaSetList
-					deps *appsv1.DeploymentList
-					sts  *appsv1.StatefulSetList
-					bwg  sync.WaitGroup
-				)
-				bwg.Add(5)
-				go func() { defer bwg.Done(); pods, _ = cc.Clientset.CoreV1().Pods(space.Namespace).List(ctx, metav1.ListOptions{}) }()
-				go func() { defer bwg.Done(); pvcs, _ = cc.Clientset.CoreV1().PersistentVolumeClaims(space.Namespace).List(ctx, metav1.ListOptions{}) }()
-				go func() { defer bwg.Done(); rss, _ = cc.Clientset.AppsV1().ReplicaSets(space.Namespace).List(ctx, metav1.ListOptions{}) }()
-				go func() { defer bwg.Done(); deps, _ = cc.Clientset.AppsV1().Deployments(space.Namespace).List(ctx, metav1.ListOptions{}) }()
-				go func() { defer bwg.Done(); sts, _ = cc.Clientset.AppsV1().StatefulSets(space.Namespace).List(ctx, metav1.ListOptions{}) }()
-				bwg.Wait()
-
+			for _, ns := range nsOrder {
+				snap := snapshots[ns]
 				rsToDeploy := map[string]string{}
-				if rss != nil {
-					for _, rs := range rss.Items {
+				if snap.rss != nil {
+					for _, rs := range snap.rss.Items {
 						for _, ref := range rs.OwnerReferences {
 							if ref.Kind == "Deployment" {
 								rsToDeploy[rs.Namespace+"/"+rs.Name] = ref.Name
@@ -231,15 +334,7 @@ func (m *Manager) ComputeUsageSummary(
 					}
 				}
 
-				su := SpaceUsage{
-					SpaceID:     space.ID,
-					SpaceName:   space.Name,
-					ClusterID:   c.ID,
-					ClusterName: c.Name,
-					TeamID:      space.TeamID,
-					TeamName:    teamNames[space.TeamID],
-					Namespace:   space.Namespace,
-				}
+				nsUsage := UsageMetrics{}
 				perMember := map[string]*UsageMetrics{}
 				ensureMem := func(uid string) *UsageMetrics {
 					if uid == "" {
@@ -251,9 +346,9 @@ func (m *Manager) ComputeUsageSummary(
 					return perMember[uid]
 				}
 
-				if deps != nil {
-					su.Usage.WorkloadCount += len(deps.Items)
-					for _, d := range deps.Items {
+				if snap.deps != nil {
+					nsUsage.WorkloadCount += len(snap.deps.Items)
+					for _, d := range snap.deps.Items {
 						if a := attrMap[fmt.Sprintf("%s/apps/deployments/%s", d.Namespace, d.Name)]; a != nil {
 							if mem := ensureMem(a.CreatedByUserID); mem != nil {
 								mem.WorkloadCount++
@@ -261,9 +356,9 @@ func (m *Manager) ComputeUsageSummary(
 						}
 					}
 				}
-				if sts != nil {
-					su.Usage.WorkloadCount += len(sts.Items)
-					for _, s := range sts.Items {
+				if snap.sts != nil {
+					nsUsage.WorkloadCount += len(snap.sts.Items)
+					for _, s := range snap.sts.Items {
 						if a := attrMap[fmt.Sprintf("%s/apps/statefulsets/%s", s.Namespace, s.Name)]; a != nil {
 							if mem := ensureMem(a.CreatedByUserID); mem != nil {
 								mem.WorkloadCount++
@@ -271,14 +366,34 @@ func (m *Manager) ComputeUsageSummary(
 						}
 					}
 				}
+				if snap.ds != nil {
+					nsUsage.WorkloadCount += len(snap.ds.Items)
+					for _, d := range snap.ds.Items {
+						if a := attrMap[fmt.Sprintf("%s/apps/daemonsets/%s", d.Namespace, d.Name)]; a != nil {
+							if mem := ensureMem(a.CreatedByUserID); mem != nil {
+								mem.WorkloadCount++
+							}
+						}
+					}
+				}
+				if snap.cjs != nil {
+					nsUsage.WorkloadCount += len(snap.cjs.Items)
+					for _, cj := range snap.cjs.Items {
+						if a := attrMap[fmt.Sprintf("%s/batch/cronjobs/%s", cj.Namespace, cj.Name)]; a != nil {
+							if mem := ensureMem(a.CreatedByUserID); mem != nil {
+								mem.WorkloadCount++
+							}
+						}
+					}
+				}
 
-				if pvcs != nil {
-					for _, p := range pvcs.Items {
+				if snap.pvcs != nil {
+					for _, p := range snap.pvcs.Items {
 						var sz int64
 						if req, ok := p.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
 							sz = req.Value()
 						}
-						su.Usage.StorageBytes += sz
+						nsUsage.StorageBytes += sz
 						a := attrMap[fmt.Sprintf("%s//persistentvolumeclaims/%s", p.Namespace, p.Name)]
 						if a == nil {
 							a = resolveOwnerAttribution(p.Namespace, p.OwnerReferences, rsToDeploy, attrMap)
@@ -291,8 +406,8 @@ func (m *Manager) ComputeUsageSummary(
 					}
 				}
 
-				if pods != nil {
-					for _, p := range pods.Items {
+				if snap.pods != nil {
+					for _, p := range snap.pods.Items {
 						if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 							continue
 						}
@@ -320,7 +435,7 @@ func (m *Manager) ComputeUsageSummary(
 							pm.MemActualBytes += live[1]
 						}
 
-						su.Usage.add(pm)
+						nsUsage.add(pm)
 
 						a := attrMap[fmt.Sprintf("%s//pods/%s", p.Namespace, p.Name)]
 						if a == nil {
@@ -334,22 +449,34 @@ func (m *Manager) ComputeUsageSummary(
 					}
 				}
 
-				mu.Lock()
-				summary.Spaces = append(summary.Spaces, su)
-				summary.Total.add(su.Usage)
-				if tu, ok := teamMap[space.TeamID]; ok {
-					tu.Usage.add(su.Usage)
-				}
-				for uid, u := range perMember {
-					if muItem, ok := memberMap[uid]; ok {
-						muItem.Usage.add(*u)
+				for _, space := range spacesByNS[ns] {
+					su := SpaceUsage{
+						SpaceID:     space.ID,
+						SpaceName:   space.Name,
+						ClusterID:   c.ID,
+						ClusterName: c.Name,
+						TeamID:      space.TeamID,
+						TeamName:    teamNames[space.TeamID],
+						Namespace:   space.Namespace,
+						Usage:       nsUsage,
 					}
+					mu.Lock()
+					summary.Spaces = append(summary.Spaces, su)
+					summary.Total.add(su.Usage)
+					if tu, ok := teamMap[space.TeamID]; ok {
+						tu.Usage.add(su.Usage)
+					}
+					for uid, u := range perMember {
+						if muItem, ok := memberMap[uid]; ok {
+							muItem.Usage.add(*u)
+						}
+					}
+					mu.Unlock()
 				}
-				mu.Unlock()
-			}(sp)
-		}
+			}
+		}(cid, c, cc, cSpaces)
 	}
-	wg.Wait()
+	clusterWG.Wait()
 
 	for _, t := range teamMap {
 		summary.Teams = append(summary.Teams, *t)
@@ -362,16 +489,25 @@ func (m *Manager) ComputeUsageSummary(
 		if summary.Teams[i].Usage.CPURequestMilli != summary.Teams[j].Usage.CPURequestMilli {
 			return summary.Teams[i].Usage.CPURequestMilli > summary.Teams[j].Usage.CPURequestMilli
 		}
-		return summary.Teams[i].Usage.PodCount > summary.Teams[j].Usage.PodCount
+		if summary.Teams[i].Usage.PodCount != summary.Teams[j].Usage.PodCount {
+			return summary.Teams[i].Usage.PodCount > summary.Teams[j].Usage.PodCount
+		}
+		return summary.Teams[i].TeamID < summary.Teams[j].TeamID
 	})
 	sort.Slice(summary.Members, func(i, j int) bool {
 		if summary.Members[i].Usage.CPURequestMilli != summary.Members[j].Usage.CPURequestMilli {
 			return summary.Members[i].Usage.CPURequestMilli > summary.Members[j].Usage.CPURequestMilli
 		}
-		return summary.Members[i].Usage.PodCount > summary.Members[j].Usage.PodCount
+		if summary.Members[i].Usage.PodCount != summary.Members[j].Usage.PodCount {
+			return summary.Members[i].Usage.PodCount > summary.Members[j].Usage.PodCount
+		}
+		return summary.Members[i].MemberID < summary.Members[j].MemberID
 	})
 	sort.Slice(summary.Spaces, func(i, j int) bool {
-		return summary.Spaces[i].SpaceName < summary.Spaces[j].SpaceName
+		if summary.Spaces[i].SpaceName != summary.Spaces[j].SpaceName {
+			return summary.Spaces[i].SpaceName < summary.Spaces[j].SpaceName
+		}
+		return summary.Spaces[i].SpaceID < summary.Spaces[j].SpaceID
 	})
 
 	return summary

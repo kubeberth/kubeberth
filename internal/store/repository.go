@@ -29,6 +29,8 @@ type Repository interface {
 	GetMemberByUsername(ctx context.Context, username string) (*Member, error)
 	GetMemberByID(ctx context.Context, id string) (*Member, error)
 	ListMembers(ctx context.Context, teamID string) ([]*Member, error)
+	ListMembersPage(ctx context.Context, limit, offset int) ([]*Member, int, error)
+	ListMembersByTeamIDs(ctx context.Context, teamIDs []string) ([]*Member, error)
 	DeleteMember(ctx context.Context, id string) error
 	CreateSession(ctx context.Context, tokenHash, memberID string, expiresAt time.Time) error
 	GetMemberBySessionHash(ctx context.Context, tokenHash string) (*Member, error)
@@ -47,12 +49,14 @@ type Repository interface {
 	UpdateSpace(ctx context.Context, s *Space) error
 	GetSpace(ctx context.Context, id string) (*Space, error)
 	ListSpaces(ctx context.Context, clusterID, teamID string) ([]*Space, error)
+	ListSpacesPage(ctx context.Context, clusterID, teamID string, limit, offset int) ([]*Space, int, error)
 	DeleteSpace(ctx context.Context, id string) error
 
 	// Space Snapshots (v0.2 1-click snapshot & rollback)
 	CreateSpaceSnapshot(ctx context.Context, snap *SpaceSnapshot) error
 	GetSpaceSnapshot(ctx context.Context, id string) (*SpaceSnapshot, error)
 	ListSpaceSnapshots(ctx context.Context, spaceID string) ([]*SpaceSnapshot, error)
+	ListSpaceSnapshotsBySpaceIDs(ctx context.Context, spaceIDs []string) ([]*SpaceSnapshot, error)
 	DeleteSpaceSnapshot(ctx context.Context, id string) error
 
 	// Container Registries (v0.2)
@@ -73,6 +77,8 @@ type Repository interface {
 	GetKubeconfigToken(ctx context.Context, id string) (*KubeconfigToken, error)
 	GetKubeconfigTokenByHash(ctx context.Context, tokenHash string) (*KubeconfigToken, error)
 	ListKubeconfigTokens(ctx context.Context, memberID, spaceID string) ([]*KubeconfigToken, error)
+	ListKubeconfigTokensPage(ctx context.Context, memberID, spaceID string, limit, offset int) ([]*KubeconfigToken, int, error)
+	ListKubeconfigTokensByTeamIDs(ctx context.Context, teamIDs []string, memberID, spaceID string) ([]*KubeconfigToken, error)
 	UpdateKubeconfigTokenPermissions(ctx context.Context, id string, perms Permissions) error
 	ReplaceKubeconfigToken(ctx context.Context, previous, next *KubeconfigToken) error
 	RevokeKubeconfigToken(ctx context.Context, id string) error
@@ -83,6 +89,9 @@ type Repository interface {
 	UpdateResourceRequest(ctx context.Context, r *ResourceRequest) error
 	GetResourceRequest(ctx context.Context, id string) (*ResourceRequest, error)
 	ListResourceRequests(ctx context.Context, clusterID, spaceID, status string) ([]*ResourceRequest, error)
+	ListResourceRequestsPage(ctx context.Context, clusterID, spaceID, status string, limit, offset int) ([]*ResourceRequest, int, error)
+	ListResourceRequestHistoryPage(ctx context.Context, clusterID, spaceID, outcome string, limit, offset int) ([]*ResourceRequest, ResourceRequestHistoryCounts, int, error)
+	ListResourceRequestsFiltered(ctx context.Context, clusterID, spaceID, status, memberID string, teamIDs, spaceIDs []string) ([]*ResourceRequest, error)
 	DeleteResourceRequest(ctx context.Context, id string) error
 
 	// Chart Catalog (Optional Delivery Plugin foundation)
@@ -112,6 +121,7 @@ type Repository interface {
 	// Audit Events (Unlimited persistent audit log in SQLite/PG/MySQL)
 	RecordAuditEvent(ctx context.Context, e *AuditEvent) error
 	ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error)
+	CountAuditEvents(ctx context.Context, f AuditFilter) (int, error)
 
 	// Plugins
 	CreatePlugin(ctx context.Context, p *Plugin) error
@@ -129,12 +139,14 @@ type Repository interface {
 	UpdateReleaseTrack(ctx context.Context, tr *ReleaseTrack) error
 	GetReleaseTrack(ctx context.Context, id string) (*ReleaseTrack, error)
 	ListReleaseTracks(ctx context.Context, teamID string) ([]*ReleaseTrack, error)
+	ListReleaseTracksPage(ctx context.Context, teamID string, limit, offset int) ([]*ReleaseTrack, int, error)
 	DeleteReleaseTrack(ctx context.Context, id string) error
 
 	CreateAppRelease(ctx context.Context, rel *AppRelease) error
 	UpdateAppRelease(ctx context.Context, rel *AppRelease) error
 	GetAppRelease(ctx context.Context, id string) (*AppRelease, error)
 	ListAppReleases(ctx context.Context, trackID string) ([]*AppRelease, error)
+	ListAppReleasesByTrackIDs(ctx context.Context, trackIDs []string) ([]*AppRelease, error)
 
 	// v0.3 Module B: Space Templates, Team Invites & SSO Config
 	CreateSpaceTemplate(ctx context.Context, tpl *SpaceTemplate) error
@@ -147,6 +159,7 @@ type Repository interface {
 	UpdateTeamInvite(ctx context.Context, inv *TeamInvite) error
 	GetTeamInviteByCode(ctx context.Context, code string) (*TeamInvite, error)
 	ListTeamInvites(ctx context.Context, teamID string) ([]*TeamInvite, error)
+	ListTeamInvitesPage(ctx context.Context, teamID string, limit, offset int) ([]*TeamInvite, int, error)
 	DeleteTeamInvite(ctx context.Context, id string) error
 
 	GetSSOConfig(ctx context.Context) (*SSOConfig, error)
@@ -155,4 +168,21 @@ type Repository interface {
 	// Key-Value Platform Settings (e.g. Plugin Catalog Source, encrypted when secret)
 	GetSetting(ctx context.Context, key string) (string, error)
 	SaveSetting(ctx context.Context, key, value string) error
+
+	// Team AI Kit: Skill Market, MCP Catalog & Team Bundle Bindings
+	CreateAISkill(ctx context.Context, sk *AISkill) error
+	UpdateAISkill(ctx context.Context, sk *AISkill) error
+	GetAISkill(ctx context.Context, id string) (*AISkill, error)
+	ListAISkills(ctx context.Context) ([]*AISkill, error)
+	DeleteAISkill(ctx context.Context, id string) error
+
+	CreateAIMCPServer(ctx context.Context, srv *AIMCPServer) error
+	UpdateAIMCPServer(ctx context.Context, srv *AIMCPServer) error
+	GetAIMCPServer(ctx context.Context, id string) (*AIMCPServer, error)
+	ListAIMCPServers(ctx context.Context) ([]*AIMCPServer, error)
+	DeleteAIMCPServer(ctx context.Context, id string) error
+
+	GetTeamAIKitConfig(ctx context.Context, teamID string) (*TeamAIKitConfig, error)
+	SaveTeamAIKitConfig(ctx context.Context, cfg *TeamAIKitConfig) error
+	ListTeamAIKitConfigs(ctx context.Context) ([]*TeamAIKitConfig, error)
 }

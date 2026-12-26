@@ -19,120 +19,289 @@ import (
 
 // --- Module A: Release Tracks & Immutable App Releases (Dev -> Test -> Prod + Helm Chart Export) ---
 
-func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request) {
-	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
-		writeErr(w, 403, "release access denied")
-		return
-	}
-	teamID := r.URL.Query().Get("teamId")
-	if isTeamLead(me) {
-		teamID = me.TeamID
-	}
-	tracks, err := s.store.ListReleaseTracks(r.Context(), teamID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	teams, _ := s.store.ListTeams(r.Context())
-	teamNames := map[string]string{}
-	for _, t := range teams {
-		teamNames[t.ID] = t.Name
-	}
-	spaces, _ := s.store.ListSpaces(r.Context(), "", "")
-	spaceMap := map[string]*store.Space{}
-	for _, sp := range spaces {
-		spaceMap[sp.ID] = sp
-	}
+type releaseTrackSummary struct {
+	Total                    int               `json:"total"`
+	PendingApproval          int               `json:"pendingApproval"`
+	DeployingProd            int               `json:"deployingProd"`
+	TestPendingVerify        int               `json:"testPendingVerify"`
+	TestVerified             int               `json:"testVerified"`
+	DeployedProd             int               `json:"deployedProd"`
+	Failed                   int               `json:"failed"`
+	HasPendingApproval       bool              `json:"hasPendingApproval"`
+	HasDeployingProd         bool              `json:"hasDeployingProd"`
+	HasTestPendingVerify     bool              `json:"hasTestPendingVerify"`
+	HasFailed                bool              `json:"hasFailed"`
+	LatestActivityAt         string            `json:"latestActivityAt,omitempty"`
+	LatestTestRelease        *store.AppRelease `json:"latestTestRelease,omitempty"`
+	LatestProdAttempt        *store.AppRelease `json:"latestProdAttempt,omitempty"`
+	PendingApprovalRelease   *store.AppRelease `json:"pendingApprovalRelease,omitempty"`
+	DeployingProdRelease     *store.AppRelease `json:"deployingProdRelease,omitempty"`
+	FailedRelease            *store.AppRelease `json:"failedRelease,omitempty"`
+	TestPendingVerifyRelease *store.AppRelease `json:"testPendingVerifyRelease,omitempty"`
+}
 
-	type trackView struct {
-		*store.ReleaseTrack
-		DevSpaceName  string              `json:"devSpaceName,omitempty"`
-		DevNamespace  string              `json:"devNamespace,omitempty"`
-		DevEnv        string              `json:"devEnv,omitempty"`
-		TestSpaceName string              `json:"testSpaceName,omitempty"`
-		TestNamespace string              `json:"testNamespace,omitempty"`
-		TestEnv       string              `json:"testEnv,omitempty"`
-		ProdSpaceName string              `json:"prodSpaceName,omitempty"`
-		ProdNamespace string              `json:"prodNamespace,omitempty"`
-		ProdEnv       string              `json:"prodEnv,omitempty"`
-		ProdFrozen    bool                `json:"prodFrozen,omitempty"`
-		Releases      []*store.AppRelease `json:"releases"`
-	}
+type trackView struct {
+	*store.ReleaseTrack
+	DevSpaceName         string               `json:"devSpaceName,omitempty"`
+	DevNamespace         string               `json:"devNamespace,omitempty"`
+	DevEnv               string               `json:"devEnv,omitempty"`
+	TestSpaceName        string               `json:"testSpaceName,omitempty"`
+	TestNamespace        string               `json:"testNamespace,omitempty"`
+	TestEnv              string               `json:"testEnv,omitempty"`
+	ProdSpaceName        string               `json:"prodSpaceName,omitempty"`
+	ProdNamespace        string               `json:"prodNamespace,omitempty"`
+	ProdEnv              string               `json:"prodEnv,omitempty"`
+	ProdFrozen           bool                 `json:"prodFrozen,omitempty"`
+	SummaryComplete      bool                 `json:"summaryComplete,omitempty"`
+	ReleaseTotal         int                  `json:"releaseTotal"`
+	ReleasesHasMore      bool                 `json:"releasesHasMore,omitempty"`
+	LatestRelease        *store.AppRelease    `json:"latestRelease,omitempty"`
+	ActiveProdRelease    *store.AppRelease    `json:"activeProdRelease,omitempty"`
+	DeployingProdRelease *store.AppRelease    `json:"deployingProdRelease,omitempty"`
+	ReleaseSummary       *releaseTrackSummary `json:"releaseSummary,omitempty"`
+	Releases             []*store.AppRelease  `json:"releases"`
+}
 
-	out := make([]trackView, 0, len(tracks))
-	for _, tr := range tracks {
-		tr.TeamName = teamNames[tr.TeamID]
-		rels, _ := s.store.ListAppReleases(r.Context(), tr.ID)
-		if rels == nil {
-			rels = []*store.AppRelease{}
+func relTimeFallback(ts ...time.Time) time.Time {
+	for _, t := range ts {
+		if !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+func ptrTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}
+
+func newerReleaseCandidate(candAt time.Time, candID string, cur *store.AppRelease, curAt time.Time) bool {
+	if cur == nil {
+		return true
+	}
+	if !candAt.Equal(curAt) {
+		return candAt.After(curAt)
+	}
+	return candID > cur.ID
+}
+
+func slimReleaseCopy(rel *store.AppRelease) *store.AppRelease {
+	if rel == nil {
+		return nil
+	}
+	cp := *rel
+	cp.ManifestYAML = ""
+	return &cp
+}
+
+func (s *Server) buildReleaseTrackViews(
+	ctx context.Context,
+	pageTracks []*store.ReleaseTrack,
+	teamNames map[string]string,
+	spaceMap map[string]*store.Space,
+	prefetchedRels map[string][]*store.AppRelease,
+	releaseLimit int,
+) []trackView {
+	missingTrackIDs := make([]string, 0, len(pageTracks))
+	prodSpaceIDs := make([]string, 0, len(pageTracks))
+	for _, tr := range pageTracks {
+		if prefetchedRels == nil {
+			missingTrackIDs = append(missingTrackIDs, tr.ID)
+		} else if _, ok := prefetchedRels[tr.ID]; !ok {
+			missingTrackIDs = append(missingTrackIDs, tr.ID)
 		}
 		if tr.ProdSpaceID != "" {
-			available := map[string]bool{}
-			snapshots, _ := s.store.ListSpaceSnapshots(r.Context(), tr.ProdSpaceID)
-			for _, sn := range snapshots {
-				available[sn.ID] = sn.ResourceCount > 0
+			prodSpaceIDs = append(prodSpaceIDs, tr.ProdSpaceID)
+		}
+	}
+
+	relsByTrack := make(map[string][]*store.AppRelease, len(pageTracks))
+	for id, rels := range prefetchedRels {
+		relsByTrack[id] = rels
+	}
+	if len(missingTrackIDs) > 0 {
+		allRels, _ := s.store.ListAppReleasesByTrackIDs(ctx, missingTrackIDs)
+		for _, rel := range allRels {
+			if rel != nil {
+				relsByTrack[rel.TrackID] = append(relsByTrack[rel.TrackID], rel)
 			}
-			// Find the earliest deployed release on this track for legacy Beta 3 backward compatibility.
-			earliestProdID := ""
-			var earliestProdAt time.Time
-			for _, rel := range rels {
-				if rel.ProdStatus != "deployed" {
-					continue
-				}
-				at := rel.CreatedAt
-				if rel.ProdDeployedAt != nil && !rel.ProdDeployedAt.IsZero() {
-					at = *rel.ProdDeployedAt
-				}
-				if earliestProdID == "" || at.Before(earliestProdAt) {
-					earliestProdID = rel.ID
-					earliestProdAt = at
-				}
+		}
+	}
+
+	snapAvailableBySpace := make(map[string]map[string]bool, len(prodSpaceIDs))
+	if len(prodSpaceIDs) > 0 {
+		allSnaps, _ := s.store.ListSpaceSnapshotsBySpaceIDs(ctx, prodSpaceIDs)
+		for _, sn := range allSnaps {
+			if sn == nil {
+				continue
 			}
-			for i, rel := range rels {
-				if rel.ProdPreSnapshotID != "" && !available[rel.ProdPreSnapshotID] {
-					cp := *rel
-					cp.ProdPreSnapshotID = ""
-					cp.ProdPreSnapshotState = "missing"
-					rels[i] = &cp
-					continue
-				}
-				if rel.ProdPreSnapshotID != "" && rel.ProdPreSnapshotState == "" {
-					cp := *rel
-					cp.ProdPreSnapshotState = "captured"
-					rels[i] = &cp
-					continue
-				}
-				if rel.ProdStatus == "deployed" && rel.ProdPreSnapshotID == "" && rel.ProdPreSnapshotState == "" {
-					cp := *rel
-					if rel.ID == earliestProdID {
-						cp.ProdPreSnapshotState = "first_deploy"
-					} else {
-						cp.ProdPreSnapshotState = "missing"
-					}
-					rels[i] = &cp
-				}
+			m := snapAvailableBySpace[sn.SpaceID]
+			if m == nil {
+				m = map[string]bool{}
+				snapAvailableBySpace[sn.SpaceID] = m
 			}
+			m[sn.ID] = sn.ResourceCount > 0
+		}
+	}
+
+	includeSummary := releaseLimit >= 0
+	out := make([]trackView, 0, len(pageTracks))
+	for _, tr := range pageTracks {
+		trCopy := *tr
+		trCopy.TeamName = teamNames[tr.TeamID]
+		rels := normalizeTrackReleases(&trCopy, relsByTrack[tr.ID], snapAvailableBySpace[tr.ProdSpaceID])
+		relTotal := len(rels)
+
+		visibleRels := rels
+		releasesHasMore := false
+		if releaseLimit >= 0 && len(visibleRels) > releaseLimit {
+			visibleRels = visibleRels[:releaseLimit]
+			releasesHasMore = true
 		}
 		// Strip bulky manifestYaml in list payloads to keep swimlane snappy
-		slimRels := make([]*store.AppRelease, 0, len(rels))
-		for _, rel := range rels {
-			cp := *rel
-			cp.ManifestYAML = ""
-			slimRels = append(slimRels, &cp)
+		slimRels := make([]*store.AppRelease, 0, len(visibleRels))
+		for _, rel := range visibleRels {
+			slimRels = append(slimRels, slimReleaseCopy(rel))
 		}
-		tv := trackView{ReleaseTrack: tr, Releases: slimRels}
-		if sp := spaceMap[tr.DevSpaceID]; sp != nil {
+
+		tv := trackView{
+			ReleaseTrack:    &trCopy,
+			ReleaseTotal:    relTotal,
+			ReleasesHasMore: releasesHasMore,
+			Releases:        slimRels,
+		}
+
+		// Attach full lightweight summary ONLY when releaseLimit >= 0 (e.g. releaseLimit=0)
+		// so legacy default full-history requests do not duplicate bulky AppRelease objects.
+		if includeSummary {
+			summary := &releaseTrackSummary{Total: relTotal}
+			var (
+				latestRel, activeProdRel, pendingProdRel, latestFailedRel *store.AppRelease
+				deployingProdRel                                          *store.AppRelease
+				testRel, latestProdAttempt, testPendingVerifyRel          *store.AppRelease
+				latestCreatedAt, latestUpdatedAt, activeProdAt            time.Time
+				pendingProdAt, deployingProdAt, latestFailedAt, testRelAt time.Time
+				latestProdAttemptAt, latestActivityAt                     time.Time
+				testPendingVerifyAt                                       time.Time
+			)
+			for _, rel := range rels {
+				actAt := relTimeFallback(rel.UpdatedAt, rel.CreatedAt)
+				if actAt.After(latestActivityAt) {
+					latestActivityAt = actAt
+				}
+
+				createdAt := relTimeFallback(rel.CreatedAt, rel.UpdatedAt)
+				if latestRel == nil ||
+					createdAt.After(latestCreatedAt) ||
+					(createdAt.Equal(latestCreatedAt) && (rel.UpdatedAt.After(latestUpdatedAt) || (rel.UpdatedAt.Equal(latestUpdatedAt) && rel.ID > latestRel.ID))) {
+					latestRel = rel
+					latestCreatedAt = createdAt
+					latestUpdatedAt = rel.UpdatedAt
+				}
+
+				if rel.ProdStatus == "deployed" {
+					summary.DeployedProd++
+					pAt := relTimeFallback(ptrTime(rel.ProdDeployedAt), rel.UpdatedAt, rel.CreatedAt)
+					if newerReleaseCandidate(pAt, rel.ID, activeProdRel, activeProdAt) {
+						activeProdRel = rel
+						activeProdAt = pAt
+					}
+				}
+				if rel.ProdStatus == "deploying" {
+					summary.DeployingProd++
+					dAt := relTimeFallback(ptrTime(rel.ProdDeployStartedAt), rel.UpdatedAt, rel.CreatedAt)
+					if newerReleaseCandidate(dAt, rel.ID, deployingProdRel, deployingProdAt) {
+						deployingProdRel = rel
+						deployingProdAt = dAt
+					}
+				}
+				if rel.ProdStatus == "approval_pending" {
+					summary.PendingApproval++
+					if newerReleaseCandidate(actAt, rel.ID, pendingProdRel, pendingProdAt) {
+						pendingProdRel = rel
+						pendingProdAt = actAt
+					}
+				}
+				if rel.TestStatus == "failed" || rel.ProdStatus == "failed" {
+					summary.Failed++
+					if newerReleaseCandidate(actAt, rel.ID, latestFailedRel, latestFailedAt) {
+						latestFailedRel = rel
+						latestFailedAt = actAt
+					}
+				}
+				if rel.TestStatus == "verified" {
+					summary.TestVerified++
+				}
+				if rel.TestStatus == "deployed" || rel.TestStatus == "verified" {
+					tAt := relTimeFallback(ptrTime(rel.TestVerifiedAt), rel.UpdatedAt, rel.CreatedAt)
+					if newerReleaseCandidate(tAt, rel.ID, testRel, testRelAt) {
+						testRel = rel
+						testRelAt = tAt
+					}
+				}
+				if rel.ProdStatus == "deploying" || rel.ProdStatus == "deployed" || rel.ProdStatus == "failed" || rel.ProdStatus == "rolled_back" {
+					pAt := relTimeFallback(ptrTime(rel.ProdDeployStartedAt), ptrTime(rel.ProdDeployedAt), rel.UpdatedAt, rel.CreatedAt)
+					if newerReleaseCandidate(pAt, rel.ID, latestProdAttempt, latestProdAttemptAt) {
+						latestProdAttempt = rel
+						latestProdAttemptAt = pAt
+					}
+				}
+			}
+
+			// Second cheap pass over track releases using resolved activeProdRel / activeProdAt
+			// to reproduce exact ReleasesView hasVerify and Workbench buildReminders testCandidate.
+			for _, rel := range rels {
+				if rel.TestStatus != "deployed" || (rel.TestVerifiedAt != nil && !rel.TestVerifiedAt.IsZero()) {
+					continue
+				}
+				if trCopy.TestSpaceID != "" && (activeProdRel == nil || rel.ID != activeProdRel.ID) {
+					summary.TestPendingVerify++
+				}
+				if rel.ProdStatus != "deployed" && rel.ProdStatus != "deploying" {
+					actAt := relTimeFallback(rel.UpdatedAt, rel.CreatedAt)
+					if (activeProdAt.IsZero() || !actAt.Before(activeProdAt)) &&
+						newerReleaseCandidate(actAt, rel.ID, testPendingVerifyRel, testPendingVerifyAt) {
+						testPendingVerifyRel = rel
+						testPendingVerifyAt = actAt
+					}
+				}
+			}
+
+			summary.HasPendingApproval = summary.PendingApproval > 0
+			summary.HasDeployingProd = summary.DeployingProd > 0
+			summary.HasTestPendingVerify = summary.TestPendingVerify > 0
+			summary.HasFailed = summary.Failed > 0
+			if !latestActivityAt.IsZero() {
+				summary.LatestActivityAt = latestActivityAt.UTC().Format(time.RFC3339Nano)
+			}
+			summary.LatestTestRelease = slimReleaseCopy(testRel)
+			summary.LatestProdAttempt = slimReleaseCopy(latestProdAttempt)
+			summary.PendingApprovalRelease = slimReleaseCopy(pendingProdRel)
+			summary.DeployingProdRelease = slimReleaseCopy(deployingProdRel)
+			summary.FailedRelease = slimReleaseCopy(latestFailedRel)
+			summary.TestPendingVerifyRelease = slimReleaseCopy(testPendingVerifyRel)
+
+			tv.SummaryComplete = true
+			tv.LatestRelease = slimReleaseCopy(latestRel)
+			tv.ActiveProdRelease = slimReleaseCopy(activeProdRel)
+			tv.DeployingProdRelease = slimReleaseCopy(deployingProdRel)
+			tv.ReleaseSummary = summary
+		}
+
+		if sp := spaceMap[trCopy.DevSpaceID]; sp != nil {
 			tv.DevSpaceName = sp.Name
 			tv.DevNamespace = sp.Namespace
 			tv.DevEnv = sp.Environment
 		}
-		if sp := spaceMap[tr.TestSpaceID]; sp != nil {
+		if sp := spaceMap[trCopy.TestSpaceID]; sp != nil {
 			tv.TestSpaceName = sp.Name
 			tv.TestNamespace = sp.Namespace
 			tv.TestEnv = sp.Environment
 		}
-		if sp := spaceMap[tr.ProdSpaceID]; sp != nil {
+		if sp := spaceMap[trCopy.ProdSpaceID]; sp != nil {
 			tv.ProdSpaceName = sp.Name
 			tv.ProdNamespace = sp.Namespace
 			tv.ProdEnv = sp.Environment
@@ -140,7 +309,313 @@ func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request)
 		}
 		out = append(out, tv)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	return out
+}
+
+func (s *Server) loadSingleTrackMeta(ctx context.Context, tr *store.ReleaseTrack) (map[string]string, map[string]*store.Space) {
+	teamNames := map[string]string{}
+	if tr.TeamID != "" {
+		if tm, err := s.store.GetTeam(ctx, tr.TeamID); err == nil && tm != nil {
+			teamNames[tm.ID] = tm.Name
+		}
+	}
+	spaceMap := map[string]*store.Space{}
+	for _, sid := range []string{tr.DevSpaceID, tr.TestSpaceID, tr.ProdSpaceID} {
+		if sid == "" || spaceMap[sid] != nil {
+			continue
+		}
+		if sp, err := s.store.GetSpace(ctx, sid); err == nil && sp != nil {
+			spaceMap[sp.ID] = sp
+		}
+	}
+	return teamNames, spaceMap
+}
+
+func (s *Server) handleGetReleaseTrack(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
+		writeErr(w, http.StatusForbidden, "release access denied")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if !canViewTeam(me, tr.TeamID) {
+		writeErr(w, http.StatusForbidden, "release access denied")
+		return
+	}
+	releaseLimit := -1
+	if v, ok := parseNonNegativeIntClamped(r.URL.Query().Get("releaseLimit"), maxOptionalPageLimit); ok {
+		releaseLimit = v
+	}
+	teamNames, spaceMap := s.loadSingleTrackMeta(r.Context(), tr)
+	views := s.buildReleaseTrackViews(r.Context(), []*store.ReleaseTrack{tr}, teamNames, spaceMap, nil, releaseLimit)
+	if len(views) == 0 {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, views[0])
+}
+
+func (s *Server) handleListReleaseTracks(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
+		writeErr(w, 403, "release access denied")
+		return
+	}
+	lp := parseListPage(r, maxOptionalPageLimit)
+	releaseLimit := -1 // -1 means omitted (backward-compatible full history without duplicate summary payloads)
+	if v, ok := parseNonNegativeIntClamped(r.URL.Query().Get("releaseLimit"), maxOptionalPageLimit); ok {
+		releaseLimit = v
+	}
+	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
+	trackID := strings.TrimSpace(r.URL.Query().Get("trackId"))
+
+	// Single-track detail lookup via optional ?trackId=<id> (returns full release history unless releaseLimit passed).
+	if trackID != "" {
+		tr, err := s.store.GetReleaseTrack(r.Context(), trackID)
+		if err != nil || (teamID != "" && tr.TeamID != teamID) || !canViewTeam(me, tr.TeamID) {
+			writeListResponse(w, []trackView{}, lp)
+			return
+		}
+		teamNames, spaceMap := s.loadSingleTrackMeta(r.Context(), tr)
+		pageTracks, totalTracks, hasMore := paginateSlice([]*store.ReleaseTrack{tr}, lp)
+		out := s.buildReleaseTrackViews(r.Context(), pageTracks, teamNames, spaceMap, nil, releaseLimit)
+		resp := map[string]any{"items": out, "total": totalTracks}
+		if lp.active {
+			resp["limit"] = lp.limit
+			resp["offset"] = lp.offset
+			resp["hasMore"] = hasMore
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	canSQLPage := lp.active && lp.query == ""
+	if isTeamLead(me) {
+		if teamID != "" && !me.IsLeadOf(teamID) {
+			writeListResponse(w, []*store.ReleaseTrack{}, lp)
+			return
+		}
+		if teamID == "" {
+			if managed := me.ManagedTeamIDs(); len(managed) == 1 {
+				teamID = managed[0]
+			} else {
+				canSQLPage = false
+			}
+		}
+	}
+
+	var (
+		pageTracks     []*store.ReleaseTrack
+		totalTracks    int
+		hasMore        bool
+		prefetchedRels map[string][]*store.AppRelease
+		err            error
+	)
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	spaces, _ := s.store.ListSpaces(r.Context(), "", teamID)
+	spaceMap := map[string]*store.Space{}
+	for _, sp := range spaces {
+		spaceMap[sp.ID] = sp
+	}
+
+	if canSQLPage {
+		pageTracks, totalTracks, err = s.store.ListReleaseTracksPage(r.Context(), teamID, lp.limit, lp.offset)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		hasMore = safeHasMore(lp.offset, len(pageTracks), totalTracks)
+	} else {
+		tracks, listErr := s.store.ListReleaseTracks(r.Context(), teamID)
+		if listErr != nil {
+			writeErr(w, http.StatusInternalServerError, listErr.Error())
+			return
+		}
+		if isTeamLead(me) {
+			scoped := make([]*store.ReleaseTrack, 0, len(tracks))
+			for _, tr := range tracks {
+				if me.IsLeadOf(tr.TeamID) {
+					scoped = append(scoped, tr)
+				}
+			}
+			tracks = scoped
+		}
+		if lp.query != "" {
+			// Match track metadata first; for remaining tracks, preserve historical release version search
+			// in one batched query even when caller passes releaseLimit=0.
+			metaMatched := make(map[string]bool, len(tracks))
+			unmatchedIDs := make([]string, 0, len(tracks))
+			for _, tr := range tracks {
+				var devName, testName, prodName string
+				if sp := spaceMap[tr.DevSpaceID]; sp != nil {
+					devName = sp.Name
+				}
+				if sp := spaceMap[tr.TestSpaceID]; sp != nil {
+					testName = sp.Name
+				}
+				if sp := spaceMap[tr.ProdSpaceID]; sp != nil {
+					prodName = sp.Name
+				}
+				if matchesAnyFold(lp.query, tr.Name, tr.Description, teamNames[tr.TeamID], devName, testName, prodName) {
+					metaMatched[tr.ID] = true
+				} else {
+					unmatchedIDs = append(unmatchedIDs, tr.ID)
+				}
+			}
+			versionMatched := make(map[string]bool)
+			if len(unmatchedIDs) > 0 {
+				prefetchedRels = make(map[string][]*store.AppRelease, len(unmatchedIDs))
+				for _, tid := range unmatchedIDs {
+					prefetchedRels[tid] = nil
+				}
+				if candRels, rErr := s.store.ListAppReleasesByTrackIDs(r.Context(), unmatchedIDs); rErr == nil {
+					for _, rel := range candRels {
+						if rel == nil {
+							continue
+						}
+						prefetchedRels[rel.TrackID] = append(prefetchedRels[rel.TrackID], rel)
+						if !versionMatched[rel.TrackID] && matchesAnyFold(lp.query, rel.Version, rel.Notes) {
+							versionMatched[rel.TrackID] = true
+						}
+					}
+				}
+			}
+			matched := make([]*store.ReleaseTrack, 0, len(metaMatched)+len(versionMatched))
+			for _, tr := range tracks {
+				if metaMatched[tr.ID] || versionMatched[tr.ID] {
+					matched = append(matched, tr)
+				}
+			}
+			tracks = matched
+		}
+		pageTracks, totalTracks, hasMore = paginateSlice(tracks, lp)
+	}
+
+	out := s.buildReleaseTrackViews(r.Context(), pageTracks, teamNames, spaceMap, prefetchedRels, releaseLimit)
+	resp := map[string]any{
+		"items": out,
+		"total": totalTracks,
+	}
+	if lp.active {
+		resp["limit"] = lp.limit
+		resp["offset"] = lp.offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func normalizeTrackReleases(tr *store.ReleaseTrack, rels []*store.AppRelease, available map[string]bool) []*store.AppRelease {
+	if rels == nil {
+		return []*store.AppRelease{}
+	}
+	out := make([]*store.AppRelease, len(rels))
+	copy(out, rels)
+	if tr == nil || tr.ProdSpaceID == "" {
+		return out
+	}
+	// Find the earliest deployed release on this track for legacy Beta 3 backward compatibility.
+	earliestProdID := ""
+	var earliestProdAt time.Time
+	for _, rel := range out {
+		if rel.ProdStatus != "deployed" {
+			continue
+		}
+		at := rel.CreatedAt
+		if rel.ProdDeployedAt != nil && !rel.ProdDeployedAt.IsZero() {
+			at = *rel.ProdDeployedAt
+		}
+		if earliestProdID == "" || at.Before(earliestProdAt) {
+			earliestProdID = rel.ID
+			earliestProdAt = at
+		}
+	}
+	for i, rel := range out {
+		if rel.ProdPreSnapshotID != "" && !available[rel.ProdPreSnapshotID] {
+			cp := *rel
+			cp.ProdPreSnapshotID = ""
+			cp.ProdPreSnapshotState = "missing"
+			out[i] = &cp
+			continue
+		}
+		if rel.ProdPreSnapshotID != "" && rel.ProdPreSnapshotState == "" {
+			cp := *rel
+			cp.ProdPreSnapshotState = "captured"
+			out[i] = &cp
+			continue
+		}
+		if rel.ProdStatus == "deployed" && rel.ProdPreSnapshotID == "" && rel.ProdPreSnapshotState == "" {
+			cp := *rel
+			if rel.ID == earliestProdID {
+				cp.ProdPreSnapshotState = "first_deploy"
+			} else {
+				cp.ProdPreSnapshotState = "missing"
+			}
+			out[i] = &cp
+		}
+	}
+	return out
+}
+
+func (s *Server) handleListTrackReleases(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
+		writeErr(w, http.StatusForbidden, "release access denied")
+		return
+	}
+	tr, err := s.store.GetReleaseTrack(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "release track not found")
+		return
+	}
+	if !canViewTeam(me, tr.TeamID) {
+		writeErr(w, http.StatusForbidden, "release access denied")
+		return
+	}
+	lp := parseListPage(r, maxOptionalPageLimit)
+	rawRels, err := s.store.ListAppReleases(r.Context(), tr.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	available := map[string]bool{}
+	if tr.ProdSpaceID != "" {
+		snapshots, _ := s.store.ListSpaceSnapshots(r.Context(), tr.ProdSpaceID)
+		for _, sn := range snapshots {
+			available[sn.ID] = sn.ResourceCount > 0
+		}
+	}
+	rels := normalizeTrackReleases(tr, rawRels, available)
+	if lp.query != "" {
+		matched := make([]*store.AppRelease, 0, len(rels))
+		for _, rel := range rels {
+			if matchesAnyFold(lp.query, rel.Version, rel.Notes, rel.CreatedBy, rel.CurrentStage, rel.TestStatus, rel.ProdStatus) {
+				matched = append(matched, rel)
+			}
+		}
+		rels = matched
+	}
+	pageRels, total, hasMore := paginateSlice(rels, lp)
+	slimRels := make([]*store.AppRelease, 0, len(pageRels))
+	for _, rel := range pageRels {
+		cp := *rel
+		cp.ManifestYAML = ""
+		slimRels = append(slimRels, &cp)
+	}
+	resp := map[string]any{"items": slimRels, "total": total}
+	if lp.active {
+		resp["limit"] = lp.limit
+		resp["offset"] = lp.offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCreateReleaseTrack(w http.ResponseWriter, r *http.Request) {
@@ -179,8 +654,8 @@ func (s *Server) handleCreateReleaseTrack(w http.ResponseWriter, r *http.Request
 	if teamID == "" {
 		teamID = devSp.TeamID
 	}
-	if isTeamLead(me) && teamID != me.TeamID {
-		writeErr(w, http.StatusForbidden, "team lead can only create release tracks in their own team")
+	if isTeamLead(me) && !me.IsLeadOf(teamID) {
+		writeErr(w, http.StatusForbidden, "team lead can only create release tracks in teams they manage")
 		return
 	}
 	if isTeamLead(me) && strings.TrimSpace(req.ProdSpaceID) != "" {
@@ -459,14 +934,39 @@ func (s *Server) handleDiffRelease(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "target cluster not found")
 		return
 	}
+	targetLabel := strings.TrimSpace(sp.Name)
+	if targetLabel == "" {
+		targetLabel = sp.Namespace
+	}
 	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, overlay, sp.Namespace)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("apply %s overlay: %v", stage, err))
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": fmt.Sprintf("目标环境（%s）配置覆盖渲染失败，请检查通道资源限制参数或版本清单格式", stage),
+			"code":  "overlay_render_failed",
+		})
 		return
 	}
 	diffs, err := s.k8sMgr.DiffReleaseAgainstSpace(r.Context(), cl, sp.Namespace, rendered)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("diff target space: %v", err))
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": fmt.Sprintf("暂时无法获取目标空间 %q 的集群资源差异，请检查目标集群连接与访问权限后重试", targetLabel),
+			"code":  "diff_preview_failed",
+		})
+		return
+	}
+	quotaCheck, qErr := s.preflightStageQuota(r.Context(), cl, sp, rendered)
+	if qErr != nil {
+		if errors.Is(qErr, k8s.ErrInvalidReleaseManifest) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error": "版本清单中的工作负载规格解析失败，请检查 YAML 格式后重新生成版本",
+				"code":  "invalid_release_manifest",
+			})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": fmt.Sprintf("暂时无法核对目标空间 %q 的实时配额与现存工作负载，请检查目标集群连接与访问权限后重试", targetLabel),
+			"code":  "quota_preflight_failed",
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -477,6 +977,7 @@ func (s *Server) handleDiffRelease(w http.ResponseWriter, r *http.Request) {
 		"overlay":         overlay,
 		"renderedYaml":    rendered,
 		"diffs":           diffs,
+		"quotaCheck":      quotaCheck,
 	})
 }
 
@@ -536,8 +1037,8 @@ func (s *Server) handlePromoteReleaseToTest(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 409, "test target changed; refresh and retry")
 		return
 	}
-	if rel.ProdStatus == "approval_pending" {
-		writeErr(w, 409, "resolve the pending production review before redeploying test")
+	if rel.ProdStatus == "approval_pending" || rel.ProdStatus == "deploying" {
+		writeErr(w, 409, "resolve the active production review or deployment before redeploying test")
 		return
 	}
 	rel.TestDeploymentRevision = ""
@@ -724,7 +1225,18 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "no Prod Space bound to this release track")
 		return
 	}
-	if tr.RequireTestPass && tr.TestSpaceID != "" && rel.TestStatus != "verified" {
+	var body struct {
+		Reason     string `json:"reason"`
+		ExecuteNow bool   `json:"executeNow"`
+		Rollback   bool   `json:"rollback"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.ExecuteNow && !isGlobalAdmin(me) {
+		writeErr(w, http.StatusForbidden, "direct production execution requires platform admin permission")
+		return
+	}
+	wasPreviouslyLive := rel.ProdDeployedAt != nil || rel.ProdStatus == "deployed" || rel.ProdStatus == "rolled_back"
+	if tr.RequireTestPass && tr.TestSpaceID != "" && rel.TestStatus != "verified" && !(body.Rollback && wasPreviouslyLive) {
 		writeErr(w, http.StatusBadRequest, "QA verification in Test Space is required before promoting to Prod")
 		return
 	}
@@ -742,6 +1254,12 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusNotFound, "prod cluster not found")
 		return
 	}
+	var startWatchRelID string
+	defer func() {
+		if startWatchRelID != "" {
+			s.startReleaseRolloutWatch(startWatchRelID)
+		}
+	}()
 	unlock, err := store.LockResourceOperations(r.Context(), s.store, prodCluster.ID)
 	if err != nil {
 		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
@@ -753,32 +1271,55 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusNotFound, "release not found")
 		return
 	}
-	if rel.ProdStatus == "deployed" || rel.ProdStatus == "rolled_back" {
+	if rel.ProdStatus == "deploying" {
+		writeErr(w, http.StatusConflict, "production rollout for this release is currently in progress")
+		return
+	}
+	if depPeer := s.findDeployingReleaseOnTrack(r.Context(), tr.ID, rel.ID); depPeer != nil {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("release %s is currently deploying to production; wait for it to finish before starting another rollout", depPeer.Version))
+		return
+	}
+	if !body.Rollback && (rel.ProdStatus == "deployed" || rel.ProdStatus == "rolled_back") {
 		writeErr(w, http.StatusConflict, "release was already deployed; cut a new release")
 		return
 	}
-	if rel.ProdApprovalRequestID != "" {
+	if rel.ProdStatus == "approval_pending" && rel.ProdApprovalRequestID != "" {
 		previous, err := s.store.GetResourceRequest(r.Context(), rel.ProdApprovalRequestID)
 		if err != nil {
 			writeErr(w, http.StatusConflict, "release approval requires reconciliation")
 			return
 		}
-		if previous.Status == "pending" || previous.Status == "approved" {
+		if previous.Status == "pending" || previous.Status == "executing" || previous.Status == "approved" {
 			writeJSON(w, http.StatusAccepted, map[string]any{"release": rel, "request": previous})
 			return
 		}
+	}
+
+	renderedForCheck, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, prodSp.Namespace)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf("apply prod overlay: %v", err))
+		return
+	}
+	if qCheck, qErr := s.preflightStageQuota(r.Context(), prodCluster, prodSp, renderedForCheck); qErr != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("validate target space quota: %v", qErr))
+		return
+	} else if qCheck != nil && !qCheck.Allowed {
+		writeQuotaExceeded(w, qCheck)
+		return
 	}
 	teamName := prodSp.TeamName
 	if t, err := s.store.GetTeam(r.Context(), prodSp.TeamID); err == nil {
 		teamName = t.Name
 	}
 
-	var body struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
 	reason := strings.TrimSpace(body.Reason)
-	if reason == "" {
+	if body.Rollback {
+		if reason == "" {
+			reason = fmt.Sprintf("[Rollback] Roll back Production Space %s to %s (%s)", prodSp.Name, tr.Name, rel.Version)
+		} else if !strings.HasPrefix(reason, "[Rollback]") && !strings.HasPrefix(reason, "回滚") {
+			reason = fmt.Sprintf("[Rollback] %s", reason)
+		}
+	} else if reason == "" {
 		reason = fmt.Sprintf("Promote release %s (%s) to Production Space %s", tr.Name, rel.Version, prodSp.Name)
 	}
 
@@ -808,6 +1349,8 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	prevProdStatus := rel.ProdStatus
+	prevApprovalReqID := rel.ProdApprovalRequestID
 	rel.ProdStatus = "approval_pending"
 	rel.ProdApprovalRequestID = reqObj.ID
 	if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
@@ -816,53 +1359,197 @@ func (s *Server) handlePromoteReleaseToProd(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if body.ExecuteNow {
+		now := time.Now().UTC()
+		reqObj.ReviewedBy = me.Username
+		reqObj.ReviewedAt = &now
+		reqObj.ExecutionReason = reason
+		execRes, err := s.runApprovedProdRelease(r.Context(), reqObj, me.Username)
+		if err != nil {
+			var qErr *quotaExceededError
+			if errors.As(err, &qErr) {
+				_ = s.store.DeleteResourceRequest(r.Context(), reqObj.ID)
+				restored := prevProdStatus
+				if restored == "" {
+					restored = "pending"
+				}
+				rel.ProdStatus = restored
+				rel.ProdApprovalRequestID = prevApprovalReqID
+				_ = s.store.UpdateAppRelease(r.Context(), rel)
+				writeQuotaExceeded(w, qErr.check)
+				return
+			}
+			if fresh, getErr := s.store.GetAppRelease(r.Context(), rel.ID); getErr == nil && fresh != nil && fresh.ProdStatus == "deploying" {
+				// Manifests were already applied and release persisted as `deploying`; keep request `executing` for recovery.
+				reqObj.Status = "executing"
+				_ = s.store.UpdateResourceRequest(r.Context(), reqObj)
+				startWatchRelID = rel.ID
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			reqObj.Status = "failed"
+			reqObj.RejectReason = err.Error()
+			_ = s.store.UpdateResourceRequest(r.Context(), reqObj)
+			if fresh, getErr := s.store.GetAppRelease(r.Context(), rel.ID); getErr == nil && fresh != nil && fresh.ProdStatus == "failed" {
+				fresh.ProdApprovalRequestID = ""
+				_ = s.store.UpdateAppRelease(r.Context(), fresh)
+			} else {
+				restored := prevProdStatus
+				if restored == "" {
+					restored = "pending"
+				}
+				rel.ProdStatus = restored
+				rel.ProdApprovalRequestID = prevApprovalReqID
+				_ = s.store.UpdateAppRelease(r.Context(), rel)
+			}
+			writeProdReleaseExecErr(w, err, "")
+			return
+		}
+		if execRes == nil || (execRes.outcome != prodOutcomeDeployed && execRes.outcome != prodOutcomeDeploying) {
+			writeErr(w, http.StatusInternalServerError, "unexpected production rollout execution outcome")
+			return
+		}
+		if execRes.release != nil {
+			rel = execRes.release
+		}
+		deploying := execRes.outcome == prodOutcomeDeploying
+		if deploying {
+			reqObj.Status = "executing"
+			if err := s.store.UpdateResourceRequest(r.Context(), reqObj); err != nil {
+				startWatchRelID = rel.ID
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			startWatchRelID = rel.ID
+		} else {
+			reqObj.Status = "approved"
+			if err := s.store.UpdateResourceRequest(r.Context(), reqObj); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if rel.ProdApprovalRequestID != "" {
+				rel.ProdApprovalRequestID = ""
+				_ = s.store.UpdateAppRelease(r.Context(), rel)
+			}
+			s.publishProdReleaseDeployedEvent(r.Context(), execRes, me.Username)
+			if s.eventBus != nil {
+				s.eventBus.Publish(r.Context(), events.EventRequestApproved, reqObj)
+			}
+		}
+		msg := "Production rollout executed directly by platform administrator"
+		if deploying {
+			msg = "Production manifests applied; waiting for target workload replicas to become ready"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"executed":  true,
+			"deploying": deploying,
+			"release":   rel,
+			"request":   reqObj,
+			"message":   msg,
+		})
+		return
+	}
+
 	if s.eventBus != nil {
 		s.eventBus.Publish(r.Context(), events.EventRequestCreated, reqObj)
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"release": rel,
-		"request": reqObj,
-		"message": "Production promotion submitted to Approvals Queue (Red-light mandatory gate)",
+		"executed": false,
+		"release":  rel,
+		"request":  reqObj,
+		"message":  "Production promotion submitted to Approvals Queue (Red-light mandatory gate)",
 	})
 }
 
-// executeApprovedProdRelease is invoked inside handleApproveRequest when a release_prod request is approved.
-// It auto-captures a pre-deploy snapshot, applies ProdOverlay (isolating Vault Secrets), deploys to Prod Space,
-// and enables Production Lock (Freeze) if AutoFreezeProd is set.
+// restoreReleaseProdStatus computes the prior ProdStatus when a pending approval
+// for a release is rejected or deleted, preserving deployed/rolled_back history
+// for previously live releases instead of resetting them to "pending".
+func (s *Server) restoreReleaseProdStatus(ctx context.Context, rel *store.AppRelease) string {
+	if rel == nil || rel.ProdDeployedAt == nil {
+		return "pending"
+	}
+	if peers, err := s.store.ListAppReleases(ctx, rel.TrackID); err == nil {
+		for _, peer := range peers {
+			if peer == nil || peer.ID == rel.ID || peer.ProdStatus != "deployed" || peer.ProdDeployedAt == nil {
+				continue
+			}
+			// Only mark as rolled_back if an older release was deployed after rel;
+			// the current live production version or a normally superseded release stays deployed.
+			if peer.ProdDeployedAt.After(*rel.ProdDeployedAt) && peer.CreatedAt.Before(rel.CreatedAt) {
+				return "rolled_back"
+			}
+		}
+	}
+	return "deployed"
+}
+
+// executeApprovedProdRelease preserves the single-error signature used by existing concurrency tests.
 func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.ResourceRequest, approver string) error {
+	res, err := s.runApprovedProdRelease(ctx, reqObj, approver)
+	if err != nil {
+		return err
+	}
+	if res != nil && res.outcome == prodOutcomeDeploying && res.release != nil {
+		s.startReleaseRolloutWatch(res.release.ID)
+	}
+	return nil
+}
+
+// runApprovedProdRelease executes preflight quota checks, pre-deploy snapshot capture, K8s manifest apply,
+// and initial rollout readiness inspection under the caller's cluster lock. It never launches background
+// goroutines or emits success events before the caller commits ResourceRequest status and releases the lock.
+func (s *Server) runApprovedProdRelease(ctx context.Context, reqObj *store.ResourceRequest, approver string) (*prodExecutionResult, error) {
 	rel, err := s.store.GetAppRelease(ctx, reqObj.ReleaseID)
 	if err != nil {
-		return fmt.Errorf("release %s not found: %w", reqObj.ReleaseID, err)
+		return nil, fmt.Errorf("release %s not found: %w", reqObj.ReleaseID, err)
 	}
 	if rel.ProdApprovalRequestID != reqObj.ID || rel.ProdStatus != "approval_pending" {
-		return fmt.Errorf("release approval is stale or already executed")
+		return nil, fmt.Errorf("release approval is stale or already executed")
 	}
 	tr, err := s.store.GetReleaseTrack(ctx, rel.TrackID)
 	if err != nil {
-		return fmt.Errorf("release track %s not found: %w", rel.TrackID, err)
+		return nil, fmt.Errorf("release track %s not found: %w", rel.TrackID, err)
 	}
 	prodSp, err := s.store.GetSpace(ctx, tr.ProdSpaceID)
 	if err != nil {
-		return fmt.Errorf("prod space not found: %w", err)
+		return nil, fmt.Errorf("prod space not found: %w", err)
 	}
 	if prodSp.TeamID != tr.TeamID || prodSp.ID == tr.DevSpaceID || prodSp.ID == tr.TestSpaceID ||
 		prodSp.ID != reqObj.SpaceID || prodSp.ClusterID != reqObj.ClusterID || prodSp.Namespace != reqObj.Namespace || prodSp.TeamID != reqObj.TeamID {
-		return fmt.Errorf("production target changed after approval was requested")
+		return nil, fmt.Errorf("production target changed after approval was requested")
 	}
+	isRollbackReq := strings.HasPrefix(reqObj.Reason, "[Rollback]") || strings.HasPrefix(reqObj.Reason, "回滚")
 	if reqObj.PreviewRevision == "" || reqObj.PreviewRevision != releaseRevision(rel, tr, prodSp) ||
-		(tr.RequireTestPass && tr.TestSpaceID != "" && rel.TestStatus != "verified") {
-		return fmt.Errorf("release parameters changed or approval predates revision checks; reject and request approval again")
+		(tr.RequireTestPass && tr.TestSpaceID != "" && rel.TestStatus != "verified" && !(isRollbackReq && rel.ProdDeployedAt != nil)) {
+		return nil, fmt.Errorf("release parameters changed or approval predates revision checks; reject and request approval again")
 	}
 	prodCluster, err := s.store.GetCluster(ctx, prodSp.ClusterID)
 	if err != nil {
-		return fmt.Errorf("prod cluster not found: %w", err)
+		return nil, fmt.Errorf("prod cluster not found: %w", err)
+	}
+	if depPeer := s.findDeployingReleaseOnTrack(ctx, tr.ID, rel.ID); depPeer != nil {
+		return nil, fmt.Errorf("release %s is currently deploying to production; wait for it to finish first", depPeer.Version)
 	}
 
-	// Capture a complete non-empty configuration set. First deployments may have none.
+	// 1. Render deterministic ProdOverlay first and verify target space ResourceQuota BEFORE mutating K8s.
+	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, prodSp.Namespace)
+	if err != nil {
+		rel.ProdStatus = "failed"
+		rel.ProdStatusReason = fmt.Sprintf("apply prod overlay: %v", err)
+		_ = s.store.UpdateAppRelease(ctx, rel)
+		return nil, fmt.Errorf("apply prod overlay: %w", err)
+	}
+	if qCheck, qErr := s.preflightStageQuota(ctx, prodCluster, prodSp, rendered); qErr != nil {
+		return nil, fmt.Errorf("validate target space quota: %w", qErr)
+	} else if qCheck != nil && !qCheck.Allowed {
+		return nil, &quotaExceededError{check: qCheck}
+	}
+
+	// 2. Capture a complete non-empty configuration set. First deployments may have none.
 	prevYAML, prevCount, err := s.k8sMgr.CaptureSpaceSnapshot(ctx, prodCluster, prodSp.Namespace)
 	if err != nil {
-		return fmt.Errorf("cannot capture a complete pre-deployment snapshot")
+		return nil, fmt.Errorf("cannot capture a complete pre-deployment snapshot")
 	}
 	if prevCount > 0 {
 		snap := &store.SpaceSnapshot{
@@ -877,7 +1564,7 @@ func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.R
 			CreatedBy:     approver,
 		}
 		if err := s.store.CreateSpaceSnapshot(ctx, snap); err != nil {
-			return fmt.Errorf("cannot save pre-deployment snapshot")
+			return nil, fmt.Errorf("cannot save pre-deployment snapshot")
 		}
 		rel.ProdPreSnapshotID = snap.ID
 		rel.ProdPreSnapshotState = "captured"
@@ -885,36 +1572,21 @@ func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.R
 		rel.ProdPreSnapshotState = "first_deploy"
 	}
 
-	// 2. Apply deterministic ProdOverlay (replicas, limits, gateway host, VaultSecretMap!)
-	rendered, err := k8s.ApplyReleaseOverlay(rel.ManifestYAML, tr.ProdOverlay, prodSp.Namespace)
-	if err != nil {
-		rel.ProdStatus = "failed"
-		_ = s.store.UpdateAppRelease(ctx, rel)
-		return fmt.Errorf("apply prod overlay: %w", err)
-	}
-
 	// 3. Deploy to Prod Space (runs pre-upgrade migration Jobs first)
+	startedAt := time.Now().UTC()
 	if _, _, err := s.k8sMgr.DeployReleaseToSpace(ctx, prodCluster, prodSp.Namespace, rendered); err != nil {
 		rel.ProdStatus = "failed"
+		rel.ProdStatusReason = fmt.Sprintf("deploy to prod space: %v", err)
 		_ = s.store.UpdateAppRelease(ctx, rel)
-		return fmt.Errorf("deploy to prod space: %w", err)
+		return nil, fmt.Errorf("deploy to prod space: %w", err)
 	}
 
 	// 4. Auto-Freeze Prod Space (Production Lock) so AI kubeconfigs cannot directly mutate prod
 	if tr.AutoFreezeProd && !prodSp.Frozen {
 		prodSp.Frozen = true
 		if err := s.store.UpdateSpace(ctx, prodSp); err != nil {
-			return fmt.Errorf("configuration applied but unable to persist the lock; verify the space")
+			return nil, fmt.Errorf("configuration applied but unable to persist the lock; verify the space")
 		}
-	}
-
-	now := time.Now().UTC()
-	rel.CurrentStage = "prod"
-	rel.ProdStatus = "deployed"
-	rel.ProdDeployedBy = approver
-	rel.ProdDeployedAt = &now
-	if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
-		return err
 	}
 
 	reqObj.ResourceName = fmt.Sprintf("%s@%s", tr.Name, rel.Version)
@@ -922,20 +1594,79 @@ func (s *Server) executeApprovedProdRelease(ctx context.Context, reqObj *store.R
 		reqObj.AccessURL = "http://" + tr.ProdOverlay.GatewayHost
 	}
 
-	if s.eventBus != nil {
-		s.eventBus.Publish(ctx, events.EventReleaseDeployed, map[string]any{
-			"releaseId":     rel.ID,
-			"trackName":     tr.Name,
-			"version":       rel.Version,
-			"stage":         "prod",
-			"space":         prodSp.Name,
-			"namespace":     prodSp.Namespace,
-			"preSnapshotId": rel.ProdPreSnapshotID,
-			"frozen":        prodSp.Frozen,
-			"approver":      approver,
-		})
+	// 5. Persist `deploying` state immediately after K8s apply so if any subsequent step or DB write
+	// encounters a transient failure, the applied rollout remains recoverable by the reconciler.
+	rel.CurrentStage = "prod"
+	rel.ProdStatus = "deploying"
+	rel.ProdStatusReason = "Waiting for target production replicas to become ready"
+	rel.ProdDeployStartedAt = &startedAt
+	rel.ProdDeployedBy = approver
+	rel.ProdIsRollback = isRollbackReq
+	if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
+		return nil, fmt.Errorf("persist deploying release state: %w", err)
 	}
-	return nil
+
+	evalCtx, evalCancel := context.WithTimeout(ctx, 5*time.Second)
+	eval, evalErr := s.k8sMgr.EvaluateReleaseRollout(evalCtx, prodCluster, prodSp.Namespace, rendered, startedAt)
+	evalCancel()
+
+	if evalErr == nil && eval.State == k8s.RolloutStateFailed {
+		reason := strings.TrimSpace(eval.Reason)
+		if reason == "" {
+			reason = "production workload rollout failed"
+		}
+		rel.ProdStatus = "failed"
+		rel.ProdStatusReason = reason
+		if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
+			return nil, fmt.Errorf("rollout failed (%s) and could not persist failed status: %w", reason, err)
+		}
+		return nil, errors.New(reason)
+	}
+
+	if evalErr == nil && eval.State == k8s.RolloutStateReady {
+		now := time.Now().UTC()
+		rel.ProdStatus = "deployed"
+		rel.ProdStatusReason = ""
+		rel.ProdDeployedAt = &now
+		if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
+			return nil, fmt.Errorf("persist deployed release state: %w", err)
+		}
+		if isRollbackReq {
+			if peers, peerErr := s.store.ListAppReleases(ctx, tr.ID); peerErr == nil {
+				for _, peer := range peers {
+					if peer != nil && peer.ID != rel.ID && peer.ProdStatus == "deployed" {
+						peer.ProdStatus = "rolled_back"
+						if pErr := s.store.UpdateAppRelease(ctx, peer); pErr != nil {
+							return nil, fmt.Errorf("mark superseded release %s rolled_back: %w", peer.ID, pErr)
+						}
+					}
+				}
+			}
+		}
+		return &prodExecutionResult{
+			outcome:   prodOutcomeDeployed,
+			release:   rel,
+			trackName: tr.Name,
+			spaceName: prodSp.Name,
+			namespace: prodSp.Namespace,
+			frozen:    prodSp.Frozen,
+		}, nil
+	}
+
+	if evalErr == nil && strings.TrimSpace(eval.Reason) != "" && strings.TrimSpace(eval.Reason) != rel.ProdStatusReason {
+		rel.ProdStatusReason = strings.TrimSpace(eval.Reason)
+		if err := s.store.UpdateAppRelease(ctx, rel); err != nil {
+			return nil, fmt.Errorf("update deploying progress: %w", err)
+		}
+	}
+	return &prodExecutionResult{
+		outcome:   prodOutcomeDeploying,
+		release:   rel,
+		trackName: tr.Name,
+		spaceName: prodSp.Name,
+		namespace: prodSp.Namespace,
+		frozen:    prodSp.Frozen,
+	}, nil
 }
 
 // Keep the legacy route, but require the same preview, scope and reason as the console.
@@ -1009,4 +1740,25 @@ func (s *Server) handleExportReleaseHelm(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(tgz)
+}
+
+func (s *Server) handleSpaceRolloutStatus(w http.ResponseWriter, r *http.Request) {
+	sp, err := s.store.GetSpace(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space not found")
+		return
+	}
+	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	status, err := s.k8sMgr.SpaceRolloutStatus(ctx, c, sp)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("read rollout status: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }

@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/kubeberth/kubeberth/internal/events"
+	"github.com/kubeberth/kubeberth/internal/ext"
 	"github.com/kubeberth/kubeberth/internal/k8s"
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
@@ -162,11 +165,16 @@ func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "cluster not found")
 		return
 	}
-	teamID := ""
+	spaces, _ := s.store.ListSpaces(r.Context(), c.ID, "")
 	if isTeamLead(me) {
-		teamID = me.TeamID
+		scoped := make([]*store.Space, 0, len(spaces))
+		for _, sp := range spaces {
+			if me.IsLeadOf(sp.TeamID) {
+				scoped = append(scoped, sp)
+			}
+		}
+		spaces = scoped
 	}
-	spaces, _ := s.store.ListSpaces(r.Context(), c.ID, teamID)
 	s.enrichSpaceNames(r, spaces)
 	items, err := s.k8sMgr.ListClusterStorageLedger(r.Context(), c, spaces)
 	if err != nil {
@@ -252,10 +260,583 @@ func (s *Server) enrichSpaceNames(r *http.Request, spaces []*store.Space) {
 
 // --- Resource Requests & Approval Workflow (AI OpenAPI -> Admin Console) ---
 
-func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
+func isPendingRequestStatus(status string) bool {
+	return status == "pending" || status == "executing"
+}
+
+func matchesRequestTypeFilter(reqType, typeFilter string) bool {
+	switch typeFilter {
+	case "", "all":
+		return true
+	case "release":
+		return reqType == "release_prod"
+	case "infra":
+		return reqType == "storage" || reqType == "route" || reqType == "nodeport"
+	case "ops":
+		return reqType == "production_change" || reqType == "quota"
+	default:
+		return reqType == typeFilter
+	}
+}
+
+func matchesHistoryOutcome(r *store.ResourceRequest, outcome string) bool {
+	switch outcome {
+	case "", "all":
+		return !isPendingRequestStatus(r.Status)
+	case "approved":
+		return r.Status == "approved" && !r.AutoApproved
+	case "auto":
+		return r.Status == "approved" && r.AutoApproved
+	case "rejected":
+		return r.Status == "rejected"
+	case "expired":
+		return r.Status == "expired"
+	case "failed":
+		return r.Status == "failed"
+	default:
+		return false
+	}
+}
+
+func requestTypeSearchKeywords(r *store.ResourceRequest) string {
+	switch r.Type {
+	case "storage":
+		return "storage 存储 存储卷 pvc"
+	case "route":
+		if r.Protocol == "tcp" {
+			return "route tcp 路由 入口 端口"
+		}
+		return "route http 路由 入口 域名"
+	case "nodeport":
+		return "nodeport 端口 外部端口"
+	case "release_prod":
+		return "release_prod production release 生产发布 发布"
+	case "production_change":
+		if r.Change != nil {
+			return "production_change 生产变更 " + r.Change.Action + " " + r.Change.Kind + " " + r.Change.Name
+		}
+		return "production_change 生产变更"
+	case "quota":
+		return "quota 配额"
+	default:
+		return r.Type
+	}
+}
+
+func (s *Server) handleListRequestHistory(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
 	q := r.URL.Query()
-	items, err := s.store.ListResourceRequests(r.Context(), q.Get("clusterId"), q.Get("spaceId"), q.Get("status"))
+	outcome := strings.ToLower(strings.TrimSpace(q.Get("outcome")))
+	switch outcome {
+	case "", "all", "approved", "auto", "rejected", "expired", "failed":
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid outcome parameter; supported: all, approved, auto, rejected, expired, failed")
+		return
+	}
+	lp := parseListPage(r, maxOptionalPageLimit)
+	if !lp.active {
+		// Default history view is always bounded to page 1 so callers never pull multi-MB full history accidentally.
+		lp.active = true
+		lp.limit = defaultOptionalPageLimit
+		lp.offset = 0
+	}
+
+	clusterID := strings.TrimSpace(q.Get("clusterId"))
+	teamID := strings.TrimSpace(q.Get("teamId"))
+	spaceID := strings.TrimSpace(q.Get("spaceId"))
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
+
+	writeHistory := func(items []*store.ResourceRequest, counts store.ResourceRequestHistoryCounts, total int) {
+		if items == nil {
+			items = []*store.ResourceRequest{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   items,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": safeHasMore(lp.offset, len(items), total),
+			"counts":  counts,
+		})
+	}
+
+	var (
+		rawItems []*store.ResourceRequest
+		err      error
+	)
+	if !isAdminOrOps(me) {
+		if me == nil || me.UserID == "" {
+			writeHistory([]*store.ResourceRequest{}, store.ResourceRequestHistoryCounts{}, 0)
+			return
+		}
+		rawItems, err = s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, "", me.UserID, nil, nil)
+	} else if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 || (teamID != "" && !me.IsLeadOf(teamID)) {
+			writeHistory([]*store.ResourceRequest{}, store.ResourceRequestHistoryCounts{}, 0)
+			return
+		}
+		scopeTeams := managed
+		if teamID != "" {
+			scopeTeams = []string{teamID}
+		}
+		rawItems, err = s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, "", "", scopeTeams, nil)
+	} else if teamID == "" && (typeFilter == "" || typeFilter == "all") && lp.query == "" {
+		// Fast SQL path for platform admin history pagination + exact full-scope outcome counts.
+		pageItems, counts, total, pageErr := s.store.ListResourceRequestHistoryPage(r.Context(), clusterID, spaceID, outcome, lp.limit, lp.offset)
+		if pageErr != nil {
+			writeErr(w, http.StatusInternalServerError, pageErr.Error())
+			return
+		}
+		writeHistory(pageItems, counts, total)
+		return
+	} else if teamID != "" {
+		rawItems, err = s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, "", "", []string{teamID}, nil)
+	} else {
+		rawItems, err = s.store.ListResourceRequests(r.Context(), clusterID, spaceID, "")
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var memberDisplay map[string]string
+	if lp.query != "" {
+		if members, mErr := s.store.ListMembers(r.Context(), ""); mErr == nil {
+			memberDisplay = make(map[string]string, len(members))
+			for _, m := range members {
+				if m != nil && m.Username != "" && m.DisplayName != "" {
+					memberDisplay[m.Username] = m.DisplayName
+				}
+			}
+		}
+	}
+
+	var counts store.ResourceRequestHistoryCounts
+	matched := make([]*store.ResourceRequest, 0, len(rawItems))
+	for _, it := range rawItems {
+		if it == nil || isPendingRequestStatus(it.Status) {
+			continue
+		}
+		if !isAdminOrOps(me) {
+			if me == nil || me.UserID == "" || it.MemberID != me.UserID {
+				continue
+			}
+		} else if isTeamLead(me) {
+			if !me.IsLeadOf(it.TeamID) {
+				continue
+			}
+		}
+		if teamID != "" && it.TeamID != teamID {
+			continue
+		}
+		if !matchesRequestTypeFilter(it.Type, typeFilter) {
+			continue
+		}
+		if lp.query != "" {
+			if !matchesAnyFold(
+				lp.query,
+				it.ID,
+				it.Type,
+				it.Status,
+				it.Username,
+				memberDisplay[it.Username],
+				it.ReviewedBy,
+				memberDisplay[it.ReviewedBy],
+				it.SpaceID,
+				it.SpaceName,
+				it.Namespace,
+				it.TeamName,
+				it.Reason,
+				it.VolumeName,
+				it.ClaimName,
+				it.ResourceName,
+				it.ServiceName,
+				it.Subdomain,
+				it.ReleaseVersion,
+				it.TrackName,
+				requestTypeSearchKeywords(it),
+			) {
+				continue
+			}
+		}
+		counts.All++
+		switch it.Status {
+		case "approved":
+			if it.AutoApproved {
+				counts.Auto++
+			} else {
+				counts.Approved++
+			}
+		case "rejected":
+			counts.Rejected++
+		case "expired":
+			counts.Expired++
+		case "failed":
+			counts.Failed++
+		}
+		if matchesHistoryOutcome(it, outcome) {
+			matched = append(matched, it)
+		}
+	}
+
+	pageItems, total, _ := paginateSlice(matched, lp)
+	writeHistory(pageItems, counts, total)
+}
+
+type requestPendingCounts struct {
+	All        int `json:"all"`
+	Pending    int `json:"pending"`
+	Executing  int `json:"executing"`
+	Actionable int `json:"actionable"`
+	Mine       int `json:"mine"`
+}
+
+func (s *Server) handleListRequestPending(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	q := r.URL.Query()
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	switch scope {
+	case "", "all", "actionable", "mine":
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid scope parameter; supported: all, actionable, mine")
+		return
+	}
+	lp := parseListPage(r, maxOptionalPageLimit)
+	if !lp.active {
+		lp.active = true
+		lp.limit = defaultOptionalPageLimit
+		lp.offset = 0
+	}
+
+	clusterID := strings.TrimSpace(q.Get("clusterId"))
+	teamID := strings.TrimSpace(q.Get("teamId"))
+	spaceID := strings.TrimSpace(q.Get("spaceId"))
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
+
+	writePending := func(items []*store.ResourceRequest, counts requestPendingCounts, total int) {
+		if items == nil {
+			items = []*store.ResourceRequest{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   items,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": safeHasMore(lp.offset, len(items), total),
+			"counts":  counts,
+		})
+	}
+
+	var (
+		memberFilter string
+		scopeTeams   []string
+	)
+	if !isAdminOrOps(me) {
+		if me == nil || me.UserID == "" {
+			writePending([]*store.ResourceRequest{}, requestPendingCounts{}, 0)
+			return
+		}
+		memberFilter = me.UserID
+	} else if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 || (teamID != "" && !me.IsLeadOf(teamID)) {
+			writePending([]*store.ResourceRequest{}, requestPendingCounts{}, 0)
+			return
+		}
+		if teamID != "" {
+			scopeTeams = []string{teamID}
+		} else {
+			scopeTeams = managed
+		}
+	} else if teamID != "" {
+		scopeTeams = []string{teamID}
+	}
+
+	// Fetch executing and pending via indexed status queries without scanning history rows.
+	execItems, err := s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, "executing", memberFilter, scopeTeams, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pendItems, err := s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, "pending", memberFilter, scopeTeams, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	rawItems := make([]*store.ResourceRequest, 0, len(execItems)+len(pendItems))
+	seen := make(map[string]bool, len(execItems)+len(pendItems))
+	for _, list := range [][]*store.ResourceRequest{execItems, pendItems} {
+		for _, it := range list {
+			if it == nil || !isPendingRequestStatus(it.Status) || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			rawItems = append(rawItems, it)
+		}
+	}
+
+	var memberDisplay map[string]string
+	if lp.query != "" && len(rawItems) > 0 {
+		if members, mErr := s.store.ListMembers(r.Context(), ""); mErr == nil {
+			memberDisplay = make(map[string]string, len(members))
+			for _, m := range members {
+				if m != nil && m.Username != "" && m.DisplayName != "" {
+					memberDisplay[m.Username] = m.DisplayName
+				}
+			}
+		}
+	}
+
+	// For team leads, batch-load production protection metadata in O(1) queries only when
+	// there is a non-release_prod/non-production_change pending item to evaluate.
+	var (
+		prodTargets store.ProductionTargets
+		clusterMap  map[string]*store.Cluster
+		spaceMap    map[string]*store.Space
+	)
+	if isTeamLead(me) {
+		needProdCheck := false
+		for _, it := range rawItems {
+			if it.Status == "pending" && it.Type != "release_prod" && it.Type != productionRequest {
+				needProdCheck = true
+				break
+			}
+		}
+		if needProdCheck {
+			prodTargets, _ = store.LoadProductionTargets(r.Context(), s.store)
+			if cls, cErr := s.store.ListClusters(r.Context()); cErr == nil {
+				clusterMap = make(map[string]*store.Cluster, len(cls))
+				for _, cl := range cls {
+					if cl != nil {
+						clusterMap[cl.ID] = cl
+					}
+				}
+			}
+			if sps, sErr := s.store.ListSpaces(r.Context(), clusterID, ""); sErr == nil {
+				spaceMap = make(map[string]*store.Space, len(sps))
+				for _, sp := range sps {
+					if sp != nil {
+						spaceMap[sp.ID] = sp
+					}
+				}
+			}
+		}
+	}
+
+	isProdProtected := func(it *store.ResourceRequest) bool {
+		if it.Type == "release_prod" || it.Type == productionRequest {
+			return true
+		}
+		cl := clusterMap[it.ClusterID]
+		if cl != nil && store.ProductionEnv(cl.Env) {
+			return true
+		}
+		sp := spaceMap[it.SpaceID]
+		if sp != nil {
+			if store.ProductionEnv(sp.Environment) || prodTargets[sp.ID] {
+				return true
+			}
+			if cl != nil && len(prodTargets.Reasons(cl, sp)) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	canActOn := func(it *store.ResourceRequest) bool {
+		if it.Status != "pending" {
+			return false
+		}
+		if isGlobalAdmin(me) {
+			return true
+		}
+		if isTeamLead(me) && me.IsLeadOf(it.TeamID) {
+			return !isProdProtected(it)
+		}
+		return false
+	}
+	isSubmittedByMe := func(it *store.ResourceRequest) bool {
+		if me == nil {
+			return false
+		}
+		if me.UserID != "" && it.MemberID == me.UserID {
+			return true
+		}
+		return me.Username != "" && it.Username == me.Username
+	}
+
+	var counts requestPendingCounts
+	matched := make([]*store.ResourceRequest, 0, len(rawItems))
+	for _, it := range rawItems {
+		if !isAdminOrOps(me) {
+			if me == nil || me.UserID == "" || it.MemberID != me.UserID {
+				continue
+			}
+		} else if isTeamLead(me) {
+			if !me.IsLeadOf(it.TeamID) {
+				continue
+			}
+		}
+		if teamID != "" && it.TeamID != teamID {
+			continue
+		}
+		if !matchesRequestTypeFilter(it.Type, typeFilter) {
+			continue
+		}
+		if lp.query != "" {
+			if !matchesAnyFold(
+				lp.query,
+				it.ID,
+				it.Type,
+				it.Status,
+				it.Username,
+				memberDisplay[it.Username],
+				it.ReviewedBy,
+				memberDisplay[it.ReviewedBy],
+				it.SpaceID,
+				it.SpaceName,
+				it.Namespace,
+				it.TeamName,
+				it.Reason,
+				it.VolumeName,
+				it.ClaimName,
+				it.ResourceName,
+				it.ServiceName,
+				it.Subdomain,
+				it.ReleaseVersion,
+				it.TrackName,
+				requestTypeSearchKeywords(it),
+			) {
+				continue
+			}
+		}
+
+		counts.All++
+		if it.Status == "executing" {
+			counts.Executing++
+		} else {
+			counts.Pending++
+		}
+		act := canActOn(it)
+		if act {
+			counts.Actionable++
+		}
+		mine := isSubmittedByMe(it)
+		if mine {
+			counts.Mine++
+		}
+
+		switch scope {
+		case "", "all":
+			matched = append(matched, it)
+		case "actionable":
+			if act {
+				matched = append(matched, it)
+			}
+		case "mine":
+			if mine {
+				matched = append(matched, it)
+			}
+		}
+	}
+
+	pageItems, total, _ := paginateSlice(matched, lp)
+	if q.Get("withHealth") == "true" {
+		healthClusterCache := map[string]*store.Cluster{}
+		for _, reqObj := range pageItems {
+			if reqObj.Status != "pending" || reqObj.ServiceName == "" {
+				continue
+			}
+			c, ok := healthClusterCache[reqObj.ClusterID]
+			if !ok {
+				if clusterMap != nil {
+					c = clusterMap[reqObj.ClusterID]
+				}
+				if c == nil {
+					c, _ = s.store.GetCluster(r.Context(), reqObj.ClusterID)
+				}
+				healthClusterCache[reqObj.ClusterID] = c
+			}
+			if c != nil {
+				reqObj.TargetServiceHealth = s.k8sMgr.CheckServiceHealth(r.Context(), c, reqObj.Namespace, reqObj.ServiceName)
+			}
+		}
+	}
+	writePending(pageItems, counts, total)
+}
+
+func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
+	if rawView := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("view"))); rawView != "" {
+		switch rawView {
+		case "pending":
+			s.handleListRequestPending(w, r)
+			return
+		case "history":
+			s.handleListRequestHistory(w, r)
+			return
+		default:
+			writeErr(w, http.StatusBadRequest, "invalid view parameter; supported: pending, history")
+			return
+		}
+	}
+	me := identityFromCtx(r.Context())
+	q := r.URL.Query()
+	lp := parseListPage(r, maxOptionalPageLimit)
+	clusterID := q.Get("clusterId")
+	spaceID := q.Get("spaceId")
+	status := q.Get("status")
+
+	var (
+		items []*store.ResourceRequest
+		err   error
+	)
+	if !isAdminOrOps(me) {
+		if me == nil || me.UserID == "" {
+			writeListResponse(w, []*store.ResourceRequest{}, lp)
+			return
+		}
+		items, err = s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, status, me.UserID, nil, nil)
+	} else if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeListResponse(w, []*store.ResourceRequest{}, lp)
+			return
+		}
+		items, err = s.store.ListResourceRequestsFiltered(r.Context(), clusterID, spaceID, status, "", managed, nil)
+	} else if lp.active && lp.query == "" {
+		pageItems, total, pageErr := s.store.ListResourceRequestsPage(r.Context(), clusterID, spaceID, status, lp.limit, lp.offset)
+		if pageErr != nil {
+			writeErr(w, http.StatusInternalServerError, pageErr.Error())
+			return
+		}
+		if q.Get("withHealth") == "true" {
+			clusterCache := map[string]*store.Cluster{}
+			for _, reqObj := range pageItems {
+				if reqObj.Status != "pending" || reqObj.ServiceName == "" {
+					continue
+				}
+				c, ok := clusterCache[reqObj.ClusterID]
+				if !ok {
+					c, _ = s.store.GetCluster(r.Context(), reqObj.ClusterID)
+					clusterCache[reqObj.ClusterID] = c
+				}
+				if c != nil {
+					reqObj.TargetServiceHealth = s.k8sMgr.CheckServiceHealth(r.Context(), c, reqObj.Namespace, reqObj.ServiceName)
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   pageItems,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": safeHasMore(lp.offset, len(pageItems), total),
+		})
+		return
+	} else {
+		items, err = s.store.ListResourceRequests(r.Context(), clusterID, spaceID, status)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -263,7 +844,7 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 	if isTeamLead(me) {
 		scoped := make([]*store.ResourceRequest, 0, len(items))
 		for _, it := range items {
-			if it.TeamID == me.TeamID {
+			if me.IsLeadOf(it.TeamID) {
 				scoped = append(scoped, it)
 			}
 		}
@@ -273,7 +854,7 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 		items = []*store.ResourceRequest{}
 	}
 	if !isAdminOrOps(me) {
-		own := make([]*store.ResourceRequest, 0)
+		own := make([]*store.ResourceRequest, 0, len(items))
 		for _, it := range items {
 			if me.UserID != "" && it.MemberID == me.UserID {
 				own = append(own, it)
@@ -281,9 +862,19 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 		}
 		items = own
 	}
+	if lp.query != "" {
+		matched := make([]*store.ResourceRequest, 0, len(items))
+		for _, it := range items {
+			if matchesAnyFold(lp.query, it.ID, it.Type, it.Username, it.SpaceName, it.Namespace, it.TeamName, it.Reason, it.VolumeName, it.ServiceName, it.Subdomain, it.ReleaseVersion, it.TrackName) {
+				matched = append(matched, it)
+			}
+		}
+		items = matched
+	}
+	pageItems, total, hasMore := paginateSlice(items, lp)
 	if q.Get("withHealth") == "true" {
 		clusterCache := map[string]*store.Cluster{}
-		for _, reqObj := range items {
+		for _, reqObj := range pageItems {
 			if reqObj.Status != "pending" || reqObj.ServiceName == "" {
 				continue
 			}
@@ -297,7 +888,13 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	resp := map[string]any{"items": pageItems, "total": total}
+	if lp.active {
+		resp["limit"] = lp.limit
+		resp["offset"] = lp.offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminCreateRequest(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +1003,12 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "request not found")
 		return
 	}
+	var startWatchRelID string
+	defer func() {
+		if startWatchRelID != "" {
+			s.startReleaseRolloutWatch(startWatchRelID)
+		}
+	}()
 	unlock, lockErr := store.LockResourceOperations(r.Context(), s.store, initial.ClusterID)
 	if lockErr != nil {
 		writeErr(w, http.StatusConflict, "resource operation in progress; retry later")
@@ -426,8 +1029,8 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "request is already "+reqObj.Status)
 		return
 	}
-	if isTeamLead(me) && reqObj.TeamID != me.TeamID {
-		writeErr(w, http.StatusForbidden, "team lead can only approve requests in their own team")
+	if isTeamLead(me) && !me.IsLeadOf(reqObj.TeamID) {
+		writeErr(w, http.StatusForbidden, "team lead can only approve requests in teams they manage")
 		return
 	}
 
@@ -695,10 +1298,81 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		reqObj.ResourceName = "kubeberth-quota"
 
 	case "release_prod":
-		if err := s.executeApprovedProdRelease(r.Context(), reqObj, me.Username); err != nil {
-			writeErr(w, http.StatusBadGateway, fmt.Sprintf("deploy prod release: %v", err))
+		execRes, err := s.runApprovedProdRelease(r.Context(), reqObj, me.Username)
+		if err != nil {
+			var qErr *quotaExceededError
+			if errors.As(err, &qErr) {
+				writeQuotaExceeded(w, qErr.check)
+				return
+			}
+			if fresh, getErr := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID); getErr == nil && fresh != nil {
+				if fresh.ProdStatus == "deploying" {
+					now := time.Now().UTC()
+					reqObj.Status = "executing"
+					reqObj.ReviewedBy = me.Username
+					reqObj.ReviewedAt = &now
+					_ = s.store.UpdateResourceRequest(r.Context(), reqObj)
+					startWatchRelID = fresh.ID
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				if fresh.ProdStatus == "failed" {
+					now := time.Now().UTC()
+					reqObj.Status = "failed"
+					reqObj.RejectReason = err.Error()
+					reqObj.ReviewedBy = me.Username
+					reqObj.ReviewedAt = &now
+					if uErr := s.store.UpdateResourceRequest(r.Context(), reqObj); uErr == nil {
+						fresh.ProdApprovalRequestID = ""
+						_ = s.store.UpdateAppRelease(r.Context(), fresh)
+					}
+				}
+			}
+			writeProdReleaseExecErr(w, err, "deploy prod release")
 			return
 		}
+		if execRes == nil || (execRes.outcome != prodOutcomeDeploying && execRes.outcome != prodOutcomeDeployed) {
+			writeErr(w, http.StatusInternalServerError, "unexpected production release outcome")
+			return
+		}
+		if execRes.outcome == prodOutcomeDeploying {
+			now := time.Now().UTC()
+			reqObj.Status = "executing"
+			reqObj.ReviewedBy = me.Username
+			reqObj.ReviewedAt = &now
+			if err := s.store.UpdateResourceRequest(r.Context(), reqObj); err != nil {
+				if execRes.release != nil {
+					startWatchRelID = execRes.release.ID
+				}
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if execRes.release != nil {
+				startWatchRelID = execRes.release.ID
+			}
+			s.recordApprovalAudit(r.Context(), me, reqObj, "approve", "")
+			writeJSON(w, http.StatusOK, reqObj)
+			return
+		}
+		now := time.Now().UTC()
+		reqObj.Status = "approved"
+		reqObj.ReviewedBy = me.Username
+		reqObj.ReviewedAt = &now
+		if err := s.store.UpdateResourceRequest(r.Context(), reqObj); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if execRes.release != nil && execRes.release.ProdApprovalRequestID != "" {
+			execRes.release.ProdApprovalRequestID = ""
+			_ = s.store.UpdateAppRelease(r.Context(), execRes.release)
+		}
+		s.recordApprovalAudit(r.Context(), me, reqObj, "approve", "")
+		s.publishProdReleaseDeployedEvent(r.Context(), execRes, me.Username)
+		if s.eventBus != nil {
+			s.eventBus.Publish(r.Context(), events.EventRequestApproved, reqObj)
+		}
+		writeJSON(w, http.StatusOK, reqObj)
+		return
 
 	default:
 		writeErr(w, http.StatusBadRequest, "unsupported request type: "+reqObj.Type)
@@ -713,6 +1387,7 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordApprovalAudit(r.Context(), me, reqObj, "approve", "")
 
 	if s.eventBus != nil {
 		s.eventBus.Publish(r.Context(), events.EventRequestApproved, reqObj)
@@ -752,8 +1427,8 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "request is already "+reqObj.Status)
 		return
 	}
-	if isTeamLead(me) && reqObj.TeamID != me.TeamID {
-		writeErr(w, http.StatusForbidden, "team lead can only reject requests in their own team")
+	if isTeamLead(me) && !me.IsLeadOf(reqObj.TeamID) {
+		writeErr(w, http.StatusForbidden, "team lead can only reject requests in teams they manage")
 		return
 	}
 	if !isGlobalAdmin(me) {
@@ -783,9 +1458,10 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordApprovalAudit(r.Context(), me, reqObj, "reject", reqObj.RejectReason)
 	if reqObj.Type == "release_prod" && reqObj.ReleaseID != "" {
 		if rel, err := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID); err == nil && rel.ProdApprovalRequestID == reqObj.ID && rel.ProdStatus == "approval_pending" {
-			rel.ProdStatus = "pending"
+			rel.ProdStatus = s.restoreReleaseProdStatus(r.Context(), rel)
 			rel.ProdApprovalRequestID = ""
 			_ = s.store.UpdateAppRelease(r.Context(), rel)
 		}
@@ -794,6 +1470,61 @@ func (s *Server) handleRejectRequest(w http.ResponseWriter, r *http.Request) {
 		s.eventBus.Publish(r.Context(), events.EventRequestRejected, reqObj)
 	}
 	writeJSON(w, http.StatusOK, reqObj)
+}
+
+func (s *Server) recordApprovalAudit(ctx context.Context, reviewer *ext.Identity, reqObj *store.ResourceRequest, verb, rejectReason string) {
+	if s.store == nil || reviewer == nil || reqObj == nil {
+		return
+	}
+	target := reqObj.ID
+	switch reqObj.Type {
+	case "storage":
+		name := reqObj.ClaimName
+		if name == "" {
+			name = reqObj.VolumeName
+		}
+		if name != "" {
+			target = name
+			if reqObj.Size != "" {
+				target += " " + reqObj.Size
+			}
+		}
+	case "route", "nodeport":
+		if reqObj.ServiceName != "" {
+			target = fmt.Sprintf("%s:%d", reqObj.ServiceName, reqObj.ServicePort)
+		}
+	case "release_prod":
+		if reqObj.TrackName != "" || reqObj.ReleaseVersion != "" {
+			target = strings.TrimSpace(reqObj.TrackName + " " + reqObj.ReleaseVersion)
+		}
+	case "quota":
+		target = "space-quota"
+	}
+	applicant := reqObj.Username
+	if applicant == "" {
+		applicant = "unknown"
+	}
+	detail := fmt.Sprintf("申请人 @%s", applicant)
+	if rejectReason != "" {
+		detail += " · " + rejectReason
+	} else if reqObj.SpaceName != "" {
+		detail += " · " + reqObj.SpaceName
+	}
+	_ = s.store.RecordAuditEvent(ctx, &store.AuditEvent{
+		Source:     "console",
+		RequestID:  reqObj.ID,
+		ClusterID:  reqObj.ClusterID,
+		TeamID:     reqObj.TeamID,
+		SpaceID:    reqObj.SpaceID,
+		Namespace:  reqObj.Namespace,
+		MemberID:   reviewer.UserID,
+		Username:   reviewer.Username,
+		Verb:       verb,
+		Resource:   "requests",
+		Name:       target,
+		StatusCode: http.StatusOK,
+		Detail:     detail,
+	})
 }
 
 func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
@@ -815,12 +1546,16 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 
 	me := identityFromCtx(r.Context())
-	if isTeamLead(me) && initial.TeamID != me.TeamID {
-		writeErr(w, http.StatusForbidden, "team lead can only delete requests in their own team")
+	if isTeamLead(me) && !me.IsLeadOf(initial.TeamID) {
+		writeErr(w, http.StatusForbidden, "team lead can only delete requests in teams they manage")
 		return
 	}
 	if initial.Type == productionRequest {
 		writeErr(w, 409, "production change records must be retained")
+		return
+	}
+	if initial.Status == "executing" {
+		writeErr(w, http.StatusConflict, "cannot delete a request while rollout execution is in progress")
 		return
 	}
 	if initial.Type == "release_prod" && !isGlobalAdmin(me) {
@@ -834,7 +1569,7 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if rel.ProdApprovalRequestID == initial.ID && rel.ProdStatus == "approval_pending" {
-			rel.ProdStatus = "pending"
+			rel.ProdStatus = s.restoreReleaseProdStatus(r.Context(), rel)
 			rel.ProdApprovalRequestID = ""
 			if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {
 				writeErr(w, http.StatusInternalServerError, "cannot clear release approval")

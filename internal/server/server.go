@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -46,18 +47,26 @@ type Config struct {
 }
 
 type Server struct {
-	cfg       Config
-	store     store.Repository
-	k8sMgr    *k8s.Manager
-	registry  *ext.Registry
-	eventBus  *events.Bus
-	providers *provider.Registry
-	proxyH    *proxy.Handler
-	openAPIH  *openapi.Handler
-	mcpH      *mcp.Handler
-	capture   *capture.Engine
-	helmEng   *helm.Engine
-	router    chi.Router
+	cfg          Config
+	store        store.Repository
+	k8sMgr       *k8s.Manager
+	registry     *ext.Registry
+	eventBus     *events.Bus
+	providers    *provider.Registry
+	proxyH       *proxy.Handler
+	openAPIH     *openapi.Handler
+	mcpH         *mcp.Handler
+	capture      *capture.Engine
+	helmEng      *helm.Engine
+	slowObserver       *slowRequestObserver
+	router             chi.Router
+	rolloutMu          sync.Mutex
+	rolloutOnce        sync.Once
+	rolloutBaseCtx     context.Context
+	rolloutWatches     sync.Map
+	rolloutWG          sync.WaitGroup
+	prodRolloutPoll    time.Duration
+	prodRolloutTimeout time.Duration
 }
 
 func New(cfg Config, st store.Repository, k8sMgr *k8s.Manager, reg *ext.Registry) *Server {
@@ -74,18 +83,22 @@ func New(cfg Config, st store.Repository, k8sMgr *k8s.Manager, reg *ext.Registry
 	}
 	capEng := capture.NewEngine(k8sMgr)
 	s := &Server{
-		cfg:       cfg,
-		store:     st,
-		k8sMgr:    k8sMgr,
-		registry:  reg,
-		eventBus:  bus,
-		providers: provs,
-		proxyH:    proxy.NewHandler(st, k8sMgr, reg, cfg.PublicURL),
-		openAPIH:  openapi.NewHandler(st, k8sMgr, capEng, provs, bus, cfg.PublicURL),
-		capture:   capEng,
-		helmEng:   helm.NewEngine(),
+		cfg:          cfg,
+		store:        st,
+		k8sMgr:       k8sMgr,
+		registry:     reg,
+		eventBus:     bus,
+		providers:    provs,
+		proxyH:       proxy.NewHandler(st, k8sMgr, reg, cfg.PublicURL),
+		openAPIH:     openapi.NewHandler(st, k8sMgr, capEng, provs, bus, cfg.PublicURL),
+		capture:      capEng,
+		helmEng:      helm.NewEngine(),
+		slowObserver: newSlowRequestObserver(slowRequestConfig{}),
 	}
 	s.mcpH = mcp.NewHandler(st, k8sMgr, capEng, s.openAPIH.Routes())
+	if st != nil {
+		_ = store.EnsureBuiltinAISkills(context.Background(), st)
+	}
 	s.setupRoutes()
 	return s
 }
@@ -97,6 +110,7 @@ func (s *Server) setupRoutes() {
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
 	r.Use(s.corsMiddleware)
+	r.Use(s.slowObserver.middleware)
 
 	// K8s API Guardrail Proxy, AI Self-Service OpenAPI & MCP Server (Control Mode)
 	if s.cfg.Mode != "delivery" {
@@ -135,10 +149,13 @@ func (s *Server) setupRoutes() {
 
 			// Employee Self-Service Portal (accessible to members/leads/admins)
 			authed.Get("/portal/me", s.handlePortalMe)
+			authed.Post("/portal/accept-invite", s.handlePortalAcceptInvite)
 			authed.Get("/portal/spaces/{id}/overview", s.handlePortalSpaceOverview)
 			authed.Get("/portal/spaces/{id}/pods/{pod}/logs", s.handlePortalPodLogs)
 			authed.Post("/portal/spaces", s.handlePortalVendSpace)
 			authed.Post("/portal/tokens/{id}/renew", s.handlePortalRenewToken)
+			authed.Get("/portal/ai-kit", s.handlePortalGetAIKit)
+			authed.Get("/portal/teams/{id}/ai-kit.zip", s.handlePortalDownloadAIKitZip)
 
 			// Usage Dashboard & Real Metrics Time-Series
 			authed.Get("/usage", s.handleUsageSummary)
@@ -150,6 +167,23 @@ func (s *Server) setupRoutes() {
 			authed.Post("/teams", s.handleCreateTeam)
 			authed.Put("/teams/{id}", s.handleUpdateTeam)
 			authed.Delete("/teams/{id}", s.handleDeleteTeam)
+			authed.Post("/teams/{id}/members", s.handleAddTeamMember)
+			authed.Delete("/teams/{id}/members/{memberId}", s.handleRemoveTeamMember)
+			authed.Get("/teams/{id}/ai-kit", s.handleGetTeamAIKit)
+			authed.Put("/teams/{id}/ai-kit", s.handleSaveTeamAIKit)
+			authed.Get("/teams/{id}/ai-kit/preview", s.handlePreviewTeamAIKit)
+
+			// Team AI Kit: Skill Market & MCP Catalog
+			authed.Get("/ai-kit/teams", s.handleListTeamAIKitSummaries)
+			authed.Get("/ai-kit/skills", s.handleListAISkills)
+			authed.Post("/ai-kit/skills", s.handleCreateAISkill)
+			authed.Post("/ai-kit/skills/import", s.handleImportAISkillURL)
+			authed.Put("/ai-kit/skills/{id}", s.handleUpdateAISkill)
+			authed.Delete("/ai-kit/skills/{id}", s.handleDeleteAISkill)
+			authed.Get("/ai-kit/mcps", s.handleListAIMCPServers)
+			authed.Post("/ai-kit/mcps", s.handleCreateAIMCPServer)
+			authed.Put("/ai-kit/mcps/{id}", s.handleUpdateAIMCPServer)
+			authed.Delete("/ai-kit/mcps/{id}", s.handleDeleteAIMCPServer)
 
 			// Members (Default no-login, optional console login for admins, CSV batch import & 1-click offboard)
 			authed.Get("/members", s.handleListMembers)
@@ -162,6 +196,7 @@ func (s *Server) setupRoutes() {
 			// Space Templates, Team Invites & Enterprise SSO (v0.3 Module B)
 			authed.Get("/space-templates", s.handleListSpaceTemplates)
 			authed.Post("/space-templates", s.handleCreateSpaceTemplate)
+			authed.Put("/space-templates/{id}", s.handleUpdateSpaceTemplate)
 			authed.Delete("/space-templates/{id}", s.handleDeleteSpaceTemplate)
 			authed.Get("/invites", s.handleListTeamInvites)
 			authed.Post("/invites", s.handleCreateTeamInvite)
@@ -172,8 +207,10 @@ func (s *Server) setupRoutes() {
 			// Release Tracks & Immutable App Releases (v0.3 Module A: Dev -> Test -> Prod + Helm Chart Export)
 			authed.Get("/release-tracks", s.handleListReleaseTracks)
 			authed.Post("/release-tracks", s.handleCreateReleaseTrack)
+			authed.Get("/release-tracks/{id}", s.handleGetReleaseTrack)
 			authed.Put("/release-tracks/{id}", s.handleUpdateReleaseTrack)
 			authed.Delete("/release-tracks/{id}", s.handleDeleteReleaseTrack)
+			authed.Get("/release-tracks/{id}/releases", s.handleListTrackReleases)
 			authed.Post("/release-tracks/{id}/cut", s.handleCutRelease)
 			authed.Get("/releases/{id}", s.handleGetAppRelease)
 			authed.Get("/releases/{id}/diff", s.handleDiffRelease)
@@ -218,6 +255,11 @@ func (s *Server) setupRoutes() {
 			authed.Post("/spaces/{id}/production/execute", s.handleProductionExecute)
 			authed.Post("/spaces/{id}/production/requests", s.handleProductionRequest)
 			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/topology", s.handleSpaceTopology)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/resources/yaml", s.handleGetSpaceResourceYAML)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/resources/yaml", s.handleApplySpaceResourceYAML)
+			authed.With(s.requireSpaceAccess).Delete("/spaces/{id}/resources/yaml", s.handleDeleteSpaceResourceYAML)
+			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/workloads/action", s.handleSpaceWorkloadAction)
+			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/rollout-status", s.handleSpaceRolloutStatus)
 			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/diagnose", s.handleSpaceDiagnose)
 			authed.With(s.requireSpaceAccess).Post("/spaces/{id}/volumes", s.handleAllocateSpaceVolume)
 			authed.With(s.requireSpaceAccess).Get("/spaces/{id}/secrets", s.handleListSpaceSecrets)
@@ -338,7 +380,7 @@ func validHHMM(s string) bool {
 }
 
 func isAdminOrOps(id *ext.Identity) bool {
-	return id != nil && (id.Role == "admin" || id.Role == "ops" || id.Role == "lead")
+	return isGlobalAdmin(id) || isTeamLead(id)
 }
 
 // --- Health & Auth ---
@@ -404,8 +446,24 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if me != nil && len(me.Memberships) > 0 && s.store != nil {
+		if teams, err := s.store.ListTeams(r.Context()); err == nil {
+			names := map[string]string{}
+			for _, t := range teams {
+				names[t.ID] = t.Name
+			}
+			cp := *me
+			cp.Memberships = make([]store.TeamMembership, len(me.Memberships))
+			for i, tm := range me.Memberships {
+				tm.TeamName = names[tm.TeamID]
+				cp.Memberships[i] = tm
+			}
+			me = &cp
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":    identityFromCtx(r.Context()),
+		"user":    me,
 		"mode":    s.cfg.Mode,
 		"version": version.Version,
 	})
@@ -415,24 +473,34 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
+	lp := parseListPage(r, maxOptionalPageLimit)
 	items, err := s.store.ListTeams(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !isGlobalAdmin(me) {
-		filtered := make([]*store.Team, 0, 1)
+		filtered := make([]*store.Team, 0)
 		for _, tm := range items {
-			if tm != nil && me != nil && me.TeamID != "" && tm.ID == me.TeamID {
+			if tm != nil && me != nil && me.HasTeam(tm.ID) {
 				filtered = append(filtered, tm)
 			}
 		}
 		items = filtered
 	}
+	if lp.query != "" {
+		matched := make([]*store.Team, 0, len(items))
+		for _, tm := range items {
+			if matchesAnyFold(lp.query, tm.Name, tm.Description, tm.ApproverName, tm.ApproverContact) {
+				matched = append(matched, tm)
+			}
+		}
+		items = matched
+	}
 	if items == nil {
 		items = []*store.Team{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeListResponse(w, items, lp)
 }
 
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +567,10 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	t.Description = strings.TrimSpace(req.Description)
 	t.ApproverName = strings.TrimSpace(req.ApproverName)
 	t.ApproverContact = strings.TrimSpace(req.ApproverContact)
+	if err := s.checkTeamQuotaDownsize(r.Context(), t.ID, req.Quota); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	t.Quota = req.Quota
 	if err := s.store.UpdateTeam(r.Context(), t); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -526,13 +598,192 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 
 // --- Members (Default No-Login!) ---
 
+func hydrateMemberTeams(m *store.Member, teamNames map[string]string) {
+	m.NormalizeMemberships()
+	m.TeamName = teamNames[m.TeamID]
+	for i := range m.Memberships {
+		m.Memberships[i].TeamName = teamNames[m.Memberships[i].TeamID]
+	}
+	m.HasPassword = m.PasswordHash != ""
+}
+
+func (s *Server) handleAddTeamMember(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	teamID := chi.URLParam(r, "id")
+	if !canViewTeam(me, teamID) {
+		writeErr(w, http.StatusForbidden, "team admin permission required")
+		return
+	}
+	if _, err := s.store.GetTeam(r.Context(), teamID); err != nil {
+		writeErr(w, http.StatusNotFound, "team not found")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		MemberID string `json:"memberId"`
+		Role     string `json:"role"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var (
+		m   *store.Member
+		err error
+	)
+	if strings.TrimSpace(req.MemberID) != "" {
+		m, err = s.store.GetMemberByID(r.Context(), strings.TrimSpace(req.MemberID))
+	} else {
+		m, err = s.store.GetMemberByUsername(r.Context(), strings.ToLower(strings.TrimSpace(req.Username)))
+	}
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role == "" {
+		role = "dev"
+	}
+	if isTeamLead(me) && (role == "admin" || role == "ops" || role == "lead" || m.Role == "admin" || m.Role == "ops") {
+		writeErr(w, http.StatusForbidden, "team admin may only assign ordinary team roles (dev/qa/pm)")
+		return
+	}
+	if role != "lead" && role != "dev" && role != "qa" && role != "pm" {
+		writeErr(w, http.StatusBadRequest, "role must be lead, dev, qa, or pm")
+		return
+	}
+	m.NormalizeMemberships()
+	updated := false
+	for i := range m.Memberships {
+		if m.Memberships[i].TeamID == teamID {
+			m.Memberships[i].Role = role
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		m.Memberships = append(m.Memberships, store.TeamMembership{TeamID: teamID, Role: role})
+	}
+	if err := s.store.UpdateMember(r.Context(), m); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	hydrateMemberTeams(m, teamNames)
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleRemoveTeamMember(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	teamID := chi.URLParam(r, "id")
+	memberID := chi.URLParam(r, "memberId")
+	if !canViewTeam(me, teamID) {
+		writeErr(w, http.StatusForbidden, "team admin permission required")
+		return
+	}
+	m, err := s.store.GetMemberByID(r.Context(), memberID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if isTeamLead(me) && (m.Role == "admin" || m.Role == "ops" || m.IsLeadOf(teamID)) {
+		writeErr(w, http.StatusForbidden, "cannot remove an administrator or team lead from this team")
+		return
+	}
+	if !m.HasTeam(teamID) {
+		writeErr(w, http.StatusNotFound, "member does not belong to this team")
+		return
+	}
+	grants, err := s.store.ListKubeconfigTokens(r.Context(), memberID, "")
+	if err != nil {
+		writeErr(w, 503, "cannot verify grants")
+		return
+	}
+	for _, g := range grants {
+		if !g.Revoked && g.TeamID == teamID {
+			writeErr(w, 409, "revoke existing grants in this team before removing the member")
+			return
+		}
+	}
+	next := make([]store.TeamMembership, 0, len(m.Memberships))
+	for _, tm := range m.Memberships {
+		if tm.TeamID != teamID {
+			next = append(next, tm)
+		}
+	}
+	m.Memberships = next
+	if len(next) == 0 {
+		m.TeamID = ""
+	}
+	if err := s.store.UpdateMember(r.Context(), m); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	hydrateMemberTeams(m, teamNames)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "teamId": teamID, "member": m})
+}
+
 func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	teamID := r.URL.Query().Get("teamId")
-	if isTeamLead(me) {
-		teamID = me.TeamID
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
 	}
-	members, err := s.store.ListMembers(r.Context(), teamID)
+	lp := parseListPage(r, maxOptionalPageLimit)
+	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
+	var (
+		members []*store.Member
+		err     error
+	)
+	if isTeamLead(me) {
+		if teamID != "" {
+			if !me.IsLeadOf(teamID) {
+				writeListResponse(w, []*store.Member{}, lp)
+				return
+			}
+			members, err = s.store.ListMembers(r.Context(), teamID)
+		} else {
+			managed := me.ManagedTeamIDs()
+			if len(managed) == 0 {
+				writeListResponse(w, []*store.Member{}, lp)
+				return
+			}
+			members, err = s.store.ListMembersByTeamIDs(r.Context(), managed)
+		}
+	} else if teamID == "" && lp.active && lp.query == "" {
+		pageMembers, total, pageErr := s.store.ListMembersPage(r.Context(), lp.limit, lp.offset)
+		if pageErr != nil {
+			writeErr(w, http.StatusInternalServerError, pageErr.Error())
+			return
+		}
+		teams, _ := s.store.ListTeams(r.Context())
+		teamNames := map[string]string{}
+		for _, t := range teams {
+			teamNames[t.ID] = t.Name
+		}
+		for _, m := range pageMembers {
+			hydrateMemberTeams(m, teamNames)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   pageMembers,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": safeHasMore(lp.offset, len(pageMembers), total),
+		})
+		return
+	} else {
+		members, err = s.store.ListMembers(r.Context(), teamID)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -542,28 +793,42 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	for _, t := range teams {
 		teamNames[t.ID] = t.Name
 	}
-	for _, m := range members {
-		m.TeamName = teamNames[m.TeamID]
-		m.HasPassword = m.PasswordHash != ""
+	if lp.query != "" {
+		matched := make([]*store.Member, 0, len(members))
+		for _, m := range members {
+			if matchesAnyFold(lp.query, m.Username, m.DisplayName, m.Role, teamNames[m.TeamID]) {
+				matched = append(matched, m)
+			}
+		}
+		members = matched
 	}
-	if members == nil {
-		members = []*store.Member{}
+	pageMembers, total, hasMore := paginateSlice(members, lp)
+	for _, m := range pageMembers {
+		hydrateMemberTeams(m, teamNames)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": members})
+	resp := map[string]any{"items": pageMembers, "total": total}
+	if lp.active {
+		resp["limit"] = lp.limit
+		resp["offset"] = lp.offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
 	var req struct {
-		Username    string `json:"username"`
-		DisplayName string `json:"displayName"`
-		TeamID      string `json:"teamId"`
-		Role        string `json:"role"`
-		CanLogin    bool   `json:"canLogin"`
-		Password    string `json:"password"`
+		Username    string                 `json:"username"`
+		DisplayName string                 `json:"displayName"`
+		TeamID      string                 `json:"teamId"`
+		Role        string                 `json:"role"`
+		Memberships []store.TeamMembership `json:"memberships"`
+		CanLogin    bool                   `json:"canLogin"`
+		Password    string                 `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -577,15 +842,45 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 	if req.DisplayName == "" {
 		req.DisplayName = req.Username
 	}
-	if req.TeamID == "" {
-		req.TeamID = "default"
-	}
-	if me := identityFromCtx(r.Context()); isTeamLead(me) {
-		req.TeamID = me.TeamID
+	req.TeamID = strings.TrimSpace(req.TeamID)
+	req.Role = strings.ToLower(strings.TrimSpace(req.Role))
+	if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeErr(w, http.StatusForbidden, "team admin must manage at least one team")
+			return
+		}
+		if len(req.Memberships) > 0 {
+			for _, tm := range req.Memberships {
+				if !me.IsLeadOf(tm.TeamID) {
+					writeErr(w, http.StatusForbidden, "team admin may only create members in teams they manage")
+					return
+				}
+				if tm.Role == "admin" || tm.Role == "ops" || tm.Role == "lead" {
+					writeErr(w, http.StatusForbidden, "team admin may only create ordinary members in their own team")
+					return
+				}
+			}
+			req.TeamID = req.Memberships[0].TeamID
+		} else {
+			if req.TeamID == "" {
+				req.TeamID = managed[0]
+			} else if !me.IsLeadOf(req.TeamID) {
+				writeErr(w, http.StatusForbidden, "team admin may only create members in teams they manage")
+				return
+			}
+			if req.Role == "admin" || req.Role == "ops" || req.Role == "lead" {
+				writeErr(w, http.StatusForbidden, "team admin may only create ordinary members in their own team")
+				return
+			}
+		}
 		if req.Role == "admin" || req.Role == "ops" || req.Role == "lead" {
 			writeErr(w, http.StatusForbidden, "team admin may only create ordinary members in their own team")
 			return
 		}
+	}
+	if len(req.Memberships) == 0 && req.TeamID == "" {
+		req.TeamID = "default"
 	}
 	if req.Role == "" {
 		req.Role = "dev"
@@ -609,18 +904,27 @@ func (s *Server) handleCreateMember(w http.ResponseWriter, r *http.Request) {
 		DisplayName:  req.DisplayName,
 		TeamID:       req.TeamID,
 		Role:         req.Role,
+		Memberships:  req.Memberships,
 		CanLogin:     req.CanLogin,
 		PasswordHash: passHash,
 	}
+	m.NormalizeMemberships()
 	if err := s.store.CreateMember(r.Context(), m); err != nil {
 		writeErr(w, http.StatusConflict, fmt.Sprintf("create member failed: %v", err))
 		return
 	}
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	hydrateMemberTeams(m, teamNames)
 	writeJSON(w, http.StatusCreated, m)
 }
 
 func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
 		writeErr(w, http.StatusForbidden, "admin permission required")
 		return
 	}
@@ -631,42 +935,150 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DisplayName string `json:"displayName"`
-		TeamID      string `json:"teamId"`
-		Role        string `json:"role"`
-		CanLogin    bool   `json:"canLogin"`
-		Password    string `json:"password"`
+		DisplayName string                  `json:"displayName"`
+		TeamID      string                  `json:"teamId"`
+		Role        string                  `json:"role"`
+		Memberships *[]store.TeamMembership `json:"memberships"`
+		CanLogin    bool                    `json:"canLogin"`
+		Password    string                  `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	me := identityFromCtx(r.Context())
-	if isTeamLead(me) && (me.TeamID == "" || m.TeamID != me.TeamID || m.Role == "admin" || m.Role == "ops" || (req.TeamID != "" && req.TeamID != me.TeamID) || (req.Role != "" && req.Role != "dev" && req.Role != "pm" && req.Role != "qa" && req.Role != m.Role)) {
-		writeErr(w, 403, "team lead may only manage ordinary members of their own team")
-		return
+	m.NormalizeMemberships()
+	prevTeams := map[string]bool{}
+	for _, tm := range m.Memberships {
+		prevTeams[tm.TeamID] = true
 	}
-	if m.TeamID != req.TeamID && req.TeamID != "" {
+
+	if isTeamLead(me) {
+		if m.Role == "admin" || m.Role == "ops" {
+			writeErr(w, 403, "team lead may only manage ordinary members of their own team")
+			return
+		}
+		// Must share at least one managed team with the target member
+		sharedManaged := ""
+		for _, tid := range me.ManagedTeamIDs() {
+			if m.HasTeam(tid) {
+				sharedManaged = tid
+				break
+			}
+		}
+		if sharedManaged == "" {
+			writeErr(w, 403, "team lead may only manage ordinary members of their own team")
+			return
+		}
+		if req.Memberships != nil {
+			// Team lead can only modify roles for teams they manage; preserve member's other teams!
+			incomingByTeam := map[string]string{}
+			for _, tm := range *req.Memberships {
+				if !me.IsLeadOf(tm.TeamID) {
+					// Ignore unchanged foreign teams, reject modifying or adding foreign teams
+					if m.RoleInTeam(tm.TeamID) != store.NormalizeTeamRole(tm.Role) {
+						writeErr(w, 403, "team lead may only edit roles within teams they manage")
+						return
+					}
+					continue
+				}
+				if tm.Role == "admin" || tm.Role == "ops" || (tm.Role == "lead" && !m.IsLeadOf(tm.TeamID)) {
+					writeErr(w, 403, "team lead cannot grant admin or lead roles")
+					return
+				}
+				incomingByTeam[tm.TeamID] = store.NormalizeTeamRole(tm.Role)
+			}
+			merged := make([]store.TeamMembership, 0, len(m.Memberships)+len(incomingByTeam))
+			for _, tm := range m.Memberships {
+				if !me.IsLeadOf(tm.TeamID) {
+					merged = append(merged, tm)
+				}
+			}
+			for tid, role := range incomingByTeam {
+				merged = append(merged, store.TeamMembership{TeamID: tid, Role: role})
+			}
+			m.Memberships = merged
+		} else {
+			targetTeam := strings.TrimSpace(req.TeamID)
+			if targetTeam == "" {
+				targetTeam = sharedManaged
+			}
+			if !me.IsLeadOf(targetTeam) {
+				writeErr(w, 403, "team lead may only manage ordinary members of their own team")
+				return
+			}
+			if req.Role != "" && req.Role != "dev" && req.Role != "pm" && req.Role != "qa" && req.Role != m.RoleInTeam(targetTeam) {
+				writeErr(w, 403, "team lead may only manage ordinary members of their own team")
+				return
+			}
+			if req.Role != "" {
+				found := false
+				for i := range m.Memberships {
+					if m.Memberships[i].TeamID == targetTeam {
+						m.Memberships[i].Role = store.NormalizeTeamRole(req.Role)
+						found = true
+						break
+					}
+				}
+				if !found {
+					m.Memberships = append(m.Memberships, store.TeamMembership{TeamID: targetTeam, Role: store.NormalizeTeamRole(req.Role)})
+				}
+			}
+		}
+	} else {
+		// Global admin / ops update
+		if req.Role == "admin" || req.Role == "ops" {
+			m.Role = req.Role
+		} else if req.Role != "" && (m.Role == "admin" || m.Role == "ops") {
+			// Demoting from platform admin to regular team member
+			m.Role = store.NormalizeTeamRole(req.Role)
+		}
+		if req.Memberships != nil {
+			m.Memberships = *req.Memberships
+			if len(m.Memberships) == 0 {
+				m.TeamID = ""
+			}
+		} else {
+			if req.TeamID != "" && req.TeamID != m.TeamID {
+				// Legacy single-team move
+				nextRole := req.Role
+				if nextRole == "" {
+					nextRole = m.Role
+				}
+				m.TeamID = req.TeamID
+				m.Memberships = []store.TeamMembership{{TeamID: req.TeamID, Role: store.NormalizeTeamRole(nextRole)}}
+			} else if req.Role != "" && req.Role != "admin" && req.Role != "ops" {
+				if len(m.Memberships) > 0 {
+					m.Memberships[0].Role = store.NormalizeTeamRole(req.Role)
+				}
+				m.Role = store.NormalizeTeamRole(req.Role)
+			}
+		}
+	}
+
+	m.NormalizeMemberships()
+	// Check active grants ONLY for teams that were actually removed from this member!
+	removedTeams := map[string]bool{}
+	for tid := range prevTeams {
+		if !m.HasTeam(tid) {
+			removedTeams[tid] = true
+		}
+	}
+	if len(removedTeams) > 0 {
 		grants, err := s.store.ListKubeconfigTokens(r.Context(), m.ID, "")
 		if err != nil {
 			writeErr(w, 503, "cannot verify grants")
 			return
 		}
 		for _, g := range grants {
-			if !g.Revoked {
-				writeErr(w, 409, "revoke existing grants before changing team")
+			if !g.Revoked && removedTeams[g.TeamID] {
+				writeErr(w, 409, "revoke existing grants before removing a team membership")
 				return
 			}
 		}
 	}
+
 	if req.DisplayName != "" {
 		m.DisplayName = req.DisplayName
-	}
-	if req.TeamID != "" {
-		m.TeamID = req.TeamID
-	}
-	if req.Role != "" {
-		m.Role = req.Role
 	}
 	wasCanLogin := m.CanLogin
 	if req.CanLogin && m.PasswordHash == "" && req.Password == "" {
@@ -693,7 +1105,12 @@ func (s *Server) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 	if wasCanLogin && !m.CanLogin {
 		_ = s.store.DeleteSessionsByMemberID(r.Context(), m.ID)
 	}
-	m.HasPassword = m.PasswordHash != ""
+	teams, _ := s.store.ListTeams(r.Context())
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
+	}
+	hydrateMemberTeams(m, teamNames)
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -713,10 +1130,61 @@ func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "member not found")
 		return
 	}
-	if !canViewTeam(me, member.TeamID) || (isTeamLead(me) && (member.Role == "admin" || member.Role == "ops")) {
-		writeErr(w, 403, "member access denied")
-		return
+	member.NormalizeMemberships()
+
+	// If a team lead deletes a member who also belongs to other teams, remove ONLY from the lead's team(s)!
+	if isTeamLead(me) {
+		if member.Role == "admin" || member.Role == "ops" {
+			writeErr(w, 403, "member access denied")
+			return
+		}
+		removeTeams := map[string]bool{}
+		qTeam := strings.TrimSpace(r.URL.Query().Get("teamId"))
+		if qTeam != "" {
+			if !me.IsLeadOf(qTeam) || !member.HasTeam(qTeam) {
+				writeErr(w, 403, "member access denied")
+				return
+			}
+			removeTeams[qTeam] = true
+		} else {
+			for _, tid := range me.ManagedTeamIDs() {
+				if member.HasTeam(tid) {
+					removeTeams[tid] = true
+				}
+			}
+		}
+		if len(removeTeams) == 0 {
+			writeErr(w, 403, "member access denied")
+			return
+		}
+		grants, err := s.store.ListKubeconfigTokens(r.Context(), id, "")
+		if err != nil {
+			writeErr(w, 503, "cannot verify grants")
+			return
+		}
+		for _, g := range grants {
+			if !g.Revoked && removeTeams[g.TeamID] {
+				writeErr(w, 409, "revoke existing grants before removing this member")
+				return
+			}
+		}
+		remaining := make([]store.TeamMembership, 0, len(member.Memberships))
+		for _, tm := range member.Memberships {
+			if !removeTeams[tm.TeamID] {
+				remaining = append(remaining, tm)
+			}
+		}
+		if len(remaining) > 0 {
+			member.Memberships = remaining
+			if err := s.store.UpdateMember(r.Context(), member); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": false, "removedFromTeam": true})
+			return
+		}
 	}
+
 	grants, err := s.store.ListKubeconfigTokens(r.Context(), id, "")
 	if err != nil {
 		writeErr(w, 503, "cannot verify grants")
@@ -957,15 +1425,49 @@ func (s *Server) handlePodLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
+	lp := parseListPage(r, maxOptionalPageLimit)
 	clusterID := r.URL.Query().Get("clusterId")
-	teamID := r.URL.Query().Get("teamId")
+	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
+	canSQLPage := lp.active && lp.query == ""
 	if isTeamLead(me) {
-		teamID = me.TeamID
+		if teamID != "" && !me.IsLeadOf(teamID) {
+			writeListResponse(w, []any{}, lp)
+			return
+		}
+		if teamID == "" {
+			if managed := me.ManagedTeamIDs(); len(managed) == 1 {
+				teamID = managed[0]
+			} else {
+				canSQLPage = false
+			}
+		}
+	} else if !isGlobalAdmin(me) {
+		canSQLPage = false
+		if teamID == "" {
+			if accessible := me.AccessibleTeamIDs(); len(accessible) == 1 {
+				teamID = accessible[0]
+			}
+		}
 	}
-	items, err := s.store.ListSpaces(r.Context(), clusterID, teamID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	var (
+		items   []*store.Space
+		total   int
+		hasMore bool
+		err     error
+	)
+	if canSQLPage {
+		items, total, err = s.store.ListSpacesPage(r.Context(), clusterID, teamID, lp.limit, lp.offset)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		hasMore = safeHasMore(lp.offset, len(items), total)
+	} else {
+		items, err = s.store.ListSpaces(r.Context(), clusterID, teamID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	teams, _ := s.store.ListTeams(r.Context())
 	teamNames := map[string]string{}
@@ -988,7 +1490,15 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]spaceView, 0, len(items))
 	for _, sp := range items {
-		if !canViewTeam(me, sp.TeamID) && (isTeamLead(me) || me.UserID == "" || sp.OwnerMemberID != me.UserID || sp.TeamID != me.TeamID) {
+		if !canViewTeam(me, sp.TeamID) && (isTeamLead(me) || me.UserID == "" || sp.OwnerMemberID != me.UserID || !me.HasTeam(sp.TeamID)) {
+			continue
+		}
+		sp.TeamName = teamNames[sp.TeamID]
+		if c, ok := clusterMap[sp.ClusterID]; ok {
+			sp.ClusterName = c.Name
+			sp.ClusterEnv = c.Env
+		}
+		if lp.query != "" && !matchesAnyFold(lp.query, sp.Name, sp.Namespace, sp.Description, sp.TeamName, sp.ClusterName, sp.OwnerUsername, sp.Environment) {
 			continue
 		}
 		var reasons []string
@@ -998,13 +1508,18 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 			reasons = []string{"unknown"}
 		}
 		views = append(views, spaceView{sp, reasons})
-		sp.TeamName = teamNames[sp.TeamID]
-		if c, ok := clusterMap[sp.ClusterID]; ok {
-			sp.ClusterName = c.Name
-			sp.ClusterEnv = c.Env
-		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": views})
+	if canSQLPage {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   views,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": hasMore,
+		})
+		return
+	}
+	writeListResponse(w, views, lp)
 }
 
 func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
@@ -1045,15 +1560,17 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	req.TeamID = strings.TrimSpace(req.TeamID)
 	if isTeamLead(me) {
-		if me.TeamID == "" {
-			writeErr(w, http.StatusForbidden, "team admin must belong to a team")
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeErr(w, http.StatusForbidden, "team admin must manage at least one team")
 			return
 		}
-		if req.TeamID != "" && req.TeamID != me.TeamID {
-			writeErr(w, http.StatusForbidden, "team admin can only create spaces in their own team")
+		if req.TeamID == "" {
+			req.TeamID = managed[0]
+		} else if !me.IsLeadOf(req.TeamID) {
+			writeErr(w, http.StatusForbidden, "team admin can only create spaces in teams they manage")
 			return
 		}
-		req.TeamID = me.TeamID
 	}
 	if req.TeamID == "" {
 		req.TeamID = "default"
@@ -1390,12 +1907,55 @@ func (s *Server) handleSpaceTopology(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
+	lp := parseListPage(r, maxOptionalPageLimit)
 	memberID := r.URL.Query().Get("memberId")
 	spaceID := r.URL.Query().Get("spaceId")
+	var (
+		items []*store.KubeconfigToken
+		err   error
+	)
 	if !isAdminOrOps(me) {
 		memberID = me.UserID
+		if lp.active && lp.query == "" {
+			pageItems, total, pageErr := s.store.ListKubeconfigTokensPage(r.Context(), memberID, spaceID, lp.limit, lp.offset)
+			if pageErr != nil {
+				writeErr(w, http.StatusInternalServerError, pageErr.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items":   pageItems,
+				"total":   total,
+				"limit":   lp.limit,
+				"offset":  lp.offset,
+				"hasMore": safeHasMore(lp.offset, len(pageItems), total),
+			})
+			return
+		}
+		items, err = s.store.ListKubeconfigTokens(r.Context(), memberID, spaceID)
+	} else if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeListResponse(w, []*store.KubeconfigToken{}, lp)
+			return
+		}
+		items, err = s.store.ListKubeconfigTokensByTeamIDs(r.Context(), managed, memberID, spaceID)
+	} else if lp.active && lp.query == "" {
+		pageItems, total, pageErr := s.store.ListKubeconfigTokensPage(r.Context(), memberID, spaceID, lp.limit, lp.offset)
+		if pageErr != nil {
+			writeErr(w, http.StatusInternalServerError, pageErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   pageItems,
+			"total":   total,
+			"limit":   lp.limit,
+			"offset":  lp.offset,
+			"hasMore": safeHasMore(lp.offset, len(pageItems), total),
+		})
+		return
+	} else {
+		items, err = s.store.ListKubeconfigTokens(r.Context(), memberID, spaceID)
 	}
-	items, err := s.store.ListKubeconfigTokens(r.Context(), memberID, spaceID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1403,16 +1963,25 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	if isTeamLead(me) {
 		scoped := make([]*store.KubeconfigToken, 0, len(items))
 		for _, tk := range items {
-			if tk.TeamID == me.TeamID {
+			if me.IsLeadOf(tk.TeamID) {
 				scoped = append(scoped, tk)
 			}
 		}
 		items = scoped
 	}
+	if lp.query != "" {
+		matched := make([]*store.KubeconfigToken, 0, len(items))
+		for _, tk := range items {
+			if matchesAnyFold(lp.query, tk.Name, tk.Username, tk.DisplayName, tk.SpaceName, tk.Namespace, tk.TeamName, tk.TokenPrefix) {
+				matched = append(matched, tk)
+			}
+		}
+		items = matched
+	}
 	if items == nil {
 		items = []*store.KubeconfigToken{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeListResponse(w, items, lp)
 }
 
 func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
@@ -1534,46 +2103,135 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 
 // --- Audit ---
 
+func (s *Server) parseAuditFilter(r *http.Request, teamID string, limit int) (store.AuditFilter, error) {
+	q := r.URL.Query()
+	if id := q.Get("taskId"); id != "" && !store.ValidTaskID(id) {
+		return store.AuditFilter{}, fmt.Errorf("invalid task identifier")
+	}
+	usernameQuery := strings.TrimSpace(q.Get("username"))
+	var verbs []string
+	if rawVerbs := strings.TrimSpace(q.Get("verbs")); rawVerbs != "" {
+		for _, part := range strings.Split(rawVerbs, ",") {
+			if v := strings.TrimSpace(part); v != "" {
+				verbs = append(verbs, v)
+			}
+		}
+	}
+	var since *time.Time
+	if rawSince := strings.TrimSpace(q.Get("since")); rawSince != "" {
+		if parsed, err := time.Parse(time.RFC3339, rawSince); err == nil {
+			t := parsed.UTC()
+			since = &t
+		}
+	} else if rawHours := strings.TrimSpace(q.Get("hours")); rawHours != "" {
+		if hours, err := strconv.Atoi(rawHours); err == nil && hours > 0 {
+			t := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
+			since = &t
+		}
+	}
+	return store.AuditFilter{
+		TaskID:     q.Get("taskId"),
+		TokenID:    q.Get("tokenId"),
+		OnlyDenied: q.Get("onlyDenied") == "true",
+		OnlyFailed: q.Get("onlyFailed") == "true",
+		ClusterID:  q.Get("clusterId"),
+		TeamID:     teamID,
+		SpaceID:    q.Get("spaceId"),
+		Namespace:  q.Get("namespace"),
+		MemberID:   q.Get("memberId"),
+		Username:   usernameQuery,
+		Usernames:  s.resolveFuzzyAuditUsernames(r.Context(), teamID, usernameQuery),
+		Verb:       q.Get("verb"),
+		Verbs:      verbs,
+		Source:     q.Get("source"),
+		OnlyExec:   q.Get("onlyExec") == "true",
+		Since:      since,
+		Limit:      limit,
+	}, nil
+}
+
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
 		writeErr(w, http.StatusForbidden, "audit permission required")
 		return
 	}
-	if id := r.URL.Query().Get("taskId"); id != "" && !store.ValidTaskID(id) {
-		writeErr(w, http.StatusBadRequest, "invalid task identifier")
+	q := r.URL.Query()
+	rawLimit := strings.TrimSpace(q.Get("limit"))
+	if rawLimit == "" {
+		rawLimit = strings.TrimSpace(q.Get("pageSize"))
+	}
+	effectiveLimit := parsePositiveIntClamped(rawLimit, 200, 2000)
+	rawOffset := strings.TrimSpace(q.Get("offset"))
+	rawPage := strings.TrimSpace(q.Get("page"))
+	includeTotal := q.Get("includeTotal") == "true"
+	paginated := rawOffset != "" || rawPage != "" || includeTotal
+	offset := parseSafeOffset(rawOffset, rawPage, effectiveLimit)
+
+	teamID := strings.TrimSpace(q.Get("teamId"))
+	var managedTeamIDs []string
+	if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if teamID != "" {
+			if !me.IsLeadOf(teamID) {
+				writeErr(w, http.StatusForbidden, "team audit access denied")
+				return
+			}
+		} else if len(managed) == 1 {
+			teamID = managed[0]
+		} else {
+			managedTeamIDs = managed
+		}
+	}
+	filter, err := s.parseAuditFilter(r, teamID, effectiveLimit)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	teamID := q.Get("teamId")
-	if isTeamLead(me) {
-		teamID = me.TeamID
+	filter.Offset = offset
+	if len(managedTeamIDs) > 0 {
+		filter.TeamIDs = managedTeamIDs
 	}
-	usernameQuery := strings.TrimSpace(q.Get("username"))
-	matchedUsers := s.resolveFuzzyAuditUsernames(r.Context(), teamID, usernameQuery)
-	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
-		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: q.Get("onlyDenied") == "true",
-		ClusterID: q.Get("clusterId"),
-		TeamID:    teamID,
-		SpaceID:   q.Get("spaceId"),
-		Namespace: q.Get("namespace"),
-		MemberID:  q.Get("memberId"),
-		Username:  usernameQuery,
-		Usernames: matchedUsers,
-		Verb:      q.Get("verb"),
-		Source:    q.Get("source"),
-		OnlyExec:  q.Get("onlyExec") == "true",
-		Limit:     limit,
-	})
+
+	queryFilter := filter
+	lookahead := paginated && !includeTotal && effectiveLimit < 2000
+	if lookahead {
+		queryFilter.Limit = effectiveLimit + 1
+	}
+
+	items, err := s.store.ListAuditEvents(r.Context(), queryFilter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if items == nil {
-		items = []*store.AuditEvent{}
+	hasMore := false
+	if lookahead && len(items) > effectiveLimit {
+		hasMore = true
+		items = items[:effectiveLimit]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	if len(managedTeamIDs) > 0 {
+		scoped := make([]*store.AuditEvent, 0, len(items))
+		for _, ev := range items {
+			if ev != nil && me.IsLeadOf(ev.TeamID) {
+				scoped = append(scoped, ev)
+			}
+		}
+		items = scoped
+	}
+	items = store.SanitizeAuditEvents(items)
+	resp := map[string]any{"items": items}
+	if includeTotal {
+		if total, countErr := s.store.CountAuditEvents(r.Context(), filter); countErr == nil {
+			resp["total"] = total
+			hasMore = safeHasMore(offset, len(items), total)
+		}
+	}
+	if paginated {
+		resp["limit"] = effectiveLimit
+		resp["offset"] = offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) resolveFuzzyAuditUsernames(ctx context.Context, teamID, rawQuery string) []string {
@@ -1781,18 +2439,22 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		clean = "index.html"
 	}
 	if clean == "index.html" {
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	}
 	if f, err := dist.Open(clean); err == nil {
 		_ = f.Close()
+		if strings.HasPrefix(clean, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		http.FileServer(http.FS(dist)).ServeHTTP(w, r)
 		return
 	}
 	if strings.HasPrefix(clean, "assets/") {
+		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	indexBytes, err := fs.ReadFile(dist, "index.html")
 	if err != nil {
 		http.Error(w, "index.html missing", http.StatusInternalServerError)

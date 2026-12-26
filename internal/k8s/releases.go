@@ -15,8 +15,11 @@ import (
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,6 +63,24 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 
 	// Only pin pullable references supplied by the runtime. Local image IDs are not manifest digests.
 	imageDigests := resolveRunningImageDigests(ctx, cc, namespace)
+
+	// 0. Non-default ServiceAccounts (captured first so workloads referencing serviceAccountName start cleanly in Test/Prod)
+	if sas, err := cc.Clientset.CoreV1().ServiceAccounts(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(sas.Items, func(i, j int) bool { return sas.Items[i].Name < sas.Items[j].Name })
+		for _, sa := range sas.Items {
+			if sa.Name == "default" || strings.HasPrefix(sa.Name, "kubeberth-") {
+				continue
+			}
+			clean := sa.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Secrets = nil
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "ServiceAccount/"+sa.Name)
+			}
+		}
+	}
 
 	// 1. ConfigMaps (excluding system kube-root-ca.crt)
 	cms, err := cc.Clientset.CoreV1().ConfigMaps(namespace).List(ctx, metav1.ListOptions{})
@@ -204,6 +225,82 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 		}
 	}
 
+	// 5c. CronJobs (scheduled batch workloads)
+	if cjs, err := cc.Clientset.BatchV1().CronJobs(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(cjs.Items, func(i, j int) bool { return cjs.Items[i].Name < cjs.Items[j].Name })
+		for _, cj := range cjs.Items {
+			clean := cj.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "CronJob"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = batchv1.CronJobStatus{}
+			pinPodSpecImageDigests(&clean.Spec.JobTemplate.Spec.Template.Spec, imageDigests)
+			collectPodSpecImages(&clean.Spec.JobTemplate.Spec.Template.Spec, imageSet)
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "CronJob/"+cj.Name)
+			}
+		}
+	}
+
+	// 5d. HorizontalPodAutoscalers (autoscaling/v2)
+	if hpas, err := cc.Clientset.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(hpas.Items, func(i, j int) bool { return hpas.Items[i].Name < hpas.Items[j].Name })
+		for _, h := range hpas.Items {
+			clean := h.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = autoscalingv2.HorizontalPodAutoscalerStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "HorizontalPodAutoscaler/"+h.Name)
+			}
+		}
+	}
+
+	// 5e. PodDisruptionBudgets (policy/v1)
+	if pdbs, err := cc.Clientset.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(pdbs.Items, func(i, j int) bool { return pdbs.Items[i].Name < pdbs.Items[j].Name })
+		for _, p := range pdbs.Items {
+			clean := p.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = policyv1.PodDisruptionBudgetStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "PodDisruptionBudget/"+p.Name)
+			}
+		}
+	}
+
+	// 5f. Ingresses (networking.k8s.io/v1)
+	if ings, err := cc.Clientset.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(ings.Items, func(i, j int) bool { return ings.Items[i].Name < ings.Items[j].Name })
+		for _, ig := range ings.Items {
+			clean := ig.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"}
+			stripMeta(&clean.ObjectMeta)
+			clean.Status = networkingv1.IngressStatus{}
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "Ingress/"+ig.Name)
+			}
+		}
+	}
+
+	// 5g. NetworkPolicies (networking.k8s.io/v1)
+	if nps, err := cc.Clientset.NetworkingV1().NetworkPolicies(namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		sort.Slice(nps.Items, func(i, j int) bool { return nps.Items[i].Name < nps.Items[j].Name })
+		for _, np := range nps.Items {
+			clean := np.DeepCopy()
+			clean.TypeMeta = metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}
+			stripMeta(&clean.ObjectMeta)
+			if b, err := yaml.Marshal(clean); err == nil {
+				docs = append(docs, strings.TrimSpace(string(b)))
+				resources = append(resources, "NetworkPolicy/"+np.Name)
+			}
+		}
+	}
+
 	// 6. Gateway API HTTPRoutes (best-effort; skipped if Gateway API CRDs not installed).
 	// Temporary Yellow-tier / TTL preview routes are intentionally excluded from Release artifacts!
 	// Environment-local TCPRoutes bind cluster-unique TCP listener ports and are also excluded.
@@ -332,6 +429,19 @@ func ApplyReleaseOverlay(manifestYAML string, overlay store.EnvOverlay, targetNa
 			}
 			obj.Namespace = targetNamespace
 			obj.Spec.VolumeName = ""
+			b, err := yaml.Marshal(&obj)
+			if err != nil {
+				return "", err
+			}
+			outDocs = append(outDocs, strings.TrimSpace(string(b)))
+
+		case "CronJob":
+			var obj batchv1.CronJob
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return "", fmt.Errorf("parse CronJob: %w", err)
+			}
+			obj.Namespace = targetNamespace
+			applyPodSpecOverlay(&obj.Spec.JobTemplate.Spec.Template.Spec, overlay)
 			b, err := yaml.Marshal(&obj)
 			if err != nil {
 				return "", err
@@ -486,19 +596,54 @@ func (m *Manager) DeployReleaseToSpace(ctx context.Context, c *store.Cluster, ta
 		return 0, nil, err
 	}
 
+	var preSAs []string
 	var preJobs []string
 	var mainDocs []string
 	for _, raw := range splitYAMLDocs(renderedYAML) {
 		k, _ := extractKindName(raw)
-		if k == "Job" {
+		switch k {
+		case "ServiceAccount":
+			preSAs = append(preSAs, raw)
+		case "Job":
 			preJobs = append(preJobs, raw)
-		} else if k != "" {
-			mainDocs = append(mainDocs, raw)
+		default:
+			if k != "" {
+				mainDocs = append(mainDocs, raw)
+			}
 		}
 	}
 
 	applied := 0
 	var appliedRes []string
+
+	// Phase 0: Ensure non-default ServiceAccounts exist before any Job or Workload starts
+	for _, raw := range preSAs {
+		var sa corev1.ServiceAccount
+		if err := yaml.Unmarshal([]byte(raw), &sa); err != nil {
+			return applied, appliedRes, fmt.Errorf("parse ServiceAccount: %w", err)
+		}
+		if sa.Name == "" || sa.Name == "default" {
+			continue
+		}
+		sa.Namespace = targetNS
+		if prev, err := cc.Clientset.CoreV1().ServiceAccounts(targetNS).Get(ctx, sa.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			if _, err := cc.Clientset.CoreV1().ServiceAccounts(targetNS).Create(ctx, &sa, metav1.CreateOptions{}); err != nil {
+				return applied, appliedRes, err
+			}
+		} else if err == nil {
+			sa.ResourceVersion = prev.ResourceVersion
+			if len(sa.Secrets) == 0 {
+				sa.Secrets = prev.Secrets
+			}
+			if _, err := cc.Clientset.CoreV1().ServiceAccounts(targetNS).Update(ctx, &sa, metav1.UpdateOptions{}); err != nil {
+				return applied, appliedRes, err
+			}
+		} else {
+			return applied, appliedRes, err
+		}
+		applied++
+		appliedRes = append(appliedRes, "ServiceAccount/"+sa.Name)
+	}
 
 	// Phase 1: Execute pre-upgrade migration Jobs sequentially before rolling workloads
 	for _, raw := range preJobs {
@@ -626,6 +771,111 @@ func (m *Manager) DeployReleaseToSpace(ctx context.Context, c *store.Cluster, ta
 			}
 			applied++
 			appliedRes = append(appliedRes, "StatefulSet/"+name)
+
+		case "CronJob":
+			var obj batchv1.CronJob
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			if prev, err := cc.Clientset.BatchV1().CronJobs(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.BatchV1().CronJobs(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.BatchV1().CronJobs(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else {
+				return applied, appliedRes, err
+			}
+			applied++
+			appliedRes = append(appliedRes, "CronJob/"+name)
+
+		case "HorizontalPodAutoscaler":
+			var obj autoscalingv2.HorizontalPodAutoscaler
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			if prev, err := cc.Clientset.AutoscalingV2().HorizontalPodAutoscalers(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.AutoscalingV2().HorizontalPodAutoscalers(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.AutoscalingV2().HorizontalPodAutoscalers(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else {
+				return applied, appliedRes, err
+			}
+			applied++
+			appliedRes = append(appliedRes, "HorizontalPodAutoscaler/"+name)
+
+		case "PodDisruptionBudget":
+			var obj policyv1.PodDisruptionBudget
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			if prev, err := cc.Clientset.PolicyV1().PodDisruptionBudgets(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.PolicyV1().PodDisruptionBudgets(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.PolicyV1().PodDisruptionBudgets(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else {
+				return applied, appliedRes, err
+			}
+			applied++
+			appliedRes = append(appliedRes, "PodDisruptionBudget/"+name)
+
+		case "Ingress":
+			var obj networkingv1.Ingress
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			if prev, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else {
+				return applied, appliedRes, err
+			}
+			applied++
+			appliedRes = append(appliedRes, "Ingress/"+name)
+
+		case "NetworkPolicy":
+			var obj networkingv1.NetworkPolicy
+			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
+				return applied, appliedRes, err
+			}
+			obj.Namespace = targetNS
+			if prev, err := cc.Clientset.NetworkingV1().NetworkPolicies(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				if _, err := cc.Clientset.NetworkingV1().NetworkPolicies(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else if err == nil {
+				obj.ResourceVersion = prev.ResourceVersion
+				if _, err := cc.Clientset.NetworkingV1().NetworkPolicies(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+					return applied, appliedRes, err
+				}
+			} else {
+				return applied, appliedRes, err
+			}
+			applied++
+			appliedRes = append(appliedRes, "NetworkPolicy/"+name)
 
 		case "HTTPRoute":
 			var u unstructured.Unstructured

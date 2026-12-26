@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 // CurrentSchemaVersion is the monotonically increasing database schema version supported
 // by this KubeBerth binary. Opening a database created by a newer schema version fails fast
 // to prevent silent data corruption on accidental binary downgrade.
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 // SQLStore implements Repository over pure-Go embedded SQLite (default, CGO_ENABLED=0)
 // or external PostgreSQL / MySQL for enterprise production scale.
@@ -55,9 +56,9 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 					return nil, fmt.Errorf("create sqlite data dir: %w", err)
 				}
 			}
-			// Enable busy timeout and foreign keys via DSN pragma parameters
+			// Enable busy timeout, WAL mode, and bounded cache/temp pragmas via DSN
 			if !strings.Contains(dsn, "?") {
-				dsn += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+				dsn += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)"
 			}
 		}
 	case "postgres", "postgresql":
@@ -426,6 +427,31 @@ func (s *SQLStore) migrate() error {
 			v %s NOT NULL,
 			updated_at VARCHAR(64) NOT NULL
 		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_ai_skills (
+			id VARCHAR(128) PRIMARY KEY,
+			scope VARCHAR(32) NOT NULL,
+			team_id VARCHAR(128) NOT NULL DEFAULT '',
+			slug VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL,
+			UNIQUE(scope, team_id, slug)
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_ai_mcp_servers (
+			id VARCHAR(128) PRIMARY KEY,
+			scope VARCHAR(32) NOT NULL,
+			team_id VARCHAR(128) NOT NULL DEFAULT '',
+			slug VARCHAR(128) NOT NULL,
+			payload %s NOT NULL,
+			created_at VARCHAR(64) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL,
+			UNIQUE(scope, team_id, slug)
+		)`, textType),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS kb_team_ai_kits (
+			team_id VARCHAR(128) PRIMARY KEY,
+			payload %s NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		)`, textType),
 	}
 
 	for _, stmt := range stmts {
@@ -451,7 +477,170 @@ func (s *SQLStore) migrate() error {
 			return fmt.Errorf("record schema migration v2: %w", err)
 		}
 	}
+	if curVer < 3 {
+		if _, err := s.exec(context.Background(),
+			`INSERT INTO kb_schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+			3, "team-ai-kit-skills-mcp", time.Now().UTC().Format(time.RFC3339),
+		); err != nil && !isUniqueErr(err) {
+			return fmt.Errorf("record schema migration v3: %w", err)
+		}
+	}
+
+	// Idempotent secondary indexes on existing v3 columns only (no new tables,
+	// no new columns, no schema version bump, fully rollback-compatible).
+	indexes := []struct {
+		name  string
+		table string
+		cols  string
+	}{
+		{"idx_members_created", "kb_members", "created_at, id"},
+		{"idx_members_can_login", "kb_members", "can_login"},
+		{"idx_sessions_member", "kb_sessions", "member_id"},
+		{"idx_sessions_expires", "kb_sessions", "expires_at"},
+		{"idx_spaces_created", "kb_spaces", "created_at, id"},
+		{"idx_spaces_team_created", "kb_spaces", "team_id, created_at, id"},
+		{"idx_spaces_cluster_team_created", "kb_spaces", "cluster_id, team_id, created_at, id"},
+		{"idx_snapshots_space_created", "kb_space_snapshots", "space_id, created_at, id"},
+		{"idx_builds_space_created", "kb_builds", "space_id, created_at, id"},
+		{"idx_tokens_created", "kb_tokens", "created_at, id"},
+		{"idx_tokens_member_created", "kb_tokens", "member_id, created_at, id"},
+		{"idx_tokens_space_created", "kb_tokens", "space_id, created_at, id"},
+		{"idx_requests_created", "kb_requests", "created_at, id"},
+		{"idx_requests_status_created", "kb_requests", "status, created_at, id"},
+		{"idx_requests_space_created", "kb_requests", "space_id, created_at, id"},
+		{"idx_requests_space_status_created", "kb_requests", "space_id, status, created_at, id"},
+		{"idx_audit_space_id", "kb_audit_events", "space_id, id"},
+		{"idx_audit_team_id", "kb_audit_events", "team_id, id"},
+		{"idx_audit_member_id", "kb_audit_events", "member_id, id"},
+		{"idx_audit_cluster_space_id", "kb_audit_events", "cluster_id, space_id, id"},
+		{"idx_audit_created_id", "kb_audit_events", "created_at, id"},
+		{"idx_audit_exec_id", "kb_audit_events", "is_exec, id"},
+		{"idx_metrics_cluster_id", "kb_metric_points", "cluster_id, id"},
+		{"idx_tracks_created", "kb_release_tracks", "created_at, id"},
+		{"idx_tracks_team_created", "kb_release_tracks", "team_id, created_at, id"},
+		{"idx_releases_track_created", "kb_app_releases", "track_id, created_at, id"},
+		{"idx_invites_created", "kb_team_invites", "created_at, id"},
+		{"idx_invites_team_created", "kb_team_invites", "team_id, created_at, id"},
+		{"idx_attributions_cluster_ns", "kb_attributions", "cluster_id, namespace"},
+		{"idx_attributions_member", "kb_attributions", "member_id"},
+		{"idx_market_installs_space", "kb_market_installs", "space_id"},
+	}
+	for _, idx := range indexes {
+		if err := s.ensureIndex(idx.name, idx.table, idx.cols); err != nil {
+			return fmt.Errorf("ensure index %s: %w", idx.name, err)
+		}
+	}
 	return nil
+}
+
+func (s *SQLStore) ensureIndex(name, table, cols string) error {
+	if s.driver == "mysql" {
+		var cnt int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?`, table, name).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt > 0 {
+			return nil
+		}
+		_, err := s.db.Exec(fmt.Sprintf(`CREATE INDEX %s ON %s (%s)`, name, table, cols))
+		return err
+	}
+	_, err := s.db.Exec(fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s (%s)`, name, table, cols))
+	return err
+}
+
+func (s *SQLStore) sqlContainsExpr(col string) string {
+	if s.driver == "postgres" {
+		return "STRPOS(" + col + ", ?) > 0"
+	}
+	return "INSTR(" + col + ", ?) > 0"
+}
+
+// sqlPayloadHasAny builds a lossless SQL substring pre-filter matching any of the
+// JSON-encoded needles (or '\u' unicode-escape fallback) inside the payload column.
+func (s *SQLStore) sqlPayloadHasAny(col string, needles []string) (string, []any) {
+	expr := s.sqlContainsExpr(col)
+	parts := make([]string, 0, len(needles)+1)
+	args := make([]any, 0, len(needles)+1)
+	for _, n := range needles {
+		parts = append(parts, expr)
+		args = append(args, n)
+	}
+	parts = append(parts, expr)
+	args = append(args, `\u`)
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+func dedupNonEmpty(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+const sqlInChunkSize = 400
+
+// encodeJSONString returns the canonical JSON string literal (with surrounding quotes)
+// used as a lossless pre-filter before full json.Unmarshal.
+func encodeJSONString(v string) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func rawContainsAnyJSONValue(raw string, needles []string) bool {
+	if len(needles) == 0 {
+		return true
+	}
+	// If the payload contains unicode escapes, fall through to full json.Unmarshal
+	// so externally encoded JSON is never skipped.
+	if strings.Contains(raw, `\u`) {
+		return true
+	}
+	for _, n := range needles {
+		if strings.Contains(raw, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func rawMightBeDeniedAudit(raw string) bool {
+	return strings.Contains(raw, `"denied":true`) || (strings.Contains(raw, `"denied"`) && strings.Contains(raw, ": true"))
+}
+
+func rawMightBeFailedAudit(raw string) bool {
+	if rawMightBeDeniedAudit(raw) {
+		return true
+	}
+	idx := strings.Index(raw, `"statusCode"`)
+	if idx < 0 {
+		return true
+	}
+	rest := raw[idx+len(`"statusCode"`):]
+	colon := strings.IndexByte(rest, ':')
+	if colon < 0 {
+		return true
+	}
+	rest = strings.TrimLeft(rest[colon+1:], " \t")
+	if len(rest) == 0 || rest[0] < '0' || rest[0] > '9' {
+		return true
+	}
+	code := 0
+	for i := 0; i < len(rest) && rest[i] >= '0' && rest[i] <= '9'; i++ {
+		code = code*10 + int(rest[i]-'0')
+		if code >= 400 {
+			return true
+		}
+	}
+	return code >= 400
 }
 
 func mustJSON(v any) string {
@@ -508,7 +697,7 @@ func (s *SQLStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 }
 
 func (s *SQLStore) ListTeams(ctx context.Context) ([]*Team, error) {
-	rows, err := s.query(ctx, `SELECT payload FROM kb_teams ORDER BY created_at ASC`)
+	rows, err := s.query(ctx, `SELECT payload FROM kb_teams ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -533,6 +722,22 @@ func (s *SQLStore) DeleteTeam(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// Clean removed team out of member multi-team memberships.
+	if members, err := s.ListMembers(ctx, id); err == nil {
+		for _, m := range members {
+			filtered := make([]TeamMembership, 0, len(m.Memberships))
+			for _, tm := range m.Memberships {
+				if tm.TeamID != id {
+					filtered = append(filtered, tm)
+				}
+			}
+			m.Memberships = filtered
+			if len(filtered) == 0 && m.TeamID == id {
+				m.TeamID = ""
+			}
+			_ = s.UpdateMember(ctx, m)
+		}
+	}
 	return nil
 }
 
@@ -548,12 +753,17 @@ func (s *SQLStore) CreateMember(ctx context.Context, m *Member) error {
 	now := time.Now().UTC()
 	m.CreatedAt = now
 	m.UpdatedAt = now
+	cp := *m
+	if len(m.Memberships) > 0 {
+		cp.Memberships = append([]TeamMembership(nil), m.Memberships...)
+	}
+	cp.NormalizeMemberships()
 	cl := 0
-	if m.CanLogin {
+	if cp.CanLogin {
 		cl = 1
 	}
 	_, err := s.exec(ctx, `INSERT INTO kb_members (id, username, team_id, can_login, password_hash, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.Username, m.TeamID, cl, m.PasswordHash, mustJSON(m), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		cp.ID, cp.Username, cp.TeamID, cl, cp.PasswordHash, mustJSON(&cp), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
@@ -562,12 +772,17 @@ func (s *SQLStore) CreateMember(ctx context.Context, m *Member) error {
 
 func (s *SQLStore) UpdateMember(ctx context.Context, m *Member) error {
 	m.UpdatedAt = time.Now().UTC()
+	cp := *m
+	if len(m.Memberships) > 0 {
+		cp.Memberships = append([]TeamMembership(nil), m.Memberships...)
+	}
+	cp.NormalizeMemberships()
 	cl := 0
-	if m.CanLogin {
+	if cp.CanLogin {
 		cl = 1
 	}
 	res, err := s.exec(ctx, `UPDATE kb_members SET team_id=?, can_login=?, password_hash=?, payload=?, updated_at=? WHERE id=?`,
-		m.TeamID, cl, m.PasswordHash, mustJSON(m), m.UpdatedAt.Format(time.RFC3339Nano), m.ID)
+		cp.TeamID, cl, cp.PasswordHash, mustJSON(&cp), cp.UpdatedAt.Format(time.RFC3339Nano), cp.ID)
 	if err != nil {
 		return err
 	}
@@ -588,6 +803,7 @@ func (s *SQLStore) GetMemberByUsername(ctx context.Context, username string) (*M
 	var m Member
 	_ = json.Unmarshal([]byte(raw), &m)
 	m.PasswordHash = passHash
+	m.NormalizeMemberships()
 	return &m, nil
 }
 
@@ -602,18 +818,98 @@ func (s *SQLStore) GetMemberByID(ctx context.Context, id string) (*Member, error
 	var m Member
 	_ = json.Unmarshal([]byte(raw), &m)
 	m.PasswordHash = passHash
+	m.NormalizeMemberships()
 	return &m, nil
 }
 
 func (s *SQLStore) ListMembers(ctx context.Context, teamID string) ([]*Member, error) {
+	if teamID != "" {
+		return s.ListMembersByTeamIDs(ctx, []string{teamID})
+	}
+	rows, err := s.query(ctx, `SELECT payload, password_hash FROM kb_members ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Member, 0)
+	for rows.Next() {
+		var raw, passHash string
+		if err := rows.Scan(&raw, &passHash); err == nil {
+			var m Member
+			_ = json.Unmarshal([]byte(raw), &m)
+			m.PasswordHash = passHash
+			m.HasPassword = passHash != ""
+			m.NormalizeMemberships()
+			out = append(out, &m)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) ListMembersPage(ctx context.Context, limit, offset int) ([]*Member, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_members`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*Member{}, total, nil
+	}
+	q := `SELECT payload, password_hash FROM kb_members ORDER BY created_at DESC, id DESC`
+	var args []any
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*Member, 0, max(0, min(limit, total-offset)))
+	for rows.Next() {
+		var raw, passHash string
+		if err := rows.Scan(&raw, &passHash); err == nil {
+			var m Member
+			_ = json.Unmarshal([]byte(raw), &m)
+			m.PasswordHash = passHash
+			m.HasPassword = passHash != ""
+			m.NormalizeMemberships()
+			out = append(out, &m)
+		}
+	}
+	return out, total, nil
+}
+
+func (s *SQLStore) ListMembersByTeamIDs(ctx context.Context, teamIDs []string) ([]*Member, error) {
+	uniq := dedupNonEmpty(teamIDs)
+	if len(uniq) == 0 {
+		return []*Member{}, nil
+	}
+	want := make(map[string]bool, len(uniq))
+	needles := make([]string, 0, len(uniq))
+	for _, tid := range uniq {
+		want[tid] = true
+		needles = append(needles, encodeJSONString(tid))
+	}
 	var (
 		rows *sql.Rows
 		err  error
 	)
-	if teamID != "" {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_members WHERE team_id=? ORDER BY created_at DESC`, teamID)
+	if len(needles) <= 16 {
+		cond, args := s.sqlPayloadHasAny("payload", needles)
+		placeholders := make([]string, len(uniq))
+		teamArgs := make([]any, len(uniq))
+		for i, tid := range uniq {
+			placeholders[i] = "?"
+			teamArgs[i] = tid
+		}
+		q := `SELECT payload, password_hash FROM kb_members WHERE (team_id IN (` + strings.Join(placeholders, ",") + `) OR ` + cond + `) ORDER BY created_at DESC, id DESC`
+		rows, err = s.query(ctx, q, append(teamArgs, args...)...)
 	} else {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_members ORDER BY created_at DESC`)
+		rows, err = s.query(ctx, `SELECT payload, password_hash FROM kb_members ORDER BY created_at DESC, id DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -621,10 +917,26 @@ func (s *SQLStore) ListMembers(ctx context.Context, teamID string) ([]*Member, e
 	defer rows.Close()
 	out := make([]*Member, 0)
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err == nil {
+		var raw, passHash string
+		if err := rows.Scan(&raw, &passHash); err == nil {
+			if len(needles) > 16 && !rawContainsAnyJSONValue(raw, needles) {
+				continue
+			}
 			var m Member
 			_ = json.Unmarshal([]byte(raw), &m)
+			m.PasswordHash = passHash
+			m.HasPassword = passHash != ""
+			m.NormalizeMemberships()
+			matched := false
+			for tid := range want {
+				if m.HasTeam(tid) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 			out = append(out, &m)
 		}
 	}
@@ -792,19 +1104,19 @@ func (s *SQLStore) GetSpace(ctx context.Context, id string) (*Space, error) {
 func (s *SQLStore) ListSpaces(ctx context.Context, clusterID, teamID string) ([]*Space, error) {
 	var conds []string
 	var args []any
-	if clusterID != "" {
-		conds = append(conds, "cluster_id=?")
-		args = append(args, clusterID)
-	}
 	if teamID != "" {
 		conds = append(conds, "team_id=?")
 		args = append(args, teamID)
+	}
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
 	}
 	q := `SELECT payload FROM kb_spaces`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY created_at DESC`
+	q += ` ORDER BY created_at DESC, id DESC`
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -820,6 +1132,54 @@ func (s *SQLStore) ListSpaces(ctx context.Context, clusterID, teamID string) ([]
 		}
 	}
 	return out, nil
+}
+
+func (s *SQLStore) ListSpacesPage(ctx context.Context, clusterID, teamID string, limit, offset int) ([]*Space, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var conds []string
+	var args []any
+	if teamID != "" {
+		conds = append(conds, "team_id=?")
+		args = append(args, teamID)
+	}
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_spaces`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*Space{}, total, nil
+	}
+	q := `SELECT payload FROM kb_spaces` + where + ` ORDER BY created_at DESC, id DESC`
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, limit, offset)
+	}
+	rows, err := s.query(ctx, q, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*Space, 0, max(0, min(limit, total-offset)))
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var sp Space
+			_ = json.Unmarshal([]byte(raw), &sp)
+			out = append(out, &sp)
+		}
+	}
+	return out, total, nil
 }
 
 func (s *SQLStore) DeleteSpace(ctx context.Context, id string) error {
@@ -859,7 +1219,15 @@ func (s *SQLStore) GetSpaceSnapshot(ctx context.Context, id string) (*SpaceSnaps
 }
 
 func (s *SQLStore) ListSpaceSnapshots(ctx context.Context, spaceID string) ([]*SpaceSnapshot, error) {
-	rows, err := s.query(ctx, `SELECT payload FROM kb_space_snapshots WHERE space_id=? ORDER BY created_at DESC`, spaceID)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if spaceID != "" {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_space_snapshots WHERE space_id=? ORDER BY created_at DESC`, spaceID)
+	} else {
+		rows, err = s.query(ctx, `SELECT payload FROM kb_space_snapshots ORDER BY created_at DESC`)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -872,6 +1240,45 @@ func (s *SQLStore) ListSpaceSnapshots(ctx context.Context, spaceID string) ([]*S
 			_ = json.Unmarshal([]byte(raw), &snap)
 			out = append(out, &snap)
 		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) ListSpaceSnapshotsBySpaceIDs(ctx context.Context, spaceIDs []string) ([]*SpaceSnapshot, error) {
+	uniq := dedupNonEmpty(spaceIDs)
+	if len(uniq) == 0 {
+		return []*SpaceSnapshot{}, nil
+	}
+	if len(uniq) == 1 {
+		return s.ListSpaceSnapshots(ctx, uniq[0])
+	}
+	out := make([]*SpaceSnapshot, 0)
+	for start := 0; start < len(uniq); start += sqlInChunkSize {
+		end := min(start+sqlInChunkSize, len(uniq))
+		chunk := uniq[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, sid := range chunk {
+			placeholders[i] = "?"
+			args[i] = sid
+		}
+		q := `SELECT payload FROM kb_space_snapshots WHERE space_id IN (` + strings.Join(placeholders, ",") + `) ORDER BY created_at DESC`
+		rows, err := s.query(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err == nil {
+				var snap SpaceSnapshot
+				_ = json.Unmarshal([]byte(raw), &snap)
+				out = append(out, &snap)
+			}
+		}
+		_ = rows.Close()
+	}
+	if len(uniq) > sqlInChunkSize {
+		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	}
 	return out, nil
 }
@@ -1068,7 +1475,7 @@ func (s *SQLStore) ListKubeconfigTokens(ctx context.Context, memberID, spaceID s
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY created_at DESC`
+	q += ` ORDER BY created_at DESC, id DESC`
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -1080,6 +1487,108 @@ func (s *SQLStore) ListKubeconfigTokens(ctx context.Context, memberID, spaceID s
 		if err := rows.Scan(&raw); err == nil {
 			var t KubeconfigToken
 			_ = json.Unmarshal([]byte(raw), &t)
+			out = append(out, &t)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) ListKubeconfigTokensPage(ctx context.Context, memberID, spaceID string, limit, offset int) ([]*KubeconfigToken, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var conds []string
+	var args []any
+	if spaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, spaceID)
+	}
+	if memberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, memberID)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_tokens`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*KubeconfigToken{}, total, nil
+	}
+	q := `SELECT payload FROM kb_tokens` + where + ` ORDER BY created_at DESC, id DESC`
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, limit, offset)
+	}
+	rows, err := s.query(ctx, q, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*KubeconfigToken, 0, max(0, min(limit, total-offset)))
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var t KubeconfigToken
+			_ = json.Unmarshal([]byte(raw), &t)
+			out = append(out, &t)
+		}
+	}
+	return out, total, nil
+}
+
+func (s *SQLStore) ListKubeconfigTokensByTeamIDs(ctx context.Context, teamIDs []string, memberID, spaceID string) ([]*KubeconfigToken, error) {
+	uniq := dedupNonEmpty(teamIDs)
+	if len(uniq) == 0 {
+		return []*KubeconfigToken{}, nil
+	}
+	want := make(map[string]bool, len(uniq))
+	needles := make([]string, 0, len(uniq))
+	for _, tid := range uniq {
+		want[tid] = true
+		needles = append(needles, encodeJSONString(tid))
+	}
+	var conds []string
+	var args []any
+	if spaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, spaceID)
+	}
+	if memberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, memberID)
+	}
+	if len(needles) <= 16 {
+		pCond, pArgs := s.sqlPayloadHasAny("payload", needles)
+		conds = append(conds, pCond)
+		args = append(args, pArgs...)
+	}
+	q := `SELECT payload FROM kb_tokens`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += ` ORDER BY created_at DESC, id DESC`
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*KubeconfigToken, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			if len(needles) > 16 && !rawContainsAnyJSONValue(raw, needles) {
+				continue
+			}
+			var t KubeconfigToken
+			_ = json.Unmarshal([]byte(raw), &t)
+			if !want[t.TeamID] {
+				continue
+			}
 			out = append(out, &t)
 		}
 	}
@@ -1147,12 +1656,15 @@ func (s *SQLStore) GetResourceRequest(ctx context.Context, id string) (*Resource
 }
 
 func (s *SQLStore) ListResourceRequests(ctx context.Context, clusterID, spaceID, status string) ([]*ResourceRequest, error) {
+	return s.ListResourceRequestsFiltered(ctx, clusterID, spaceID, status, "", nil, nil)
+}
+
+func (s *SQLStore) ListResourceRequestsPage(ctx context.Context, clusterID, spaceID, status string, limit, offset int) ([]*ResourceRequest, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
 	var conds []string
 	var args []any
-	if clusterID != "" {
-		conds = append(conds, "cluster_id=?")
-		args = append(args, clusterID)
-	}
 	if spaceID != "" {
 		conds = append(conds, "space_id=?")
 		args = append(args, spaceID)
@@ -1161,17 +1673,33 @@ func (s *SQLStore) ListResourceRequests(ctx context.Context, clusterID, spaceID,
 		conds = append(conds, "status=?")
 		args = append(args, status)
 	}
-	q := `SELECT payload FROM kb_requests`
-	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, " AND ")
+	if clusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, clusterID)
 	}
-	q += ` ORDER BY created_at DESC`
-	rows, err := s.query(ctx, q, args...)
+	where := ""
+	if len(conds) > 0 {
+		where = ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_requests`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*ResourceRequest{}, total, nil
+	}
+	q := `SELECT payload FROM kb_requests` + where + ` ORDER BY created_at DESC, id DESC`
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, limit, offset)
+	}
+	rows, err := s.query(ctx, q, qArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
-	out := make([]*ResourceRequest, 0)
+	out := make([]*ResourceRequest, 0, max(0, min(limit, total-offset)))
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err == nil {
@@ -1180,6 +1708,327 @@ func (s *SQLStore) ListResourceRequests(ctx context.Context, clusterID, spaceID,
 			out = append(out, &r)
 		}
 	}
+	return out, total, nil
+}
+
+func (s *SQLStore) ListResourceRequestHistoryPage(ctx context.Context, clusterID, spaceID, outcome string, limit, offset int) ([]*ResourceRequest, ResourceRequestHistoryCounts, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var baseConds []string
+	var baseArgs []any
+	if spaceID != "" {
+		baseConds = append(baseConds, "space_id=?")
+		baseArgs = append(baseArgs, spaceID)
+	}
+	if clusterID != "" {
+		baseConds = append(baseConds, "cluster_id=?")
+		baseArgs = append(baseArgs, clusterID)
+	}
+	buildWhere := func(extraConds []string, extraArgs []any) (string, []any) {
+		conds := make([]string, 0, len(baseConds)+len(extraConds))
+		args := make([]any, 0, len(baseArgs)+len(extraArgs))
+		conds = append(conds, baseConds...)
+		args = append(args, baseArgs...)
+		conds = append(conds, extraConds...)
+		args = append(args, extraArgs...)
+		if len(conds) == 0 {
+			return "", nil
+		}
+		return " WHERE " + strings.Join(conds, " AND "), args
+	}
+
+	// 1. Compute full history counts across all outcomes (excluding pending/executing).
+	var counts ResourceRequestHistoryCounts
+	var totalApproved int
+	cntWhere, cntArgs := buildWhere([]string{"status NOT IN ('pending','executing')"}, nil)
+	cntRows, err := s.query(ctx, `SELECT status, COUNT(*) FROM kb_requests`+cntWhere+` GROUP BY status`, cntArgs...)
+	if err != nil {
+		return nil, counts, 0, err
+	}
+	for cntRows.Next() {
+		var st string
+		var cnt int
+		if scanErr := cntRows.Scan(&st, &cnt); scanErr == nil {
+			counts.All += cnt
+			switch st {
+			case "approved":
+				totalApproved += cnt
+			case "rejected":
+				counts.Rejected += cnt
+			case "expired":
+				counts.Expired += cnt
+			case "failed":
+				counts.Failed += cnt
+			}
+		}
+	}
+	_ = cntRows.Close()
+
+	// 2. Split approved into manual vs autoApproved using indexed status='approved' + payload pre-filter.
+	// When outcome == "auto", collect the requested page in the same ordered pass.
+	var autoPage []*ResourceRequest
+	if totalApproved > 0 {
+		pCond, pArgs := s.sqlPayloadHasAny("payload", []string{`"autoApproved"`})
+		autoWhere, autoArgs := buildWhere([]string{"status=?", pCond}, append([]any{"approved"}, pArgs...))
+		autoSQL := `SELECT payload FROM kb_requests` + autoWhere
+		if outcome == "auto" {
+			autoSQL += ` ORDER BY created_at DESC, id DESC`
+		}
+		autoRows, autoErr := s.query(ctx, autoSQL, autoArgs...)
+		if autoErr != nil {
+			return nil, counts, 0, autoErr
+		}
+		for autoRows.Next() {
+			var raw string
+			if scanErr := autoRows.Scan(&raw); scanErr != nil {
+				continue
+			}
+			if outcome == "auto" {
+				var r ResourceRequest
+				if json.Unmarshal([]byte(raw), &r) != nil || !r.AutoApproved {
+					continue
+				}
+				idx := counts.Auto
+				counts.Auto++
+				if idx >= offset && (limit <= 0 || len(autoPage) < limit) {
+					autoPage = append(autoPage, &r)
+				}
+			} else {
+				var probe struct {
+					AutoApproved bool `json:"autoApproved"`
+				}
+				if json.Unmarshal([]byte(raw), &probe) == nil && probe.AutoApproved {
+					counts.Auto++
+				}
+			}
+		}
+		_ = autoRows.Close()
+		counts.Approved = totalApproved - counts.Auto
+		if counts.Approved < 0 {
+			counts.Approved = 0
+		}
+	}
+
+	// 3. Return requested outcome slice with deterministic (created_at DESC, id DESC) ordering.
+	switch outcome {
+	case "auto":
+		if autoPage == nil {
+			autoPage = []*ResourceRequest{}
+		}
+		return autoPage, counts, counts.Auto, nil
+	case "approved":
+		if counts.Approved == 0 || offset >= counts.Approved {
+			return []*ResourceRequest{}, counts, counts.Approved, nil
+		}
+		wSQL, wArgs := buildWhere([]string{"status=?"}, []any{"approved"})
+		rows, qErr := s.query(ctx, `SELECT payload FROM kb_requests`+wSQL+` ORDER BY created_at DESC, id DESC`, wArgs...)
+		if qErr != nil {
+			return nil, counts, 0, qErr
+		}
+		defer rows.Close()
+		capHint := counts.Approved - offset
+		if limit > 0 && capHint > limit {
+			capHint = limit
+		}
+		out := make([]*ResourceRequest, 0, max(0, capHint))
+		matchedIdx := 0
+		for rows.Next() {
+			var raw string
+			if scanErr := rows.Scan(&raw); scanErr != nil {
+				continue
+			}
+			hasMarker := strings.Contains(raw, `"autoApproved"`)
+			if matchedIdx < offset {
+				if hasMarker {
+					var probe struct {
+						AutoApproved bool `json:"autoApproved"`
+					}
+					if json.Unmarshal([]byte(raw), &probe) == nil && probe.AutoApproved {
+						continue
+					}
+				}
+				matchedIdx++
+				continue
+			}
+			var r ResourceRequest
+			if json.Unmarshal([]byte(raw), &r) != nil || r.AutoApproved {
+				continue
+			}
+			out = append(out, &r)
+			matchedIdx++
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+		return out, counts, counts.Approved, nil
+	case "rejected", "expired", "failed":
+		total := counts.Rejected
+		if outcome == "expired" {
+			total = counts.Expired
+		} else if outcome == "failed" {
+			total = counts.Failed
+		}
+		if total == 0 || offset >= total {
+			return []*ResourceRequest{}, counts, total, nil
+		}
+		wSQL, wArgs := buildWhere([]string{"status=?"}, []any{outcome})
+		q := `SELECT payload FROM kb_requests` + wSQL + ` ORDER BY created_at DESC, id DESC`
+		if limit > 0 {
+			q += ` LIMIT ? OFFSET ?`
+			wArgs = append(wArgs, limit, offset)
+		}
+		rows, qErr := s.query(ctx, q, wArgs...)
+		if qErr != nil {
+			return nil, counts, 0, qErr
+		}
+		defer rows.Close()
+		out := make([]*ResourceRequest, 0, max(0, min(limit, total-offset)))
+		for rows.Next() {
+			var raw string
+			if scanErr := rows.Scan(&raw); scanErr == nil {
+				var r ResourceRequest
+				_ = json.Unmarshal([]byte(raw), &r)
+				out = append(out, &r)
+			}
+		}
+		return out, counts, total, nil
+	default:
+		if counts.All == 0 || offset >= counts.All {
+			return []*ResourceRequest{}, counts, counts.All, nil
+		}
+		wSQL, wArgs := buildWhere([]string{"status NOT IN ('pending','executing')"}, nil)
+		q := `SELECT payload FROM kb_requests` + wSQL + ` ORDER BY created_at DESC, id DESC`
+		if limit > 0 {
+			q += ` LIMIT ? OFFSET ?`
+			wArgs = append(wArgs, limit, offset)
+		}
+		rows, qErr := s.query(ctx, q, wArgs...)
+		if qErr != nil {
+			return nil, counts, 0, qErr
+		}
+		defer rows.Close()
+		out := make([]*ResourceRequest, 0, max(0, min(limit, counts.All-offset)))
+		for rows.Next() {
+			var raw string
+			if scanErr := rows.Scan(&raw); scanErr == nil {
+				var r ResourceRequest
+				_ = json.Unmarshal([]byte(raw), &r)
+				out = append(out, &r)
+			}
+		}
+		return out, counts, counts.All, nil
+	}
+}
+
+func (s *SQLStore) ListResourceRequestsFiltered(ctx context.Context, clusterID, spaceID, status, memberID string, teamIDs, spaceIDs []string) ([]*ResourceRequest, error) {
+	var teamSet map[string]bool
+	var teamNeedles []string
+	if teamIDs != nil {
+		uniqTeams := dedupNonEmpty(teamIDs)
+		if len(uniqTeams) == 0 {
+			return []*ResourceRequest{}, nil
+		}
+		teamSet = make(map[string]bool, len(uniqTeams))
+		teamNeedles = make([]string, 0, len(uniqTeams))
+		for _, tid := range uniqTeams {
+			teamSet[tid] = true
+			teamNeedles = append(teamNeedles, encodeJSONString(tid))
+		}
+	}
+	var memberNeedles []string
+	if memberID != "" {
+		memberNeedles = []string{encodeJSONString(memberID)}
+	}
+	uniqSpaces := dedupNonEmpty(spaceIDs)
+	if spaceIDs != nil && len(uniqSpaces) == 0 {
+		return []*ResourceRequest{}, nil
+	}
+
+	runChunk := func(sChunk []string) ([]*ResourceRequest, error) {
+		var conds []string
+		var args []any
+		// Place high-selectivity indexed columns (space_id, status) before cluster_id.
+		if spaceID != "" {
+			conds = append(conds, "space_id=?")
+			args = append(args, spaceID)
+		}
+		if len(sChunk) > 0 {
+			placeholders := make([]string, len(sChunk))
+			for i, sid := range sChunk {
+				placeholders[i] = "?"
+				args = append(args, sid)
+			}
+			conds = append(conds, "space_id IN ("+strings.Join(placeholders, ",")+")")
+		}
+		if status != "" {
+			conds = append(conds, "status=?")
+			args = append(args, status)
+		}
+		if clusterID != "" {
+			conds = append(conds, "cluster_id=?")
+			args = append(args, clusterID)
+		}
+		if len(memberNeedles) > 0 {
+			pCond, pArgs := s.sqlPayloadHasAny("payload", memberNeedles)
+			conds = append(conds, pCond)
+			args = append(args, pArgs...)
+		}
+		if len(teamNeedles) > 0 && len(teamNeedles) <= 16 {
+			pCond, pArgs := s.sqlPayloadHasAny("payload", teamNeedles)
+			conds = append(conds, pCond)
+			args = append(args, pArgs...)
+		}
+		q := `SELECT payload FROM kb_requests`
+		if len(conds) > 0 {
+			q += ` WHERE ` + strings.Join(conds, " AND ")
+		}
+		q += ` ORDER BY created_at DESC, id DESC`
+		rows, err := s.query(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		part := make([]*ResourceRequest, 0)
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err == nil {
+				if len(teamNeedles) > 16 && !rawContainsAnyJSONValue(raw, teamNeedles) {
+					continue
+				}
+				var r ResourceRequest
+				_ = json.Unmarshal([]byte(raw), &r)
+				if memberID != "" && r.MemberID != memberID {
+					continue
+				}
+				if teamSet != nil && !teamSet[r.TeamID] {
+					continue
+				}
+				part = append(part, &r)
+			}
+		}
+		return part, nil
+	}
+
+	if len(uniqSpaces) <= sqlInChunkSize {
+		return runChunk(uniqSpaces)
+	}
+	seen := make(map[string]bool)
+	out := make([]*ResourceRequest, 0)
+	for start := 0; start < len(uniqSpaces); start += sqlInChunkSize {
+		chunk := uniqSpaces[start:min(start+sqlInChunkSize, len(uniqSpaces))]
+		part, err := runChunk(chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range part {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				out = append(out, r)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }
 
@@ -1331,7 +2180,10 @@ func (s *SQLStore) ListResourceAttributions(ctx context.Context, clusterID, name
 // --- Unlimited Audit Events ---
 
 func (s *SQLStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error {
-	e.CreatedAt = time.Now().UTC()
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = time.Now().UTC()
+	}
+	SanitizeAuditEvent(e)
 	ex := 0
 	if e.IsExec {
 		ex = 1
@@ -1346,32 +2198,47 @@ func (s *SQLStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error {
 	return err
 }
 
-func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error) {
-	limit := f.Limit
-	if limit <= 0 || limit > 2000 {
-		limit = 200
+func matchesAuditSource(filter, source string) bool {
+	if filter == "" {
+		return true
 	}
+	if filter == "ai" {
+		return source == "mcp" || source == "proxy"
+	}
+	return source == filter
+}
+
+func (s *SQLStore) buildAuditWhereExisting(f AuditFilter) (string, []any) {
 	var conds []string
 	var args []any
-	if f.ClusterID != "" {
-		conds = append(conds, "cluster_id=?")
-		args = append(args, f.ClusterID)
+	// Order high-selectivity indexed columns (space_id, team_id, member_id) before low-selectivity cluster_id.
+	if f.SpaceID != "" {
+		conds = append(conds, "space_id=?")
+		args = append(args, f.SpaceID)
 	}
 	if f.TeamID != "" {
 		conds = append(conds, "team_id=?")
 		args = append(args, f.TeamID)
 	}
-	if f.SpaceID != "" {
-		conds = append(conds, "space_id=?")
-		args = append(args, f.SpaceID)
+	if len(f.TeamIDs) > 0 {
+		placeholders := make([]string, len(f.TeamIDs))
+		for i, tid := range f.TeamIDs {
+			placeholders[i] = "?"
+			args = append(args, tid)
+		}
+		conds = append(conds, "team_id IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if f.MemberID != "" {
+		conds = append(conds, "member_id=?")
+		args = append(args, f.MemberID)
 	}
 	if f.Namespace != "" {
 		conds = append(conds, "namespace=?")
 		args = append(args, f.Namespace)
 	}
-	if f.MemberID != "" {
-		conds = append(conds, "member_id=?")
-		args = append(args, f.MemberID)
+	if f.ClusterID != "" {
+		conds = append(conds, "cluster_id=?")
+		args = append(args, f.ClusterID)
 	}
 	if uq := strings.TrimSpace(f.Username); uq != "" || len(f.Usernames) > 0 {
 		var uConds []string
@@ -1393,27 +2260,143 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 		conds = append(conds, "verb=?")
 		args = append(args, f.Verb)
 	}
+	if len(f.Verbs) > 0 {
+		placeholders := make([]string, len(f.Verbs))
+		for i, v := range f.Verbs {
+			placeholders[i] = "?"
+			args = append(args, v)
+		}
+		conds = append(conds, "verb IN ("+strings.Join(placeholders, ",")+")")
+	}
 	if f.OnlyExec {
 		conds = append(conds, "is_exec=1")
 	}
-	q := `SELECT id, payload FROM kb_audit_events`
-	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, " AND ")
+	if f.Since != nil {
+		// Lower bound truncated 1s earlier to avoid RFC3339Nano ASCII ordering edge cases ('.' < 'Z');
+		// exact timestamp boundary is verified in Go.
+		sinceBound := f.Since.UTC().Add(-time.Second).Truncate(time.Second).Format("2006-01-02T15:04:05")
+		conds = append(conds, "created_at>=?")
+		args = append(args, sinceBound)
 	}
-	q += ` ORDER BY id DESC`
-	if f.TaskID == "" && f.TokenID == "" && !f.OnlyDenied && f.Source == "" {
+	// Lossless SQL payload pre-filters avoid copying non-matching JSON rows into Go memory;
+	// exact Go field checks still run after json.Unmarshal.
+	if f.OnlyDenied {
+		expr := s.sqlContainsExpr("payload")
+		conds = append(conds, "("+expr+" OR "+expr+")")
+		args = append(args, `"denied":true`, `"denied": true`)
+	}
+	if f.TaskID != "" {
+		pCond, pArgs := s.sqlPayloadHasAny("payload", []string{encodeJSONString(f.TaskID)})
+		conds = append(conds, pCond)
+		args = append(args, pArgs...)
+	}
+	if f.TokenID != "" {
+		pCond, pArgs := s.sqlPayloadHasAny("payload", []string{encodeJSONString(f.TokenID)})
+		conds = append(conds, pCond)
+		args = append(args, pArgs...)
+	}
+	if f.Source != "" {
+		var needles []string
+		if f.Source == "ai" {
+			needles = []string{`"mcp"`, `"proxy"`}
+		} else {
+			needles = []string{encodeJSONString(f.Source)}
+		}
+		pCond, pArgs := s.sqlPayloadHasAny("payload", needles)
+		conds = append(conds, pCond)
+		args = append(args, pArgs...)
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func auditHasPayloadFilter(f AuditFilter) bool {
+	return f.TaskID != "" || f.TokenID != "" || f.OnlyDenied || f.OnlyFailed || f.Source != ""
+}
+
+type auditRawPrefilter struct {
+	onlyDenied  bool
+	onlyFailed  bool
+	taskNeedles []string
+	tokNeedles  []string
+	srcNeedles  []string
+}
+
+func newAuditRawPrefilter(f AuditFilter) auditRawPrefilter {
+	pf := auditRawPrefilter{
+		onlyDenied: f.OnlyDenied,
+		onlyFailed: f.OnlyFailed,
+	}
+	if f.TaskID != "" {
+		pf.taskNeedles = []string{encodeJSONString(f.TaskID)}
+	}
+	if f.TokenID != "" {
+		pf.tokNeedles = []string{encodeJSONString(f.TokenID)}
+	}
+	if f.Source != "" {
+		if f.Source == "ai" {
+			pf.srcNeedles = []string{`"mcp"`, `"proxy"`}
+		} else {
+			pf.srcNeedles = []string{encodeJSONString(f.Source)}
+		}
+	}
+	return pf
+}
+
+func (pf auditRawPrefilter) mayMatch(raw string) bool {
+	if pf.onlyDenied && !rawMightBeDeniedAudit(raw) {
+		return false
+	}
+	if pf.onlyFailed && !rawMightBeFailedAudit(raw) {
+		return false
+	}
+	if len(pf.taskNeedles) > 0 && !rawContainsAnyJSONValue(raw, pf.taskNeedles) {
+		return false
+	}
+	if len(pf.tokNeedles) > 0 && !rawContainsAnyJSONValue(raw, pf.tokNeedles) {
+		return false
+	}
+	if len(pf.srcNeedles) > 0 && !rawContainsAnyJSONValue(raw, pf.srcNeedles) {
+		return false
+	}
+	return true
+}
+
+func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*AuditEvent, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 2000 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	whereClause, args := s.buildAuditWhereExisting(f)
+	q := `SELECT id, payload FROM kb_audit_events` + whereClause + ` ORDER BY id DESC`
+	sqlPaginated := !auditHasPayloadFilter(f) && f.Since == nil
+	if sqlPaginated {
 		q += fmt.Sprintf(` LIMIT %d`, limit)
+		if offset > 0 {
+			q += fmt.Sprintf(` OFFSET %d`, offset)
+		}
 	}
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]*AuditEvent, 0)
+	pf := newAuditRawPrefilter(f)
+	out := make([]*AuditEvent, 0, min(limit, 256))
+	skipped := 0
 	for rows.Next() {
 		var id int64
 		var raw string
 		if err := rows.Scan(&id, &raw); err == nil {
+			if !pf.mayMatch(raw) {
+				continue
+			}
 			var ev AuditEvent
 			_ = json.Unmarshal([]byte(raw), &ev)
 			ev.ID = id
@@ -1426,7 +2409,17 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 			if f.OnlyDenied && !ev.Denied {
 				continue
 			}
-			if f.Source != "" && ev.Source != f.Source {
+			if f.OnlyFailed && !ev.Denied && ev.StatusCode < 400 {
+				continue
+			}
+			if f.Since != nil && !ev.CreatedAt.IsZero() && ev.CreatedAt.Before(*f.Since) {
+				continue
+			}
+			if !matchesAuditSource(f.Source, ev.Source) {
+				continue
+			}
+			if !sqlPaginated && skipped < offset {
+				skipped++
 				continue
 			}
 			out = append(out, &ev)
@@ -1436,6 +2429,70 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Audit
 		}
 	}
 	return out, nil
+}
+
+func (s *SQLStore) CountAuditEvents(ctx context.Context, f AuditFilter) (int, error) {
+	whereClause, args := s.buildAuditWhereExisting(f)
+	if !auditHasPayloadFilter(f) && f.Since == nil {
+		var cnt int
+		err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_audit_events`+whereClause, args...).Scan(&cnt)
+		return cnt, err
+	}
+	if !auditHasPayloadFilter(f) && f.Since != nil {
+		rows, err := s.query(ctx, `SELECT created_at FROM kb_audit_events`+whereClause, args...)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		cnt := 0
+		for rows.Next() {
+			var rawTS string
+			if err := rows.Scan(&rawTS); err == nil {
+				if ts, parseErr := time.Parse(time.RFC3339Nano, rawTS); parseErr == nil && ts.Before(*f.Since) {
+					continue
+				}
+				cnt++
+			}
+		}
+		return cnt, nil
+	}
+	rows, err := s.query(ctx, `SELECT payload FROM kb_audit_events`+whereClause, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	pf := newAuditRawPrefilter(f)
+	cnt := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			if !pf.mayMatch(raw) {
+				continue
+			}
+			var ev AuditEvent
+			_ = json.Unmarshal([]byte(raw), &ev)
+			if f.TokenID != "" && ev.TokenID != f.TokenID {
+				continue
+			}
+			if f.TaskID != "" && ev.TaskID != f.TaskID {
+				continue
+			}
+			if f.OnlyDenied && !ev.Denied {
+				continue
+			}
+			if f.OnlyFailed && !ev.Denied && ev.StatusCode < 400 {
+				continue
+			}
+			if f.Since != nil && !ev.CreatedAt.IsZero() && ev.CreatedAt.Before(*f.Since) {
+				continue
+			}
+			if !matchesAuditSource(f.Source, ev.Source) {
+				continue
+			}
+			cnt++
+		}
+	}
+	return cnt, nil
 }
 
 // --- Plugins ---
@@ -1614,9 +2671,9 @@ func (s *SQLStore) ListReleaseTracks(ctx context.Context, teamID string) ([]*Rel
 		err  error
 	)
 	if teamID != "" {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks WHERE team_id=? ORDER BY created_at DESC`, teamID)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks WHERE team_id=? ORDER BY created_at DESC, id DESC`, teamID)
 	} else {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks ORDER BY created_at DESC`)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_release_tracks ORDER BY created_at DESC, id DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -1632,6 +2689,46 @@ func (s *SQLStore) ListReleaseTracks(ctx context.Context, teamID string) ([]*Rel
 		}
 	}
 	return out, nil
+}
+
+func (s *SQLStore) ListReleaseTracksPage(ctx context.Context, teamID string, limit, offset int) ([]*ReleaseTrack, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var where string
+	var args []any
+	if teamID != "" {
+		where = ` WHERE team_id=?`
+		args = append(args, teamID)
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_release_tracks`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*ReleaseTrack{}, total, nil
+	}
+	q := `SELECT payload FROM kb_release_tracks` + where + ` ORDER BY created_at DESC, id DESC`
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, limit, offset)
+	}
+	rows, err := s.query(ctx, q, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*ReleaseTrack, 0, max(0, min(limit, total-offset)))
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var tr ReleaseTrack
+			_ = json.Unmarshal([]byte(raw), &tr)
+			out = append(out, &tr)
+		}
+	}
+	return out, total, nil
 }
 
 func (s *SQLStore) DeleteReleaseTrack(ctx context.Context, id string) error {
@@ -1694,9 +2791,9 @@ func (s *SQLStore) ListAppReleases(ctx context.Context, trackID string) ([]*AppR
 		err  error
 	)
 	if trackID != "" {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases WHERE track_id=? ORDER BY created_at DESC`, trackID)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases WHERE track_id=? ORDER BY created_at DESC, id DESC`, trackID)
 	} else {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases ORDER BY created_at DESC`)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_app_releases ORDER BY created_at DESC, id DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -1710,6 +2807,45 @@ func (s *SQLStore) ListAppReleases(ctx context.Context, trackID string) ([]*AppR
 			_ = json.Unmarshal([]byte(raw), &rel)
 			out = append(out, &rel)
 		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) ListAppReleasesByTrackIDs(ctx context.Context, trackIDs []string) ([]*AppRelease, error) {
+	uniq := dedupNonEmpty(trackIDs)
+	if len(uniq) == 0 {
+		return []*AppRelease{}, nil
+	}
+	if len(uniq) == 1 {
+		return s.ListAppReleases(ctx, uniq[0])
+	}
+	out := make([]*AppRelease, 0)
+	for start := 0; start < len(uniq); start += sqlInChunkSize {
+		end := min(start+sqlInChunkSize, len(uniq))
+		chunk := uniq[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, tid := range chunk {
+			placeholders[i] = "?"
+			args[i] = tid
+		}
+		q := `SELECT payload FROM kb_app_releases WHERE track_id IN (` + strings.Join(placeholders, ",") + `) ORDER BY created_at DESC, id DESC`
+		rows, err := s.query(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err == nil {
+				var rel AppRelease
+				_ = json.Unmarshal([]byte(raw), &rel)
+				out = append(out, &rel)
+			}
+		}
+		_ = rows.Close()
+	}
+	if len(uniq) > sqlInChunkSize {
+		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	}
 	return out, nil
 }
@@ -1829,9 +2965,9 @@ func (s *SQLStore) ListTeamInvites(ctx context.Context, teamID string) ([]*TeamI
 		err  error
 	)
 	if teamID != "" {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites WHERE team_id=? ORDER BY created_at DESC`, teamID)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites WHERE team_id=? ORDER BY created_at DESC, id DESC`, teamID)
 	} else {
-		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites ORDER BY created_at DESC`)
+		rows, err = s.query(ctx, `SELECT payload FROM kb_team_invites ORDER BY created_at DESC, id DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -1847,6 +2983,46 @@ func (s *SQLStore) ListTeamInvites(ctx context.Context, teamID string) ([]*TeamI
 		}
 	}
 	return out, nil
+}
+
+func (s *SQLStore) ListTeamInvitesPage(ctx context.Context, teamID string, limit, offset int) ([]*TeamInvite, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var where string
+	var args []any
+	if teamID != "" {
+		where = ` WHERE team_id=?`
+		args = append(args, teamID)
+	}
+	var total int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM kb_team_invites`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return []*TeamInvite{}, total, nil
+	}
+	q := `SELECT payload FROM kb_team_invites` + where + ` ORDER BY created_at DESC, id DESC`
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, limit, offset)
+	}
+	rows, err := s.query(ctx, q, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]*TeamInvite, 0, max(0, min(limit, total-offset)))
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var inv TeamInvite
+			_ = json.Unmarshal([]byte(raw), &inv)
+			out = append(out, &inv)
+		}
+	}
+	return out, total, nil
 }
 
 func (s *SQLStore) DeleteTeamInvite(ctx context.Context, id string) error {
@@ -1916,4 +3092,195 @@ func (s *SQLStore) SaveSetting(ctx context.Context, key, value string) error {
 		return err
 	}
 	return nil
+}
+
+// --- Team AI Kit: Skills, MCP Servers & Team Bindings ---
+
+func (s *SQLStore) CreateAISkill(ctx context.Context, sk *AISkill) error {
+	now := time.Now().UTC()
+	if sk.CreatedAt.IsZero() {
+		sk.CreatedAt = now
+	}
+	sk.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_ai_skills (id, scope, team_id, slug, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sk.ID, sk.Scope, sk.TeamID, sk.Slug, mustJSON(sk), sk.CreatedAt.Format(time.RFC3339Nano), sk.UpdatedAt.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateAISkill(ctx context.Context, sk *AISkill) error {
+	sk.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_ai_skills SET scope=?, team_id=?, slug=?, payload=?, updated_at=? WHERE id=?`,
+		sk.Scope, sk.TeamID, sk.Slug, mustJSON(sk), sk.UpdatedAt.Format(time.RFC3339Nano), sk.ID)
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetAISkill(ctx context.Context, id string) (*AISkill, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_ai_skills WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var sk AISkill
+	_ = json.Unmarshal([]byte(raw), &sk)
+	return &sk, nil
+}
+
+func (s *SQLStore) ListAISkills(ctx context.Context) ([]*AISkill, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM kb_ai_skills ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*AISkill, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var sk AISkill
+			_ = json.Unmarshal([]byte(raw), &sk)
+			out = append(out, &sk)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteAISkill(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_ai_skills WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) CreateAIMCPServer(ctx context.Context, srv *AIMCPServer) error {
+	now := time.Now().UTC()
+	if srv.CreatedAt.IsZero() {
+		srv.CreatedAt = now
+	}
+	srv.UpdatedAt = now
+	_, err := s.exec(ctx, `INSERT INTO kb_ai_mcp_servers (id, scope, team_id, slug, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		srv.ID, srv.Scope, srv.TeamID, srv.Slug, mustJSON(srv), srv.CreatedAt.Format(time.RFC3339Nano), srv.UpdatedAt.Format(time.RFC3339Nano))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLStore) UpdateAIMCPServer(ctx context.Context, srv *AIMCPServer) error {
+	srv.UpdatedAt = time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE kb_ai_mcp_servers SET scope=?, team_id=?, slug=?, payload=?, updated_at=? WHERE id=?`,
+		srv.Scope, srv.TeamID, srv.Slug, mustJSON(srv), srv.UpdatedAt.Format(time.RFC3339Nano), srv.ID)
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetAIMCPServer(ctx context.Context, id string) (*AIMCPServer, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_ai_mcp_servers WHERE id=?`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var srv AIMCPServer
+	_ = json.Unmarshal([]byte(raw), &srv)
+	return &srv, nil
+}
+
+func (s *SQLStore) ListAIMCPServers(ctx context.Context) ([]*AIMCPServer, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM kb_ai_mcp_servers ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*AIMCPServer, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var srv AIMCPServer
+			_ = json.Unmarshal([]byte(raw), &srv)
+			out = append(out, &srv)
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLStore) DeleteAIMCPServer(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM kb_ai_mcp_servers WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLStore) GetTeamAIKitConfig(ctx context.Context, teamID string) (*TeamAIKitConfig, error) {
+	var raw string
+	if err := s.queryRow(ctx, `SELECT payload FROM kb_team_ai_kits WHERE team_id=?`, teamID).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var cfg TeamAIKitConfig
+	_ = json.Unmarshal([]byte(raw), &cfg)
+	return &cfg, nil
+}
+
+func (s *SQLStore) SaveTeamAIKitConfig(ctx context.Context, cfg *TeamAIKitConfig) error {
+	cfg.UpdatedAt = time.Now().UTC()
+	now := cfg.UpdatedAt.Format(time.RFC3339Nano)
+	res, err := s.exec(ctx, `UPDATE kb_team_ai_kits SET payload=?, updated_at=? WHERE team_id=?`, mustJSON(cfg), now, cfg.TeamID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, err = s.exec(ctx, `INSERT INTO kb_team_ai_kits (team_id, payload, updated_at) VALUES (?, ?, ?)`, cfg.TeamID, mustJSON(cfg), now)
+		return err
+	}
+	return nil
+}
+
+func (s *SQLStore) ListTeamAIKitConfigs(ctx context.Context) ([]*TeamAIKitConfig, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM kb_team_ai_kits ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*TeamAIKitConfig, 0)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err == nil {
+			var cfg TeamAIKitConfig
+			_ = json.Unmarshal([]byte(raw), &cfg)
+			out = append(out, &cfg)
+		}
+	}
+	return out, nil
 }

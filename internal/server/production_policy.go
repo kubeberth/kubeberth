@@ -14,7 +14,7 @@ import (
 )
 
 func canViewTeam(me *ext.Identity, teamID string) bool {
-	return isGlobalAdmin(me) || (isTeamLead(me) && me.TeamID != "" && me.TeamID == teamID)
+	return isGlobalAdmin(me) || (me != nil && me.IsLeadOf(teamID))
 }
 
 func validEnvironment(env string) bool {
@@ -95,7 +95,7 @@ func (s *Server) requireNormalSpace(w http.ResponseWriter, r *http.Request, sp *
 
 func (s *Server) manageSpaceEnvironment(w http.ResponseWriter, r *http.Request, sp *store.Space, newEnv, autoSleep *string, teamID string) bool {
 	me := identityFromCtx(r.Context())
-	if !canViewTeam(me, sp.TeamID) || (isTeamLead(me) && teamID != "" && teamID != me.TeamID) {
+	if !canViewTeam(me, sp.TeamID) || (isTeamLead(me) && teamID != "" && !me.IsLeadOf(teamID)) {
 		writeErr(w, 403, "space access denied")
 		return false
 	}
@@ -180,7 +180,8 @@ func (s *Server) requireSpaceAccess(next http.Handler) http.Handler {
 
 func (s *Server) checkGrant(w http.ResponseWriter, r *http.Request, sp *store.Space, member *store.Member, perms store.Permissions) bool {
 	me := identityFromCtx(r.Context())
-	if member.Disabled || member.TeamID != sp.TeamID || (!canViewTeam(me, sp.TeamID) && (me.UserID != member.ID || me.TeamID != sp.TeamID)) {
+	memberInTeam := member.Role == "admin" || member.Role == "ops" || member.HasTeam(sp.TeamID)
+	if member.Disabled || !memberInTeam || (!canViewTeam(me, sp.TeamID) && (me.UserID != member.ID || !me.HasTeam(sp.TeamID))) {
 		writeErr(w, 403, "member and space must belong to the authorized team")
 		return false
 	}
@@ -201,15 +202,15 @@ func (s *Server) canReadNamespace(r *http.Request, clusterID, ns string) bool {
 	if isGlobalAdmin(me) {
 		return true
 	}
-	if ns == "" || me == nil || me.TeamID == "" {
+	if ns == "" || me == nil || len(me.AccessibleTeamIDs()) == 0 {
 		return false
 	}
-	spaces, err := s.store.ListSpaces(r.Context(), clusterID, me.TeamID)
+	spaces, err := s.store.ListSpaces(r.Context(), clusterID, "")
 	if err != nil {
 		return false
 	}
 	for _, sp := range spaces {
-		if sp.Namespace == ns && (canViewTeam(me, sp.TeamID) || (me.UserID != "" && sp.OwnerMemberID == me.UserID)) {
+		if sp.Namespace == ns && (canViewTeam(me, sp.TeamID) || (me.UserID != "" && sp.OwnerMemberID == me.UserID && me.HasTeam(sp.TeamID))) {
 			return true
 		}
 	}

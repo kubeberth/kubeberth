@@ -6,7 +6,7 @@ KubeBerth is for Kubernetes teams giving AI agents a role in application deliver
 
 ## Available in the public beta
 
-[0.1 Beta 3](https://kubeberth.github.io/en/guide/changelog#beta-3) provides revocable space grants, a kubectl proxy, resource requests via MCP and OpenAPI, a unified Route A console and Plugin Center, offline embedded Envoy Gateway & Zot components, and audit records for tasks and MCP calls. Teams can set up release tracks, sign off tests, review production releases and restore configuration. See the [field test](https://kubeberth.github.io/en/guide/field-test) for coverage.
+`v0.1.0-beta.6` provides revocable space grants, a guarded `kubectl` proxy, resource requests via MCP and OpenAPI, a unified management console and Plugin Center, offline embedded Envoy Gateway & Zot components, **multi-team per-team RBAC & two-layer team quota governance**, **ops-grade full Kubernetes resource management** (HPA visual form, ConfigMap KV editor, PDB, NetworkPolicy, ServiceAccount, read-only ResourceQuota/LimitRange, non-prod quick scale/restart, and 12+ microservice aligned Topology), and a **3-stage release pipeline** with centered live rollout progress, diff preview, target rollback, and automatic pre-deploy snapshots preserving PVCs. See [Scenario Walkthrough](./docs/SCENARIO_WALKTHROUGH.md) for the verified 12-microservice multi-team walkthrough.
 
 ## What to verify in Beta 3
 
@@ -34,9 +34,9 @@ These are priorities without committed release dates. General-purpose pipelines,
 
 KubeBerth 面向已经使用 Kubernetes、准备让 AI Agent 参与开发和交付的团队。我们优先验证开发者能否用有限的授权把任务做完，团队又能否查清谁批准了什么、实际发生了什么、出现问题如何恢复。
 
-### 当前公开测试版
+### 当前公开测试版与最新演进
 
-[0.1 Beta 3](https://kubeberth.github.io/guide/changelog#beta-3) 支持按空间签发与撤销授权、通过代理使用 kubectl、通过 MCP 或 OpenAPI 申请资源、统一控制台与插件中心、内置离线 Envoy Gateway 与 Zot 组件、按任务核对操作和 MCP 调用记录。团队可以建立发布通道，完成验收、生产审批和人工配置恢复。完整范围见[测试记录](https://kubeberth.github.io/guide/field-test)。
+`v0.1.0-beta.6` 已支持：按空间签发与撤销 AI 授权、受控 `kubectl` 代理与护栏拦截、通过 MCP / OpenAPI 申请资源与三色审批、**一人多团队（按团队独立角色）与双层配额预算治理**、**运维级 15 类 K8s 资源全纳管**（HPA 可视化表单、ConfigMap 键值表单、PDB、NetworkPolicy、ServiceAccount、ResourceQuota/LimitRange 透视、非生产一键扩缩/重启、12+ 微服务对齐拓扑）、以及**三段式不可变版本发布通道**（覆盖 12 类 K8s 资源抓取、居中实时升级/回滚进度弹窗、生产前自动快照及 PVC 数据保护）。完整本地实测路径见 [12 微服务全链路场景演练手册](./docs/SCENARIO_WALKTHROUGH.md)。
 
 ### Beta 3 试点验收
 

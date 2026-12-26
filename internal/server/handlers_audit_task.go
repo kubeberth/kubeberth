@@ -20,7 +20,7 @@ type taskTimelineEntry struct {
 // A task is scoped by Space + issuing credential + explicit label. Names alone never join actors.
 func (s *Server) handleAuditTask(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
 		writeErr(w, http.StatusForbidden, "audit permission required")
 		return
 	}
@@ -31,7 +31,7 @@ func (s *Server) handleAuditTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp, err := s.store.GetSpace(r.Context(), spaceID)
-	if err != nil || (isTeamLead(me) && sp.TeamID != me.TeamID) {
+	if err != nil || (isTeamLead(me) && !me.IsLeadOf(sp.TeamID)) {
 		writeErr(w, http.StatusNotFound, "space not found")
 		return
 	}
@@ -86,8 +86,6 @@ func (s *Server) handleAuditTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.SliceStable(timeline, func(i, j int) bool { return timeline[i].CreatedAt.Before(timeline[j].CreatedAt) })
-	if audits == nil {
-		audits = []*store.AuditEvent{}
-	}
+	audits = store.SanitizeAuditEvents(audits)
 	writeJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "spaceId": spaceID, "tokenId": tokenID, "items": audits, "timeline": timeline, "auditLimit": 500, "buildLimit": 100})
 }

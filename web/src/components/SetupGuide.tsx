@@ -12,6 +12,18 @@ interface Props {
   onNavigate: (route: string) => void;
 }
 
+interface GuideAction {
+  label: string;
+  route?: string;
+  doc?: string;
+}
+
+interface GuideStep {
+  title: string;
+  hint: string;
+  actions?: GuideAction[];
+}
+
 export function SetupGuide({ admin, onClose, onNavigate }: Props) {
   const { lang, t } = useI18n();
   const zh = lang === 'zh';
@@ -22,56 +34,67 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
     node.showModal();
     return () => node.close();
   }, []);
-  const steps = [
+  const steps: GuideStep[] = [
     {
       title: text('确认开发集群已连接', 'Check the development cluster'),
       hint: admin
         ? text(
-            '在「集群管理」确认至少有一个标记为“开发”的集群已连接。首次体验只需要本地端口转发，不用先折腾公网域名或网关。',
-            'Check that a development cluster is connected. You can test your first app locally without setting up a public gateway.'
+            '在「集群管理」确认开发集群已连接。首次验证应用可直接用本地端口转发，无需先配置公网域名或网关。',
+            'Confirm a development cluster is connected in Clusters. You can verify your first app via local port-forward before setting up a public gateway.'
           )
         : text(
-            '请平台管理员先确认开发集群已连接，并为你的团队配好可用配额。',
-            'Ask an administrator to confirm cluster access and team quota.'
+            '请先由平台管理员连接开发集群，并为你的团队分配可用资源预算。',
+            'Ask a platform administrator to connect a development cluster and configure your team budget.'
           ),
-      action: text('去检查集群', 'Check clusters'),
-      route: admin ? 'clusters' : undefined,
+      actions: admin ? [{ label: text('去检查集群', 'Check clusters'), route: 'clusters' }] : undefined,
     },
     {
-      title: text('准备团队与开发环境模板', 'Set up a team and a template'),
+      title: text('配置团队下的 Skill 与 MCP', 'Configure team Skills & MCP'),
       hint: text(
-        '在「项目空间 → 自助空间模板」配置空间模板（定好 CPU/内存上限和安全护栏，防止 AI 误操作），在「团队与权限」设置团队与审批联系人。',
-        'Set a team approver contact under Teams, then create a space template under Spaces → Templates with resource limits and safety guardrails.'
+        '在「团队与权限 → 团队管理」设置审批联系人与资源预算，点击团队行的「AI 能力包」绑定本团队 Skill 与不含密钥的 MCP 配置。',
+        "In Teams & Access → Teams, set the approver contact and budget, then click the team's AI Kit badge to bind team Skills and secret-free MCP templates."
       ),
-      action: text('去配置模板', 'Manage templates'),
-      route: 'spaces/templates',
+      actions: [{ label: text('去配置团队与 AI 能力包', 'Configure team & AI Kit'), route: 'teams' }],
     },
     {
-      title: text('领取开发空间并下载 AI 接入包', 'Claim a dev space & get the AI Access Pack'),
+      title: text('创建项目空间', 'Create a project space'),
       hint: text(
-        '你可以直接进入「我的工作空间」亲自查看分配项目或领个人沙盒，或生成邀请链接发给同事。领取后会立刻弹出专属接入包（含 MCP 配置、SKILL.md 和受限 kubeconfig）。',
-        'Open My Workspace to claim a space yourself, or share a team invite link. Claiming generates an AI Access Pack (MCP config, SKILL.md and scoped kubeconfig).'
+        '在「项目空间」点击「新建项目空间」创建开发或测试空间（1 个空间对应 1 个 K8s Namespace），设定配额上限并启用默认安全护栏。',
+        'In Spaces, click New Space to create a dev or test space (one Kubernetes namespace per space) with resource quotas and safety guardrails.'
       ),
-      action: text('进入我的工作空间', 'Open My Workspace'),
-      route: 'portal',
+      actions: [{ label: text('去创建项目空间', 'Create a space'), route: 'spaces' }],
     },
     {
-      title: text('连上 Cursor / Claude Code / Codex，先自查边界', 'Connect your AI tool & check scope'),
+      title: text('发邀请或签发接入包，进入门户', 'Invite teammates & open My Workspace'),
       hint: text(
-        '把复制的 MCP 配置粘贴到你常用的 AI 编程工具（Cursor、Claude Code、Codex 等）本地配置中。先让 AI 自查自己能操作哪个空间、哪些高风险操作会被拦住。注意不要把密钥文件发到对话里。',
-        'Paste the MCP config into Cursor, Claude Code or Codex privately, then ask the agent to verify its space scope and guardrails before deploying.'
+        '在「团队与权限 → 成员管理」生成绑定项目空间的邀请链接（或在「AI 接入授权」手动签发）；也可进入「我的工作空间」查看已分配空间与实名接入包。',
+        'In Teams & Access → Members, create a space-bound invite link (or issue a grant under AI Access Grants); open My Workspace to view assigned spaces and access packs.'
       ),
-      action: text('查看 AI 工具接入说明', 'AI client setup guide'),
-      doc: 'ai-workflow',
+      actions: [
+        { label: text('生成邀请链接', 'Create invite link'), route: 'teams/invites' },
+        { label: text('进入我的工作空间', 'Open My Workspace'), route: 'portal' },
+      ],
     },
     {
-      title: text('部署首个应用，回到控制台看拓扑与审计', 'Deploy & verify in the console'),
+      title: text('接入本地 AI 工具，先自查边界', 'Connect your AI tool & check scope'),
       hint: text(
-        '让 AI 在开发空间部署一个示例应用，随后到「项目空间」看自动生成的应用拓扑，去「操作审计」查每一步操作与拦截记录。验证没问题再走「版本发布」上生产。',
-        'Deploy a sample app in the dev space, inspect live topology in Spaces, and trace operations or guardrail blocks in Audit Log.'
+        '将接入包私下安装到 Cursor、Claude Code 或 Codex 本地配置（切勿把凭据发到聊天或代码库），先让 AI 自查目标空间与护栏限制。',
+        'Install the pack privately in Cursor, Claude Code, or Codex (never paste credentials into chat or Git), then ask the agent to verify its space scope and guardrails.'
       ),
-      action: text('查看完整示例文档', 'Run the example'),
-      doc: 'first-deployment#deploy',
+      actions: [{ label: text('查看 AI 工具接入说明', 'AI client setup guide'), doc: 'ai-workflow' }],
+    },
+    {
+      title: text('受控部署应用，查拓扑、发布与审计', 'Deploy, inspect topology & trace audit'),
+      hint: admin
+        ? text(
+            '让 AI 在开发空间部署应用，到「项目空间」看实时拓扑，在「操作审计」核查写入与 403 拦截记录；验收通过后再走「版本发布」审批上线。',
+            'Deploy in the dev space, inspect live topology in Spaces, trace writes and 403 blocks in Audit Log, then promote through Releases.'
+          )
+        : text(
+            '让 AI 在开发空间部署应用，到「项目空间」看实时拓扑与空间操作记录，在「审批中心」处理申请；验收通过后再走「版本发布」申请上线。',
+            'Deploy in the dev space, inspect live topology and space activity in Spaces, review requests in Approvals, then request promotion in Releases.'
+          ),
+      actions: [{ label: text('查看首次部署示例', 'Run the example'), doc: 'first-deployment#deploy' }],
     },
   ];
   return (
@@ -101,8 +124,8 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
           <h2 id="kb-guide-title">{text('跑通第一个开发应用', 'Get your first app running')}</h2>
           <p>
             {text(
-              '先验证授权、部署和访问。需要对外分享或上线时，再配置网关和发布通道。',
-              'Check access, deployment and the response first. Configure gateways and release tracks when you need them.'
+              '按顺序完成团队 AI 能力包、项目空间与实名接入包分发。需要对外分享或上线时，再配置网关与发布通道。',
+              'Set up your team AI Kit, create a project space, and issue a scoped access pack first. Configure gateways and release tracks when ready to share or ship.'
             )}
           </p>
           <ol>
@@ -112,28 +135,36 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
                 <div>
                   <h3>{s.title}</h3>
                   <p>{s.hint}</p>
-                  {s.route && (
-                    <button
-                      className="kb-text-link"
-                      onClick={() => {
-                        onClose();
-                        onNavigate(s.route!);
-                      }}
-                    >
-                      {s.action}
-                      <ArrowRight size={14} />
-                    </button>
-                  )}
-                  {s.doc && (
-                    <a
-                      className="kb-text-link"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      href={guideURL(zh, s.doc)}
-                    >
-                      {s.action}
-                      <ExternalLink size={14} />
-                    </a>
+                  {s.actions && s.actions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-1">
+                      {s.actions.map((act) =>
+                        act.route ? (
+                          <button
+                            key={act.route}
+                            type="button"
+                            className="kb-text-link inline-flex items-center gap-1"
+                            onClick={() => {
+                              onClose();
+                              onNavigate(act.route!);
+                            }}
+                          >
+                            {act.label}
+                            <ArrowRight size={14} />
+                          </button>
+                        ) : (
+                          <a
+                            key={act.doc}
+                            className="kb-text-link inline-flex items-center gap-1"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            href={guideURL(zh, act.doc)}
+                          >
+                            {act.label}
+                            <ExternalLink size={14} />
+                          </a>
+                        )
+                      )}
+                    </div>
                   )}
                 </div>
               </li>
@@ -142,11 +173,11 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
         </div>
         <footer>
           <a href={guideURL(zh)} target="_blank" rel="noopener noreferrer" className="kb-btn-primary">
-            {text('从安装到访问应用', 'Read the walkthrough')}
+            {text('首次部署完整指南', 'Read the walkthrough')}
             <ExternalLink size={14} />
           </a>
-          <a className="kb-text-link" href={guideURL(zh, 'production')} target="_blank" rel="noopener noreferrer">
-            {text('生产治理手册', 'Production governance guide')}
+          <a className="kb-text-link inline-flex items-center gap-1" href={guideURL(zh, 'production')} target="_blank" rel="noopener noreferrer">
+            {text('管理生产应用', 'Production operations')}
             <ExternalLink size={14} />
           </a>
         </footer>

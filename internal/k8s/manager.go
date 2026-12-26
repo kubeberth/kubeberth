@@ -15,9 +15,11 @@ import (
 	"github.com/kubeberth/kubeberth/internal/provider"
 	"github.com/kubeberth/kubeberth/internal/store"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -752,22 +754,28 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 	}
 
 	var (
-		deps *appsv1.DeploymentList
-		sts  *appsv1.StatefulSetList
-		ds   *appsv1.DaemonSetList
-		rss  *appsv1.ReplicaSetList
-		svcs *corev1.ServiceList
-		ings *networkingv1.IngressList
-		pvcs *corev1.PersistentVolumeClaimList
-		cms  *corev1.ConfigMapList
-		secs *corev1.SecretList
-		jobs *batchv1.JobList
-		cjs  *batchv1.CronJobList
-		pods *corev1.PodList
-		wg   sync.WaitGroup
+		deps   *appsv1.DeploymentList
+		sts    *appsv1.StatefulSetList
+		ds     *appsv1.DaemonSetList
+		rss    *appsv1.ReplicaSetList
+		svcs   *corev1.ServiceList
+		ings   *networkingv1.IngressList
+		netpol *networkingv1.NetworkPolicyList
+		pvcs   *corev1.PersistentVolumeClaimList
+		cms    *corev1.ConfigMapList
+		secs   *corev1.SecretList
+		jobs   *batchv1.JobList
+		cjs    *batchv1.CronJobList
+		pods   *corev1.PodList
+		hpas   *autoscalingv2.HorizontalPodAutoscalerList
+		pdbs   *policyv1.PodDisruptionBudgetList
+		sas    *corev1.ServiceAccountList
+		rqs    *corev1.ResourceQuotaList
+		lrs    *corev1.LimitRangeList
+		wg     sync.WaitGroup
 	)
 
-	wg.Add(12)
+	wg.Add(18)
 	go func() {
 		defer wg.Done()
 		deps, _ = cc.Clientset.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
@@ -794,6 +802,10 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 	}()
 	go func() {
 		defer wg.Done()
+		netpol, _ = cc.Clientset.NetworkingV1().NetworkPolicies(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
 		pvcs, _ = cc.Clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{})
 	}()
 	go func() {
@@ -815,6 +827,26 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 	go func() {
 		defer wg.Done()
 		pods, _ = cc.Clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		hpas, _ = cc.Clientset.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		pdbs, _ = cc.Clientset.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		sas, _ = cc.Clientset.CoreV1().ServiceAccounts(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		rqs, _ = cc.Clientset.CoreV1().ResourceQuotas(namespace).List(ctx, metav1.ListOptions{})
+	}()
+	go func() {
+		defer wg.Done()
+		lrs, _ = cc.Clientset.CoreV1().LimitRanges(namespace).List(ctx, metav1.ListOptions{})
 	}()
 	wg.Wait()
 
@@ -1004,6 +1036,102 @@ func (m *Manager) ListResources(ctx context.Context, c *store.Cluster, namespace
 				Name: p.Name, Status: string(p.Status.Phase), Ready: fmt.Sprintf("%d/%d", readyCount, len(p.Spec.Containers)),
 				Images: extractImages(p.Spec.Containers), Labels: p.Labels, CreatedAt: p.CreationTimestamp.Time,
 			}, p.OwnerReferences))
+		}
+	}
+
+	if hpas != nil {
+		for _, h := range hpas.Items {
+			minRep := int32(1)
+			if h.Spec.MinReplicas != nil {
+				minRep = *h.Spec.MinReplicas
+			}
+			var details []string
+			if h.Spec.ScaleTargetRef.Name != "" {
+				details = append(details, fmt.Sprintf("%s/%s", h.Spec.ScaleTargetRef.Kind, h.Spec.ScaleTargetRef.Name))
+			}
+			for _, mt := range h.Spec.Metrics {
+				if mt.Type == autoscalingv2.ResourceMetricSourceType && mt.Resource != nil && mt.Resource.Target.AverageUtilization != nil {
+					details = append(details, fmt.Sprintf("%s %d%%", strings.ToUpper(string(mt.Resource.Name)), *mt.Resource.Target.AverageUtilization))
+				}
+			}
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: h.Namespace, APIGroup: "autoscaling", Resource: "horizontalpodautoscalers", Kind: "HorizontalPodAutoscaler",
+				Name: h.Name, Status: "Active",
+				Ready:  fmt.Sprintf("%d/%d (%d–%d)", h.Status.CurrentReplicas, h.Status.DesiredReplicas, minRep, h.Spec.MaxReplicas),
+				Ports:  details,
+				Labels: h.Labels, CreatedAt: h.CreationTimestamp.Time,
+			}, h.OwnerReferences))
+		}
+	}
+
+	if pdbs != nil {
+		for _, p := range pdbs.Items {
+			var details []string
+			if p.Spec.MinAvailable != nil {
+				details = append(details, "minAvailable="+p.Spec.MinAvailable.String())
+			}
+			if p.Spec.MaxUnavailable != nil {
+				details = append(details, "maxUnavailable="+p.Spec.MaxUnavailable.String())
+			}
+			details = append(details, fmt.Sprintf("allowed=%d", p.Status.DisruptionsAllowed))
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: p.Namespace, APIGroup: "policy", Resource: "poddisruptionbudgets", Kind: "PodDisruptionBudget",
+				Name: p.Name, Status: "Active",
+				Ready:  fmt.Sprintf("%d/%d", p.Status.CurrentHealthy, p.Status.DesiredHealthy),
+				Ports:  details,
+				Labels: p.Labels, CreatedAt: p.CreationTimestamp.Time,
+			}, p.OwnerReferences))
+		}
+	}
+
+	if netpol != nil {
+		for _, np := range netpol.Items {
+			var ptypes []string
+			for _, pt := range np.Spec.PolicyTypes {
+				ptypes = append(ptypes, string(pt))
+			}
+			if len(ptypes) == 0 {
+				ptypes = []string{"Ingress"}
+			}
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: np.Namespace, APIGroup: "networking.k8s.io", Resource: "networkpolicies", Kind: "NetworkPolicy",
+				Name: np.Name, Status: "Active", Ports: ptypes, Labels: np.Labels, CreatedAt: np.CreationTimestamp.Time,
+			}, np.OwnerReferences))
+		}
+	}
+
+	if sas != nil {
+		for _, sa := range sas.Items {
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: sa.Namespace, APIGroup: "", Resource: "serviceaccounts", Kind: "ServiceAccount",
+				Name: sa.Name, Status: "Active", Ready: fmt.Sprintf("%d pullSecrets", len(sa.ImagePullSecrets)),
+				Labels: sa.Labels, CreatedAt: sa.CreationTimestamp.Time,
+			}, sa.OwnerReferences))
+		}
+	}
+
+	if rqs != nil {
+		for _, rq := range rqs.Items {
+			var summary []string
+			for k, v := range rq.Spec.Hard {
+				used := rq.Status.Used[k]
+				summary = append(summary, fmt.Sprintf("%s: %s/%s", string(k), used.String(), v.String()))
+			}
+			sort.Strings(summary)
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: rq.Namespace, APIGroup: "", Resource: "resourcequotas", Kind: "ResourceQuota",
+				Name: rq.Name, Status: "Active", Ports: summary, Labels: rq.Labels, CreatedAt: rq.CreationTimestamp.Time,
+			}, rq.OwnerReferences))
+		}
+	}
+
+	if lrs != nil {
+		for _, lr := range lrs.Items {
+			items = append(items, attach(ResourceItem{
+				ClusterID: c.ID, Namespace: lr.Namespace, APIGroup: "", Resource: "limitranges", Kind: "LimitRange",
+				Name: lr.Name, Status: "Active", Ready: fmt.Sprintf("%d rules", len(lr.Spec.Limits)),
+				Labels: lr.Labels, CreatedAt: lr.CreationTimestamp.Time,
+			}, lr.OwnerReferences))
 		}
 	}
 

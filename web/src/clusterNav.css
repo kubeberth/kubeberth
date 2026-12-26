@@ -1,0 +1,147 @@
+/* Shared cluster workspace tabs and collapsible Platform Settings nav group. */
+.kb-cluster-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--kb-line);
+  margin-bottom: 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.kb-cluster-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.kb-cluster-tabs a,
+.kb-cluster-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 13px;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--kb-secondary);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition: color 0.14s, border-color 0.14s;
+}
+
+.kb-cluster-tabs a:hover,
+.kb-cluster-tabs button:hover {
+  color: var(--kb-ink);
+}
+
+.kb-cluster-tabs a[aria-current='page'],
+.kb-cluster-tabs button[aria-pressed='true'] {
+  color: var(--kb-primary);
+  border-bottom-color: var(--kb-primary);
+  font-weight: 650;
+}
+
+/* Bottom collapsible Platform Settings in dark sidebar */
+.kb-settings-accordion {
+  padding: 8px 11px 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kb-settings-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: #b7c4de;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.kb-settings-trigger:hover {
+  background: rgba(255, 255, 255, 0.075);
+  color: #fff;
+}
+
+.kb-settings-trigger-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.kb-settings-trigger .kb-settings-chev {
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+
+.kb-settings-accordion[data-open='true'] .kb-settings-chev {
+  transform: rotate(180deg);
+}
+
+.kb-settings-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+  padding-left: 12px;
+}
+
+.kb-settings-items button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 35px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: #a9b8d4;
+  font-size: 13px;
+  font-weight: 520;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.kb-settings-items button:hover {
+  background: rgba(255, 255, 255, 0.075);
+  color: #fff;
+}
+
+.kb-settings-items button[aria-current='page'] {
+  background: #4845d6;
+  color: #fff;
+  font-weight: 620;
+}
+
+/* Prevent narrow cluster card tiles from overflowing at 1280px & 375px */
+.kb-cluster-row {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kb-cluster-row .kb-cluster-tile {
+  min-width: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .kb-cluster-tabs {
+    margin-bottom: 12px;
+  }
+  .kb-cluster-tabs a,
+  .kb-cluster-tabs button {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}

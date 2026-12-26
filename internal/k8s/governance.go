@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"sync"
 	"time"
 )
 
@@ -50,6 +51,48 @@ type governancePodMetric struct {
 }
 type governanceMetricsReader func(context.Context, string) ([]governancePodMetric, error)
 
+type ClusterCapacity struct {
+	ClusterID           string `json:"clusterId"`
+	ClusterName         string `json:"clusterName"`
+	NodeCount           int    `json:"nodeCount"`
+	AllocatableCPUMilli int64  `json:"allocatableCpuMilli"`
+	AllocatableMemBytes int64  `json:"allocatableMemBytes"`
+	AllocatablePods     int64  `json:"allocatablePods"`
+}
+
+// ClusterNodeCapacity reads real node Allocatable hardware capacity from the Kubernetes API.
+// Returns nil if the cluster is unreachable or lacks node list RBAC (never fabricates capacity).
+func (m *Manager) ClusterNodeCapacity(ctx context.Context, c *store.Cluster) *ClusterCapacity {
+	if m == nil || c == nil {
+		return nil
+	}
+	cc, err := m.GetClient(c)
+	if err != nil {
+		return nil
+	}
+	nodes, err := cc.Clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil || len(nodes.Items) == 0 {
+		return nil
+	}
+	capInfo := &ClusterCapacity{
+		ClusterID:   c.ID,
+		ClusterName: c.Name,
+		NodeCount:   len(nodes.Items),
+	}
+	for _, n := range nodes.Items {
+		if cpu, ok := n.Status.Allocatable[corev1.ResourceCPU]; ok {
+			capInfo.AllocatableCPUMilli += cpu.MilliValue()
+		}
+		if mem, ok := n.Status.Allocatable[corev1.ResourceMemory]; ok {
+			capInfo.AllocatableMemBytes += mem.Value()
+		}
+		if pods, ok := n.Status.Allocatable[corev1.ResourcePods]; ok {
+			capInfo.AllocatablePods += pods.Value()
+		}
+	}
+	return capInfo
+}
+
 func (m *Manager) CollectGovernance(ctx context.Context, c *store.Cluster, sp *store.Space) GovernanceSnapshot {
 	cc, err := m.GetClient(c)
 	if err != nil {
@@ -83,15 +126,30 @@ func collectGovernanceWithMetrics(ctx context.Context, cs kubernetes.Interface, 
 		s.Missing = []string{"pods", "persistentvolumeclaims", "namespace"}
 		return s
 	}
-	pods, pe := cs.CoreV1().Pods(sp.Namespace).List(ctx, metav1.ListOptions{})
-	claims, ce := cs.CoreV1().PersistentVolumeClaims(sp.Namespace).List(ctx, metav1.ListOptions{})
-	mounted := map[string]bool{}
-	if pe != nil {
-		s.Missing = append(s.Missing, "pods")
-	} else {
-		var cpu, mem int64
-		count, running := 0, 0
-		active := []corev1.Pod{}
+	var (
+		pods       *corev1.PodList
+		pe         error
+		claims     *corev1.PersistentVolumeClaimList
+		ce         error
+		active     []corev1.Pod
+		mounted    map[string]bool
+		cpu, mem   int64
+		count      int
+		running    int
+		metrics    []governancePodMetric
+		metricsErr error
+		readMetric bool
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		pods, pe = cs.CoreV1().Pods(sp.Namespace).List(ctx, metav1.ListOptions{})
+		if pe != nil {
+			return
+		}
+		mounted = map[string]bool{}
+		active = make([]corev1.Pod, 0, len(pods.Items))
 		for _, p := range pods.Items {
 			if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 				continue
@@ -110,6 +168,20 @@ func collectGovernanceWithMetrics(ctx context.Context, cs kubernetes.Interface, 
 			cpu += pc
 			mem += pm
 		}
+		if count > 0 {
+			readMetric = true
+			metrics, metricsErr = read(ctx, sp.Namespace)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		claims, ce = cs.CoreV1().PersistentVolumeClaims(sp.Namespace).List(ctx, metav1.ListOptions{})
+	}()
+	wg.Wait()
+
+	if pe != nil {
+		s.Missing = append(s.Missing, "pods")
+	} else {
 		s.Usage.CPURequestMilli = &cpu
 		s.Usage.MemRequestBytes = &mem
 		s.Usage.PodCount = &count
@@ -122,9 +194,8 @@ func collectGovernanceWithMetrics(ctx context.Context, cs kubernetes.Interface, 
 			zero := int64(0)
 			s.Usage.CPUActualMilli = &zero
 			s.Usage.MemActualBytes = &zero
-		} else {
-			metrics, err := read(ctx, sp.Namespace)
-			if err != nil {
+		} else if readMetric {
+			if metricsErr != nil {
 				s.Missing = append(s.Missing, "metrics")
 			} else {
 				applyGovernanceMetrics(&s, active, metrics, sp.Namespace)

@@ -41,6 +41,9 @@ type MemoryStore struct {
 	teamInvites    map[string]*TeamInvite
 	ssoConfig      *SSOConfig
 	settings       map[string]string
+	aiSkills       map[string]*AISkill
+	aiMCPs         map[string]*AIMCPServer
+	teamAIKits     map[string]*TeamAIKitConfig
 	audits         []*AuditEvent
 	auditSeq       atomic.Int64
 	metrics        []*MetricPoint
@@ -70,6 +73,9 @@ func NewMemoryStore() *MemoryStore {
 		teamInvites:    map[string]*TeamInvite{},
 		ssoConfig:      &SSOConfig{Provider: "disabled", DefaultTeamID: "default", AutoCreate: true},
 		settings:       map[string]string{},
+		aiSkills:       map[string]*AISkill{},
+		aiMCPs:         map[string]*AIMCPServer{},
+		teamAIKits:     map[string]*TeamAIKitConfig{},
 	}
 }
 
@@ -124,8 +130,29 @@ func (m *MemoryStore) ListTeams(ctx context.Context) ([]*Team, error) {
 		cp := *t
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
+}
+
+func createdDescLess(aTime time.Time, aID string, bTime time.Time, bID string) bool {
+	if !aTime.Equal(bTime) {
+		return aTime.After(bTime)
+	}
+	return aID > bID
+}
+
+func cloneMember(u *Member) *Member {
+	cp := *u
+	if len(u.Memberships) > 0 {
+		cp.Memberships = append([]TeamMembership(nil), u.Memberships...)
+	}
+	cp.NormalizeMemberships()
+	return &cp
 }
 
 func (m *MemoryStore) DeleteTeam(ctx context.Context, id string) error {
@@ -135,6 +162,22 @@ func (m *MemoryStore) DeleteTeam(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.teams, id)
+	for _, u := range m.members {
+		if !u.HasTeam(id) {
+			continue
+		}
+		filtered := make([]TeamMembership, 0, len(u.Memberships))
+		for _, tm := range u.Memberships {
+			if tm.TeamID != id {
+				filtered = append(filtered, tm)
+			}
+		}
+		u.Memberships = filtered
+		if len(filtered) == 0 && u.TeamID == id {
+			u.TeamID = ""
+		}
+		u.NormalizeMemberships()
+	}
 	return nil
 }
 
@@ -162,8 +205,7 @@ func (m *MemoryStore) CreateMember(ctx context.Context, u *Member) error {
 	now := time.Now().UTC()
 	u.CreatedAt = now
 	u.UpdatedAt = now
-	cp := *u
-	m.members[u.ID] = &cp
+	m.members[u.ID] = cloneMember(u)
 	return nil
 }
 
@@ -178,8 +220,7 @@ func (m *MemoryStore) UpdateMember(ctx context.Context, u *Member) error {
 		u.PasswordHash = prev.PasswordHash
 	}
 	u.UpdatedAt = time.Now().UTC()
-	cp := *u
-	m.members[u.ID] = &cp
+	m.members[u.ID] = cloneMember(u)
 	return nil
 }
 
@@ -188,8 +229,7 @@ func (m *MemoryStore) GetMemberByUsername(ctx context.Context, username string) 
 	defer m.mu.RUnlock()
 	for _, u := range m.members {
 		if u.Username == username {
-			cp := *u
-			return &cp, nil
+			return cloneMember(u), nil
 		}
 	}
 	return nil, ErrNotFound
@@ -202,8 +242,7 @@ func (m *MemoryStore) GetMemberByID(ctx context.Context, id string) (*Member, er
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *u
-	return &cp, nil
+	return cloneMember(u), nil
 }
 
 func (m *MemoryStore) ListMembers(ctx context.Context, teamID string) ([]*Member, error) {
@@ -211,11 +250,69 @@ func (m *MemoryStore) ListMembers(ctx context.Context, teamID string) ([]*Member
 	defer m.mu.RUnlock()
 	out := make([]*Member, 0, len(m.members))
 	for _, u := range m.members {
-		if teamID != "" && u.TeamID != teamID {
+		cp := cloneMember(u)
+		if teamID != "" && !cp.HasTeam(teamID) {
 			continue
 		}
-		cp := *u
-		out = append(out, &cp)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
+	return out, nil
+}
+
+func (m *MemoryStore) ListMembersPage(ctx context.Context, limit, offset int) ([]*Member, int, error) {
+	all, err := m.ListMembers(ctx, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
+}
+
+func slicePage[T any](items []T, limit, offset int) []T {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(items) {
+		return []T{}
+	}
+	if limit <= 0 {
+		return items[offset:]
+	}
+	remaining := len(items) - offset
+	if limit > remaining {
+		limit = remaining
+	}
+	return items[offset : offset+limit]
+}
+
+func (m *MemoryStore) ListMembersByTeamIDs(ctx context.Context, teamIDs []string) ([]*Member, error) {
+	if len(teamIDs) == 0 {
+		return []*Member{}, nil
+	}
+	want := make(map[string]bool, len(teamIDs))
+	for _, tid := range teamIDs {
+		if tid != "" {
+			want[tid] = true
+		}
+	}
+	if len(want) == 0 {
+		return []*Member{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*Member, 0)
+	for _, u := range m.members {
+		cp := cloneMember(u)
+		matched := false
+		for tid := range want {
+			if cp.HasTeam(tid) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			out = append(out, cp)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
@@ -374,8 +471,16 @@ func (m *MemoryStore) ListSpaces(ctx context.Context, clusterID, teamID string) 
 		cp := *s
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
 	return out, nil
+}
+
+func (m *MemoryStore) ListSpacesPage(ctx context.Context, clusterID, teamID string, limit, offset int) ([]*Space, int, error) {
+	all, err := m.ListSpaces(ctx, clusterID, teamID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
 }
 
 func (m *MemoryStore) DeleteSpace(ctx context.Context, id string) error {
@@ -415,6 +520,34 @@ func (m *MemoryStore) ListSpaceSnapshots(ctx context.Context, spaceID string) ([
 	out := make([]*SpaceSnapshot, 0)
 	for _, s := range m.snapshots {
 		if spaceID != "" && s.SpaceID != spaceID {
+			continue
+		}
+		cp := *s
+		cp.ManifestYAML = ""
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemoryStore) ListSpaceSnapshotsBySpaceIDs(ctx context.Context, spaceIDs []string) ([]*SpaceSnapshot, error) {
+	if len(spaceIDs) == 0 {
+		return []*SpaceSnapshot{}, nil
+	}
+	want := make(map[string]bool, len(spaceIDs))
+	for _, sid := range spaceIDs {
+		if sid != "" {
+			want[sid] = true
+		}
+	}
+	if len(want) == 0 {
+		return []*SpaceSnapshot{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*SpaceSnapshot, 0)
+	for _, s := range m.snapshots {
+		if !want[s.SpaceID] {
 			continue
 		}
 		cp := *s
@@ -596,6 +729,47 @@ func (m *MemoryStore) ListKubeconfigTokens(ctx context.Context, memberID, spaceI
 		cp := *t
 		out = append(out, &cp)
 	}
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
+	return out, nil
+}
+
+func (m *MemoryStore) ListKubeconfigTokensPage(ctx context.Context, memberID, spaceID string, limit, offset int) ([]*KubeconfigToken, int, error) {
+	all, err := m.ListKubeconfigTokens(ctx, memberID, spaceID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
+}
+
+func (m *MemoryStore) ListKubeconfigTokensByTeamIDs(ctx context.Context, teamIDs []string, memberID, spaceID string) ([]*KubeconfigToken, error) {
+	if len(teamIDs) == 0 {
+		return []*KubeconfigToken{}, nil
+	}
+	want := make(map[string]bool, len(teamIDs))
+	for _, tid := range teamIDs {
+		if tid != "" {
+			want[tid] = true
+		}
+	}
+	if len(want) == 0 {
+		return []*KubeconfigToken{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*KubeconfigToken, 0)
+	for _, t := range m.tokens {
+		if !want[t.TeamID] {
+			continue
+		}
+		if memberID != "" && t.MemberID != memberID {
+			continue
+		}
+		if spaceID != "" && t.SpaceID != spaceID {
+			continue
+		}
+		cp := *t
+		out = append(out, &cp)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }
@@ -679,6 +853,88 @@ func (m *MemoryStore) GetResourceRequest(ctx context.Context, id string) (*Resou
 }
 
 func (m *MemoryStore) ListResourceRequests(ctx context.Context, clusterID, spaceID, status string) ([]*ResourceRequest, error) {
+	return m.ListResourceRequestsFiltered(ctx, clusterID, spaceID, status, "", nil, nil)
+}
+
+func (m *MemoryStore) ListResourceRequestsPage(ctx context.Context, clusterID, spaceID, status string, limit, offset int) ([]*ResourceRequest, int, error) {
+	all, err := m.ListResourceRequests(ctx, clusterID, spaceID, status)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
+}
+
+func (m *MemoryStore) ListResourceRequestHistoryPage(ctx context.Context, clusterID, spaceID, outcome string, limit, offset int) ([]*ResourceRequest, ResourceRequestHistoryCounts, int, error) {
+	all, err := m.ListResourceRequests(ctx, clusterID, spaceID, "")
+	if err != nil {
+		return nil, ResourceRequestHistoryCounts{}, 0, err
+	}
+	var counts ResourceRequestHistoryCounts
+	matched := make([]*ResourceRequest, 0, len(all))
+	for _, r := range all {
+		if r == nil || r.Status == "pending" || r.Status == "executing" {
+			continue
+		}
+		counts.All++
+		switch r.Status {
+		case "approved":
+			if r.AutoApproved {
+				counts.Auto++
+			} else {
+				counts.Approved++
+			}
+		case "rejected":
+			counts.Rejected++
+		case "expired":
+			counts.Expired++
+		case "failed":
+			counts.Failed++
+		}
+		switch outcome {
+		case "", "all":
+			matched = append(matched, r)
+		case "approved":
+			if r.Status == "approved" && !r.AutoApproved {
+				matched = append(matched, r)
+			}
+		case "auto":
+			if r.Status == "approved" && r.AutoApproved {
+				matched = append(matched, r)
+			}
+		case "rejected", "expired", "failed":
+			if r.Status == outcome {
+				matched = append(matched, r)
+			}
+		}
+	}
+	return slicePage(matched, limit, offset), counts, len(matched), nil
+}
+
+func (m *MemoryStore) ListResourceRequestsFiltered(ctx context.Context, clusterID, spaceID, status, memberID string, teamIDs, spaceIDs []string) ([]*ResourceRequest, error) {
+	var teamSet map[string]bool
+	if len(teamIDs) > 0 {
+		teamSet = make(map[string]bool, len(teamIDs))
+		for _, tid := range teamIDs {
+			if tid != "" {
+				teamSet[tid] = true
+			}
+		}
+		if len(teamSet) == 0 {
+			return []*ResourceRequest{}, nil
+		}
+	}
+	var spaceSet map[string]bool
+	if len(spaceIDs) > 0 {
+		spaceSet = make(map[string]bool, len(spaceIDs))
+		for _, sid := range spaceIDs {
+			if sid != "" {
+				spaceSet[sid] = true
+			}
+		}
+		if len(spaceSet) == 0 {
+			return []*ResourceRequest{}, nil
+		}
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]*ResourceRequest, 0, len(m.requests))
@@ -692,10 +948,19 @@ func (m *MemoryStore) ListResourceRequests(ctx context.Context, clusterID, space
 		if status != "" && r.Status != status {
 			continue
 		}
+		if memberID != "" && r.MemberID != memberID {
+			continue
+		}
+		if teamSet != nil && !teamSet[r.TeamID] {
+			continue
+		}
+		if spaceSet != nil && !spaceSet[r.SpaceID] {
+			continue
+		}
 		cp := *r
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
 	return out, nil
 }
 
@@ -816,59 +1081,21 @@ const maxAuditRetention = 1000
 
 func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 	limit := f.Limit
-	if limit <= 0 || limit > 1000 {
+	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
 	out := make([]*AuditEvent, 0, min(limit, len(list)))
+	matchedCount := 0
 	for _, e := range list {
-		if f.TokenID != "" && e.TokenID != f.TokenID {
+		if !matchAuditEvent(e, f) {
 			continue
 		}
-		if f.TaskID != "" && e.TaskID != f.TaskID {
-			continue
-		}
-		if f.OnlyDenied && !e.Denied {
-			continue
-		}
-		if f.ClusterID != "" && e.ClusterID != f.ClusterID {
-			continue
-		}
-		if f.TeamID != "" && e.TeamID != f.TeamID {
-			continue
-		}
-		if f.SpaceID != "" && e.SpaceID != f.SpaceID {
-			continue
-		}
-		if f.Namespace != "" && e.Namespace != f.Namespace {
-			continue
-		}
-		if f.MemberID != "" && e.MemberID != f.MemberID {
-			continue
-		}
-		if uq := strings.TrimSpace(f.Username); uq != "" || len(f.Usernames) > 0 {
-			matched := false
-			if uq != "" && strings.Contains(strings.ToLower(e.Username), strings.ToLower(uq)) {
-				matched = true
-			}
-			if !matched && len(f.Usernames) > 0 {
-				for _, name := range f.Usernames {
-					if strings.EqualFold(e.Username, name) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-		if f.Verb != "" && e.Verb != f.Verb {
-			continue
-		}
-		if f.Source != "" && e.Source != f.Source {
-			continue
-		}
-		if f.OnlyExec && !e.IsExec {
+		if matchedCount < offset {
+			matchedCount++
 			continue
 		}
 		out = append(out, e)
@@ -879,6 +1106,93 @@ func filterAudits(list []*AuditEvent, f AuditFilter) []*AuditEvent {
 	return out
 }
 
+func matchAuditEvent(e *AuditEvent, f AuditFilter) bool {
+	if e == nil {
+		return false
+	}
+	if f.TokenID != "" && e.TokenID != f.TokenID {
+		return false
+	}
+	if f.TaskID != "" && e.TaskID != f.TaskID {
+		return false
+	}
+	if f.OnlyDenied && !e.Denied {
+		return false
+	}
+	if f.OnlyFailed && !e.Denied && e.StatusCode < 400 {
+		return false
+	}
+	if f.Since != nil && !e.CreatedAt.IsZero() && e.CreatedAt.Before(*f.Since) {
+		return false
+	}
+	if f.ClusterID != "" && e.ClusterID != f.ClusterID {
+		return false
+	}
+	if f.TeamID != "" && e.TeamID != f.TeamID {
+		return false
+	}
+	if len(f.TeamIDs) > 0 {
+		matchedTeam := false
+		for _, tid := range f.TeamIDs {
+			if e.TeamID == tid {
+				matchedTeam = true
+				break
+			}
+		}
+		if !matchedTeam {
+			return false
+		}
+	}
+	if f.SpaceID != "" && e.SpaceID != f.SpaceID {
+		return false
+	}
+	if f.Namespace != "" && e.Namespace != f.Namespace {
+		return false
+	}
+	if f.MemberID != "" && e.MemberID != f.MemberID {
+		return false
+	}
+	if uq := strings.TrimSpace(f.Username); uq != "" || len(f.Usernames) > 0 {
+		matched := false
+		if uq != "" && strings.Contains(strings.ToLower(e.Username), strings.ToLower(uq)) {
+			matched = true
+		}
+		if !matched && len(f.Usernames) > 0 {
+			for _, name := range f.Usernames {
+				if strings.EqualFold(e.Username, name) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if f.Verb != "" && e.Verb != f.Verb {
+		return false
+	}
+	if len(f.Verbs) > 0 {
+		matchedVerb := false
+		for _, v := range f.Verbs {
+			if e.Verb == v {
+				matchedVerb = true
+				break
+			}
+		}
+		if !matchedVerb {
+			return false
+		}
+	}
+	if !matchesAuditSource(f.Source, e.Source) {
+		return false
+	}
+	if f.OnlyExec && !e.IsExec {
+		return false
+	}
+	return true
+}
+
 // Audits
 func (m *MemoryStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error {
 	m.mu.Lock()
@@ -886,6 +1200,7 @@ func (m *MemoryStore) RecordAuditEvent(ctx context.Context, e *AuditEvent) error
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
+	SanitizeAuditEvent(e)
 	e.ID = m.auditSeq.Add(1)
 	cp := *e
 	m.audits = append([]*AuditEvent{&cp}, m.audits...)
@@ -901,6 +1216,20 @@ func (m *MemoryStore) ListAuditEvents(ctx context.Context, f AuditFilter) ([]*Au
 	copy(snapshot, m.audits)
 	m.mu.RUnlock()
 	return filterAudits(snapshot, f), nil
+}
+
+func (m *MemoryStore) CountAuditEvents(ctx context.Context, f AuditFilter) (int, error) {
+	m.mu.RLock()
+	snapshot := make([]*AuditEvent, len(m.audits))
+	copy(snapshot, m.audits)
+	m.mu.RUnlock()
+	n := 0
+	for _, e := range snapshot {
+		if matchAuditEvent(e, f) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // Plugins
@@ -1060,8 +1389,16 @@ func (m *MemoryStore) ListReleaseTracks(ctx context.Context, teamID string) ([]*
 		cp := *tr
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
 	return out, nil
+}
+
+func (m *MemoryStore) ListReleaseTracksPage(ctx context.Context, teamID string, limit, offset int) ([]*ReleaseTrack, int, error) {
+	all, err := m.ListReleaseTracks(ctx, teamID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
 }
 
 func (m *MemoryStore) DeleteReleaseTrack(ctx context.Context, id string) error {
@@ -1122,6 +1459,34 @@ func (m *MemoryStore) ListAppReleases(ctx context.Context, trackID string) ([]*A
 	out := make([]*AppRelease, 0)
 	for _, rel := range m.appReleases {
 		if trackID != "" && rel.TrackID != trackID {
+			continue
+		}
+		cp := *rel
+		cp.ManifestYAML = ""
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
+	return out, nil
+}
+
+func (m *MemoryStore) ListAppReleasesByTrackIDs(ctx context.Context, trackIDs []string) ([]*AppRelease, error) {
+	if len(trackIDs) == 0 {
+		return []*AppRelease{}, nil
+	}
+	want := make(map[string]bool, len(trackIDs))
+	for _, tid := range trackIDs {
+		if tid != "" {
+			want[tid] = true
+		}
+	}
+	if len(want) == 0 {
+		return []*AppRelease{}, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*AppRelease, 0)
+	for _, rel := range m.appReleases {
+		if !want[rel.TrackID] {
 			continue
 		}
 		cp := *rel
@@ -1190,12 +1555,25 @@ func (m *MemoryStore) DeleteSpaceTemplate(ctx context.Context, id string) error 
 	return nil
 }
 
+func cloneTeamInvite(inv *TeamInvite) *TeamInvite {
+	if inv == nil {
+		return nil
+	}
+	cp := *inv
+	if len(inv.SpaceIDs) > 0 {
+		cp.SpaceIDs = append([]string(nil), inv.SpaceIDs...)
+	}
+	if len(inv.SpaceNames) > 0 {
+		cp.SpaceNames = append([]string(nil), inv.SpaceNames...)
+	}
+	return &cp
+}
+
 func (m *MemoryStore) CreateTeamInvite(ctx context.Context, inv *TeamInvite) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inv.CreatedAt = time.Now().UTC()
-	cp := *inv
-	m.teamInvites[inv.ID] = &cp
+	m.teamInvites[inv.ID] = cloneTeamInvite(inv)
 	return nil
 }
 
@@ -1205,8 +1583,7 @@ func (m *MemoryStore) UpdateTeamInvite(ctx context.Context, inv *TeamInvite) err
 	if _, ok := m.teamInvites[inv.ID]; !ok {
 		return ErrNotFound
 	}
-	cp := *inv
-	m.teamInvites[inv.ID] = &cp
+	m.teamInvites[inv.ID] = cloneTeamInvite(inv)
 	return nil
 }
 
@@ -1215,8 +1592,7 @@ func (m *MemoryStore) GetTeamInviteByCode(ctx context.Context, code string) (*Te
 	defer m.mu.RUnlock()
 	for _, inv := range m.teamInvites {
 		if inv.Code == code {
-			cp := *inv
-			return &cp, nil
+			return cloneTeamInvite(inv), nil
 		}
 	}
 	return nil, ErrNotFound
@@ -1230,11 +1606,18 @@ func (m *MemoryStore) ListTeamInvites(ctx context.Context, teamID string) ([]*Te
 		if teamID != "" && inv.TeamID != teamID {
 			continue
 		}
-		cp := *inv
-		out = append(out, &cp)
+		out = append(out, cloneTeamInvite(inv))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return createdDescLess(out[i].CreatedAt, out[i].ID, out[j].CreatedAt, out[j].ID) })
 	return out, nil
+}
+
+func (m *MemoryStore) ListTeamInvitesPage(ctx context.Context, teamID string, limit, offset int) ([]*TeamInvite, int, error) {
+	all, err := m.ListTeamInvites(ctx, teamID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slicePage(all, limit, offset), len(all), nil
 }
 
 func (m *MemoryStore) DeleteTeamInvite(ctx context.Context, id string) error {
@@ -1278,4 +1661,214 @@ func (m *MemoryStore) SaveSetting(ctx context.Context, key, value string) error 
 	defer m.mu.Unlock()
 	m.settings[key] = value
 	return nil
+}
+
+// --- Team AI Kit: Skills, MCP Servers & Team Bindings ---
+
+func cloneAISkill(sk *AISkill) *AISkill {
+	cp := *sk
+	if sk.Tags != nil {
+		cp.Tags = append([]string(nil), sk.Tags...)
+	}
+	return &cp
+}
+
+func cloneAIMCPServer(srv *AIMCPServer) *AIMCPServer {
+	cp := *srv
+	if srv.Args != nil {
+		cp.Args = append([]string(nil), srv.Args...)
+	}
+	if srv.EnvKeys != nil {
+		cp.EnvKeys = append([]EnvKeySpec(nil), srv.EnvKeys...)
+	}
+	if srv.HeadersTemplate != nil {
+		cp.HeadersTemplate = make(map[string]string, len(srv.HeadersTemplate))
+		for k, v := range srv.HeadersTemplate {
+			cp.HeadersTemplate[k] = v
+		}
+	}
+	return &cp
+}
+
+func cloneTeamAIKitConfig(cfg *TeamAIKitConfig) *TeamAIKitConfig {
+	cp := *cfg
+	if cfg.SkillIDs != nil {
+		cp.SkillIDs = append([]string(nil), cfg.SkillIDs...)
+	}
+	if cfg.MCPIDs != nil {
+		cp.MCPIDs = append([]string(nil), cfg.MCPIDs...)
+	}
+	return &cp
+}
+
+func (m *MemoryStore) CreateAISkill(ctx context.Context, sk *AISkill) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.aiSkills[sk.ID]; exists {
+		return ErrConflict
+	}
+	for _, ex := range m.aiSkills {
+		if ex.Scope == sk.Scope && ex.TeamID == sk.TeamID && ex.Slug == sk.Slug {
+			return ErrConflict
+		}
+	}
+	now := time.Now().UTC()
+	if sk.CreatedAt.IsZero() {
+		sk.CreatedAt = now
+	}
+	sk.UpdatedAt = now
+	m.aiSkills[sk.ID] = cloneAISkill(sk)
+	return nil
+}
+
+func (m *MemoryStore) UpdateAISkill(ctx context.Context, sk *AISkill) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.aiSkills[sk.ID]; !ok {
+		return ErrNotFound
+	}
+	for _, ex := range m.aiSkills {
+		if ex.ID != sk.ID && ex.Scope == sk.Scope && ex.TeamID == sk.TeamID && ex.Slug == sk.Slug {
+			return ErrConflict
+		}
+	}
+	sk.UpdatedAt = time.Now().UTC()
+	m.aiSkills[sk.ID] = cloneAISkill(sk)
+	return nil
+}
+
+func (m *MemoryStore) GetAISkill(ctx context.Context, id string) (*AISkill, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sk, ok := m.aiSkills[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneAISkill(sk), nil
+}
+
+func (m *MemoryStore) ListAISkills(ctx context.Context) ([]*AISkill, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*AISkill, 0, len(m.aiSkills))
+	for _, sk := range m.aiSkills {
+		out = append(out, cloneAISkill(sk))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].Slug < out[j].Slug
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteAISkill(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.aiSkills[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.aiSkills, id)
+	return nil
+}
+
+func (m *MemoryStore) CreateAIMCPServer(ctx context.Context, srv *AIMCPServer) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.aiMCPs[srv.ID]; exists {
+		return ErrConflict
+	}
+	for _, ex := range m.aiMCPs {
+		if ex.Scope == srv.Scope && ex.TeamID == srv.TeamID && ex.Slug == srv.Slug {
+			return ErrConflict
+		}
+	}
+	now := time.Now().UTC()
+	if srv.CreatedAt.IsZero() {
+		srv.CreatedAt = now
+	}
+	srv.UpdatedAt = now
+	m.aiMCPs[srv.ID] = cloneAIMCPServer(srv)
+	return nil
+}
+
+func (m *MemoryStore) UpdateAIMCPServer(ctx context.Context, srv *AIMCPServer) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.aiMCPs[srv.ID]; !ok {
+		return ErrNotFound
+	}
+	for _, ex := range m.aiMCPs {
+		if ex.ID != srv.ID && ex.Scope == srv.Scope && ex.TeamID == srv.TeamID && ex.Slug == srv.Slug {
+			return ErrConflict
+		}
+	}
+	srv.UpdatedAt = time.Now().UTC()
+	m.aiMCPs[srv.ID] = cloneAIMCPServer(srv)
+	return nil
+}
+
+func (m *MemoryStore) GetAIMCPServer(ctx context.Context, id string) (*AIMCPServer, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	srv, ok := m.aiMCPs[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneAIMCPServer(srv), nil
+}
+
+func (m *MemoryStore) ListAIMCPServers(ctx context.Context) ([]*AIMCPServer, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*AIMCPServer, 0, len(m.aiMCPs))
+	for _, srv := range m.aiMCPs {
+		out = append(out, cloneAIMCPServer(srv))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].Slug < out[j].Slug
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) DeleteAIMCPServer(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.aiMCPs[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.aiMCPs, id)
+	return nil
+}
+
+func (m *MemoryStore) GetTeamAIKitConfig(ctx context.Context, teamID string) (*TeamAIKitConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cfg, ok := m.teamAIKits[teamID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneTeamAIKitConfig(cfg), nil
+}
+
+func (m *MemoryStore) SaveTeamAIKitConfig(ctx context.Context, cfg *TeamAIKitConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg.UpdatedAt = time.Now().UTC()
+	m.teamAIKits[cfg.TeamID] = cloneTeamAIKitConfig(cfg)
+	return nil
+}
+
+func (m *MemoryStore) ListTeamAIKitConfigs(ctx context.Context) ([]*TeamAIKitConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*TeamAIKitConfig, 0, len(m.teamAIKits))
+	for _, cfg := range m.teamAIKits {
+		out = append(out, cloneTeamAIKitConfig(cfg))
+	}
+	return out, nil
 }

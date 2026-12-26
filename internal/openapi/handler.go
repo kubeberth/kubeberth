@@ -62,6 +62,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Post("/builds", h.handleCreateBuild)
 	r.Get("/builds/{id}", h.handleGetBuild)
 	r.Get("/readiness", h.handleGetReadiness)
+	r.Get("/ai-kit", h.handleGetAIKit)
 	return r
 }
 
@@ -199,6 +200,7 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 	if tc.Team != nil && tc.Team.Name != "" {
 		teamName = tc.Team.Name
 	}
+	kit := ResolveTeamAIKit(r.Context(), h.store, tc.Space.TeamID, teamName)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"space": map[string]any{
@@ -247,6 +249,36 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 			"routes":  routes,
 		},
 		"pluginTools": pluginTools,
+		"aiKit":       kit.Summary(),
+	})
+}
+
+// handleGetAIKit serves the team's credential-free AI Kit (Skills + MCP templates + sync archive)
+// over Bearer token authentication so developers can run `kubeberth sync` without rotating tokens.
+func (h *Handler) handleGetAIKit(w http.ResponseWriter, r *http.Request) {
+	tc := getTokenCtx(r)
+	teamName := tc.Space.TeamName
+	if tc.Team != nil && tc.Team.Name != "" {
+		teamName = tc.Team.Name
+	}
+	kit := ResolveTeamAIKit(r.Context(), h.store, tc.Space.TeamID, teamName)
+	baseURL := h.resolveBaseURL(r)
+	syncB64, err := BuildTeamRulesSyncB64(baseURL, kit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to assemble AI kit archive"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"teamId":             kit.TeamID,
+		"teamName":           kit.TeamName,
+		"kitHash":            kit.KitHash,
+		"includeBuiltinMcp":  kit.IncludeBuiltinMCP,
+		"customInstructions": kit.CustomInstructions,
+		"skills":             kit.Skills,
+		"mcps":               kit.MCPs,
+		"summary":            kit.Summary(),
+		"mcpTemplateJson":    RenderMCPTemplateJSON(baseURL, kit),
+		"syncPackB64":        syncB64,
 	})
 }
 

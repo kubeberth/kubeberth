@@ -16,7 +16,8 @@ func GrantMemberActive(ctx context.Context, repo Repository, token *KubeconfigTo
 	}
 	member, err := repo.GetMemberByID(ctx, token.MemberID)
 	return err == nil && member != nil && member.ID == token.MemberID && !member.Disabled &&
-		member.TeamID == token.TeamID && (token.Username == "" || member.Username == token.Username)
+		(member.Role == "admin" || member.Role == "ops" || member.HasTeam(token.TeamID)) &&
+		(token.Username == "" || member.Username == token.Username)
 }
 
 // The grant identity and permissions must stay the same across rotation.

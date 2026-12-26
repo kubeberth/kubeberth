@@ -12,8 +12,8 @@ KubeBerth 采用**「产品底座与插件生态完全解耦」**的架构：
 | 类型 | 适用场景 | 打包形式 | 在 KubeBerth 中的入口 |
 |---|---|---|---|
 | **内置集群组件** | Envoy Gateway、Zot 等基础组件 | `go:embed` 随二进制内置离线包（0 外部下载超时） | 集群管理 → 集群组件 |
-| **标准应用** | MySQL、Redis、企业内部业务服务 | 标准 Helm Chart (`.tgz`) | 应用市场 → 发现 / 我的应用 |
-| **平台扩展插件** | 流水线、数据库控制台、日志/诊断工具 | 标准 Helm Chart + `kubeberth.yaml` | 应用市场安装后自动挂载到**侧边栏**或**项目空间标签页** |
+| **标准应用** | MySQL、Redis、企业内部业务服务 | 标准 Helm Chart (`.tgz`) | 平台设置 → 扩展（发现 / 已安装） |
+| **平台扩展插件** | 流水线、数据库控制台、日志/诊断工具 | 标准 Helm Chart + `kubeberth.yaml` | 在「平台设置 → 扩展」安装后自动挂载到**侧边栏**或**项目空间标签页** |
 
 ---
 
@@ -84,9 +84,8 @@ spec:
 # 1. 打包为标准 Helm Chart
 helm package ./examples/plugins/hello-extension
 
-# 2. 打开 KubeBerth → 应用市场
-#    - 个人开发者可在「发布管理」顶部勾选「个人 / 单管理员直发模式」
-#    - 点击「上传 / 制作应用」上传 hello-extension-0.1.0.tgz
+# 2. 打开 KubeBerth → 平台设置 → 扩展
+#    - 点击右上角「更多 → 上传离线包 (.tgz)」上传 hello-extension-0.1.0.tgz
 #    - 上架后点击「安装到空间」，勾选「立即启用插件扩展页面」
 #    - 左侧导航与项目空间工作台即刻出现插件页面！
 ```
@@ -104,7 +103,7 @@ helm package ./my-plugin -d docs/charts
 helm repo index docs/charts --url https://<your-name>.github.io/<your-repo>/charts
 
 # 2. 推送到 GitHub Pages 后，用户只需在 KubeBerth：
-#    「应用市场 → 外部源 → 添加第三方源」填入：
+#    「平台设置 → 扩展 → 更多 → 插件源」添加第三方 Helm 源：
 #    https://<your-name>.github.io/<your-repo>/charts
 #    即可自动拉取目录、核对 SHA-256 并一键导入安装！
 ```

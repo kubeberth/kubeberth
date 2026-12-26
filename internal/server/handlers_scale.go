@@ -35,7 +35,7 @@ func isGlobalAdmin(id *ext.Identity) bool {
 }
 
 func isTeamLead(id *ext.Identity) bool {
-	return id != nil && id.Role == "lead"
+	return id != nil && id.HasAnyLeadRole()
 }
 
 // --- 1. First-Boot Admin Registration (Zero Auto-Generated Random Password) ---
@@ -537,14 +537,36 @@ func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPo
 
 func (s *Server) handleListSpaceTemplates(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	teamID := r.URL.Query().Get("teamId")
-	if isTeamLead(me) {
-		teamID = me.TeamID
+	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
+	if isTeamLead(me) && teamID != "" && !me.IsLeadOf(teamID) {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []*store.SpaceTemplate{}})
+		return
+	}
+	if !isAdminOrOps(me) && teamID != "" && (me == nil || !me.HasTeam(teamID)) {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []*store.SpaceTemplate{}})
+		return
 	}
 	items, err := s.store.ListSpaceTemplates(r.Context(), teamID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if isTeamLead(me) {
+		scoped := make([]*store.SpaceTemplate, 0, len(items))
+		for _, tpl := range items {
+			if tpl.TeamID == "" || me.IsLeadOf(tpl.TeamID) {
+				scoped = append(scoped, tpl)
+			}
+		}
+		items = scoped
+	} else if !isGlobalAdmin(me) {
+		scoped := make([]*store.SpaceTemplate, 0, len(items))
+		for _, tpl := range items {
+			if tpl.TeamID == "" || (me != nil && me.HasTeam(tpl.TeamID)) {
+				scoped = append(scoped, tpl)
+			}
+		}
+		items = scoped
 	}
 	clusters, _ := s.store.ListClusters(r.Context())
 	cNames := map[string]string{}
@@ -590,7 +612,18 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if isTeamLead(me) {
-		req.TeamID = me.TeamID
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeErr(w, http.StatusForbidden, "team admin must manage at least one team")
+			return
+		}
+		req.TeamID = strings.TrimSpace(req.TeamID)
+		if req.TeamID == "" {
+			req.TeamID = managed[0]
+		} else if !me.IsLeadOf(req.TeamID) {
+			writeErr(w, http.StatusForbidden, "team admin may only create templates in teams they manage")
+			return
+		}
 	}
 	guardrails := store.DefaultSpaceGuardrails()
 	if req.Guardrails != nil {
@@ -653,6 +686,114 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, tpl)
 }
 
+func (s *Server) handleUpdateSpaceTemplate(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	tpl, err := s.store.GetSpaceTemplate(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "space template not found")
+		return
+	}
+	if isTeamLead(me) && !me.IsLeadOf(tpl.TeamID) {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var req struct {
+		Name               string                  `json:"name"`
+		Description        string                  `json:"description"`
+		ClusterID          string                  `json:"clusterId"`
+		TeamID             string                  `json:"teamId"`
+		RegistryID         string                  `json:"registryId"`
+		Quota              store.ResourceQuotaSpec `json:"quota"`
+		Guardrails         *store.SpaceGuardrails  `json:"guardrails"`
+		TTLDays            int                     `json:"ttlDays"`
+		MaxActivePerMember int                     `json:"maxActivePerMember"`
+		DefaultPreset      string                  `json:"defaultPreset"`
+		DefaultTokenDays   int                     `json:"defaultTokenDays"`
+		AutoSleepSchedule  string                  `json:"autoSleepSchedule"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || strings.TrimSpace(req.ClusterID) == "" {
+		writeErr(w, http.StatusBadRequest, "name and clusterId are required")
+		return
+	}
+	nextTeamID := strings.TrimSpace(req.TeamID)
+	if isTeamLead(me) {
+		if nextTeamID == "" {
+			nextTeamID = tpl.TeamID
+		}
+		if !me.IsLeadOf(nextTeamID) {
+			writeErr(w, http.StatusForbidden, "team admin may only update templates in teams they manage")
+			return
+		}
+	}
+	guardrails := tpl.Guardrails
+	if req.Guardrails != nil {
+		guardrails = *req.Guardrails
+	}
+	if err := validateWorkloadGuardrails(guardrails); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	guardrails.EgressPolicyStatus = ""
+	if req.Quota.CPULimit == "" {
+		req.Quota.CPULimit = "2"
+	}
+	if req.Quota.MemoryLimit == "" {
+		req.Quota.MemoryLimit = "4Gi"
+	}
+	if req.Quota.StorageLimit == "" {
+		req.Quota.StorageLimit = "20Gi"
+	}
+	if req.Quota.MaxPods <= 0 {
+		req.Quota.MaxPods = 20
+	}
+	if req.TTLDays <= 0 {
+		req.TTLDays = 14
+	}
+	if req.MaxActivePerMember <= 0 {
+		req.MaxActivePerMember = 2
+	}
+	if req.DefaultPreset == "" {
+		req.DefaultPreset = "deploy"
+	}
+	if req.DefaultTokenDays <= 0 {
+		req.DefaultTokenDays = 30
+	}
+	sched := strings.TrimSpace(req.AutoSleepSchedule)
+	if sched != "" && !validHHMM(sched) {
+		writeErr(w, http.StatusBadRequest, "autoSleepSchedule must be in HH:MM 24-hour format (e.g. 22:00)")
+		return
+	}
+
+	tpl.Name = req.Name
+	tpl.Description = strings.TrimSpace(req.Description)
+	tpl.ClusterID = strings.TrimSpace(req.ClusterID)
+	tpl.TeamID = nextTeamID
+	tpl.RegistryID = strings.TrimSpace(req.RegistryID)
+	tpl.Quota = req.Quota
+	tpl.Guardrails = guardrails
+	tpl.TTLDays = req.TTLDays
+	tpl.MaxActivePerMember = req.MaxActivePerMember
+	tpl.DefaultPreset = req.DefaultPreset
+	tpl.DefaultTokenDays = req.DefaultTokenDays
+	tpl.AutoSleepSchedule = sched
+
+	if err := s.store.UpdateSpaceTemplate(r.Context(), tpl); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tpl)
+}
+
 func (s *Server) handleDeleteSpaceTemplate(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
 	if !isAdminOrOps(me) {
@@ -665,7 +806,7 @@ func (s *Server) handleDeleteSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "space template not found")
 		return
 	}
-	if isTeamLead(me) && tpl.TeamID != me.TeamID {
+	if isTeamLead(me) && !me.IsLeadOf(tpl.TeamID) {
 		writeErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -684,34 +825,120 @@ func (s *Server) handleListTeamInvites(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
 		return
 	}
-	teamID := r.URL.Query().Get("teamId")
+	lp := parseListPage(r, maxOptionalPageLimit)
+	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
+	canSQLPage := lp.active && lp.query == ""
 	if isTeamLead(me) {
-		teamID = me.TeamID
-	}
-	items, err := s.store.ListTeamInvites(r.Context(), teamID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+		if teamID != "" && !me.IsLeadOf(teamID) {
+			writeListResponse(w, []any{}, lp)
+			return
+		}
+		if teamID == "" {
+			if managed := me.ManagedTeamIDs(); len(managed) == 1 {
+				teamID = managed[0]
+			} else {
+				canSQLPage = false
+			}
+		}
 	}
 	teams, _ := s.store.ListTeams(r.Context())
 	tNames := map[string]string{}
 	for _, t := range teams {
 		tNames[t.ID] = t.Name
 	}
+	var (
+		pageItems []*store.TeamInvite
+		total     int
+		hasMore   bool
+		err       error
+	)
+	if canSQLPage {
+		pageItems, total, err = s.store.ListTeamInvitesPage(r.Context(), teamID, lp.limit, lp.offset)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		hasMore = safeHasMore(lp.offset, len(pageItems), total)
+	} else {
+		items, listErr := s.store.ListTeamInvites(r.Context(), teamID)
+		if listErr != nil {
+			writeErr(w, http.StatusInternalServerError, listErr.Error())
+			return
+		}
+		if isTeamLead(me) {
+			scoped := make([]*store.TeamInvite, 0, len(items))
+			for _, inv := range items {
+				if me.IsLeadOf(inv.TeamID) {
+					scoped = append(scoped, inv)
+				}
+			}
+			items = scoped
+		}
+		if lp.query != "" {
+			matched := make([]*store.TeamInvite, 0, len(items))
+			for _, inv := range items {
+				if matchesAnyFold(lp.query, inv.Code, inv.Role, inv.CreatedBy, tNames[inv.TeamID]) {
+					matched = append(matched, inv)
+				}
+			}
+			items = matched
+		}
+		pageItems, total, hasMore = paginateSlice(items, lp)
+	}
+	needSpaces := false
+	for _, inv := range pageItems {
+		if len(inv.SpaceIDs) > 0 {
+			needSpaces = true
+			break
+		}
+	}
+	sNames := map[string]string{}
+	if needSpaces {
+		spaces, _ := s.store.ListSpaces(r.Context(), "", teamID)
+		for _, sp := range spaces {
+			sNames[sp.ID] = sp.Name
+		}
+	}
 	pub := s.resolvePublicURL(r)
 	type invView struct {
 		*store.TeamInvite
 		PortalURL string `json:"portalUrl"`
 	}
-	out := make([]invView, 0, len(items))
-	for _, inv := range items {
+	out := make([]invView, 0, len(pageItems))
+	for _, inv := range pageItems {
 		inv.TeamName = tNames[inv.TeamID]
+		if len(inv.SpaceIDs) > 0 {
+			names := make([]string, 0, len(inv.SpaceIDs))
+			for _, sid := range inv.SpaceIDs {
+				if n, ok := sNames[sid]; ok {
+					names = append(names, n)
+				}
+			}
+			inv.SpaceNames = names
+		}
 		out = append(out, invView{
 			TeamInvite: inv,
 			PortalURL:  fmt.Sprintf("%s/#/portal?invite=%s", pub, inv.Code),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	resp := map[string]any{"items": out, "total": total}
+	if lp.active {
+		resp["limit"] = lp.limit
+		resp["offset"] = lp.offset
+		resp["hasMore"] = hasMore
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func normalizeInviteGrantPreset(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "readonly", "read_only", "read":
+		return "readonly"
+	case "edit", "debug", "full":
+		return "edit"
+	default:
+		return "deploy"
+	}
 }
 
 func (s *Server) handleCreateTeamInvite(w http.ResponseWriter, r *http.Request) {
@@ -721,22 +948,37 @@ func (s *Server) handleCreateTeamInvite(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		TeamID        string `json:"teamId"`
-		Role          string `json:"role"` // dev | pm | qa
-		MaxUses       int    `json:"maxUses"`
-		ExpiresInDays int    `json:"expiresInDays"`
+		TeamID        string   `json:"teamId"`
+		Role          string   `json:"role"` // dev | pm | qa
+		SpaceIDs      []string `json:"spaceIds"`
+		GrantPreset   string   `json:"grantPreset"`
+		GrantTTLDays  *int     `json:"grantTtlDays"`
+		MaxUses       int      `json:"maxUses"`
+		ExpiresInDays int      `json:"expiresInDays"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	if isTeamLead(me) {
-		req.TeamID = me.TeamID
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeErr(w, http.StatusForbidden, "team admin must manage at least one team")
+			return
+		}
+		req.TeamID = strings.TrimSpace(req.TeamID)
+		if req.TeamID == "" {
+			req.TeamID = managed[0]
+		} else if !me.IsLeadOf(req.TeamID) {
+			writeErr(w, http.StatusForbidden, "team admin may only create invites for teams they manage")
+			return
+		}
 	}
 	if strings.TrimSpace(req.TeamID) == "" {
 		req.TeamID = "default"
 	}
-	if _, err := s.store.GetTeam(r.Context(), req.TeamID); err != nil {
+	tm, err := s.store.GetTeam(r.Context(), req.TeamID)
+	if err != nil {
 		writeErr(w, http.StatusNotFound, "team not found")
 		return
 	}
@@ -747,19 +989,67 @@ func (s *Server) handleCreateTeamInvite(w http.ResponseWriter, r *http.Request) 
 	if req.MaxUses <= 0 {
 		req.MaxUses = 50
 	}
+
+	// Validate optional bound non-production project spaces (all must belong to this team)
+	cleanSpaceIDs := make([]string, 0, len(req.SpaceIDs))
+	cleanSpaceNames := make([]string, 0, len(req.SpaceIDs))
+	seenSpace := map[string]bool{}
+	for _, rawSID := range req.SpaceIDs {
+		sid := strings.TrimSpace(rawSID)
+		if sid == "" || seenSpace[sid] {
+			continue
+		}
+		seenSpace[sid] = true
+		sp, err := s.store.GetSpace(r.Context(), sid)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, fmt.Sprintf("space not found: %s", sid))
+			return
+		}
+		if sp.TeamID != req.TeamID {
+			writeErr(w, http.StatusForbidden, fmt.Sprintf("space %q does not belong to the selected team", sp.Name))
+			return
+		}
+		if store.ProductionEnv(sp.Environment) || store.ProductionEnv(sp.ClusterEnv) {
+			writeErr(w, http.StatusForbidden, fmt.Sprintf("production space %q cannot be auto-granted via invite link", sp.Name))
+			return
+		}
+		if cl, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil && store.ProductionEnv(cl.Env) {
+			writeErr(w, http.StatusForbidden, fmt.Sprintf("space %q runs on a production cluster and cannot be auto-granted via invite link", sp.Name))
+			return
+		}
+		cleanSpaceIDs = append(cleanSpaceIDs, sp.ID)
+		cleanSpaceNames = append(cleanSpaceNames, sp.Name)
+	}
+
+	grantPreset := ""
+	grantTTLDays := 0
+	if len(cleanSpaceIDs) > 0 {
+		grantPreset = normalizeInviteGrantPreset(req.GrantPreset)
+		if req.GrantTTLDays == nil {
+			grantTTLDays = 30
+		} else if *req.GrantTTLDays > 0 {
+			grantTTLDays = *req.GrantTTLDays
+		}
+	}
+
 	var exp *time.Time
 	if req.ExpiresInDays > 0 {
 		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 		exp = &t
 	}
 	inv := &store.TeamInvite{
-		ID:        "inv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
-		Code:      "kb-inv-" + ext.RandomHex(6),
-		TeamID:    req.TeamID,
-		Role:      role,
-		MaxUses:   req.MaxUses,
-		ExpiresAt: exp,
-		CreatedBy: me.Username,
+		ID:           "inv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		Code:         "kb-inv-" + ext.RandomHex(6),
+		TeamID:       req.TeamID,
+		TeamName:     tm.Name,
+		Role:         role,
+		SpaceIDs:     cleanSpaceIDs,
+		SpaceNames:   cleanSpaceNames,
+		GrantPreset:  grantPreset,
+		GrantTTLDays: grantTTLDays,
+		MaxUses:      req.MaxUses,
+		ExpiresAt:    exp,
+		CreatedBy:    me.Username,
 	}
 	if err := s.store.CreateTeamInvite(r.Context(), inv); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -808,6 +1098,118 @@ func (s *Server) handleDeleteTeamInvite(w http.ResponseWriter, r *http.Request) 
 
 // --- 5. Employee Self-Service Portal (Zero Admin Clutter · 100-Person Scale) ---
 
+type inviteSpacePreview struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace"`
+	Environment string `json:"environment"`
+	ClusterName string `json:"clusterName,omitempty"`
+}
+
+func (s *Server) resolveInviteSpaces(ctx context.Context, inv *store.TeamInvite) []inviteSpacePreview {
+	out := make([]inviteSpacePreview, 0, len(inv.SpaceIDs))
+	if len(inv.SpaceIDs) == 0 {
+		return out
+	}
+	clusters, _ := s.store.ListClusters(ctx)
+	cNames := map[string]string{}
+	cEnvs := map[string]string{}
+	for _, c := range clusters {
+		cNames[c.ID] = c.Name
+		cEnvs[c.ID] = c.Env
+	}
+	for _, sid := range inv.SpaceIDs {
+		sp, err := s.store.GetSpace(ctx, sid)
+		if err != nil || sp == nil || sp.TeamID != inv.TeamID {
+			continue
+		}
+		if store.ProductionEnv(sp.Environment) || store.ProductionEnv(sp.ClusterEnv) || store.ProductionEnv(cEnvs[sp.ClusterID]) {
+			continue
+		}
+		env := sp.Environment
+		if env == "" {
+			env = sp.ClusterEnv
+		}
+		if env == "" {
+			env = cEnvs[sp.ClusterID]
+		}
+		out = append(out, inviteSpacePreview{
+			ID:          sp.ID,
+			Name:        sp.Name,
+			Namespace:   sp.Namespace,
+			Environment: env,
+			ClusterName: cNames[sp.ClusterID],
+		})
+	}
+	return out
+}
+
+func (s *Server) issueInviteSpacesForMember(r *http.Request, member *store.Member, inv *store.TeamInvite) ([]map[string]any, []string, []string) {
+	issuedPacks := make([]map[string]any, 0)
+	skippedSpaces := make([]string, 0)
+	warnings := make([]string, 0)
+	if inv == nil || len(inv.SpaceIDs) == 0 || member == nil {
+		return issuedPacks, skippedSpaces, warnings
+	}
+
+	ctx := r.Context()
+	team, _ := s.store.GetTeam(ctx, inv.TeamID)
+	existingTokens, _ := s.store.ListKubeconfigTokens(ctx, member.ID, "")
+	now := time.Now()
+	activeSpaceIDs := map[string]bool{}
+	for _, tk := range existingTokens {
+		if tk != nil && !tk.Revoked && !tk.ExpiredAt(now) && tk.SpaceID != "" {
+			activeSpaceIDs[tk.SpaceID] = true
+		}
+	}
+
+	perms := store.PermissionsFromPreset(normalizeInviteGrantPreset(inv.GrantPreset))
+	for _, sid := range inv.SpaceIDs {
+		sp, err := s.store.GetSpace(ctx, sid)
+		if err != nil || sp == nil {
+			warnings = append(warnings, fmt.Sprintf("space %s no longer exists", sid))
+			continue
+		}
+		if sp.TeamID != inv.TeamID {
+			warnings = append(warnings, fmt.Sprintf("space %s is not in this team", sp.Name))
+			continue
+		}
+		if store.ProductionEnv(sp.Environment) || store.ProductionEnv(sp.ClusterEnv) {
+			warnings = append(warnings, fmt.Sprintf("space %s is production and cannot be auto-granted", sp.Name))
+			continue
+		}
+		if activeSpaceIDs[sp.ID] {
+			skippedSpaces = append(skippedSpaces, sp.Name)
+			continue
+		}
+		cluster, err := s.store.GetCluster(ctx, sp.ClusterID)
+		if err != nil || cluster == nil {
+			warnings = append(warnings, fmt.Sprintf("cluster for space %s not found", sp.Name))
+			continue
+		}
+		if store.ProductionEnv(cluster.Env) {
+			warnings = append(warnings, fmt.Sprintf("space %s runs on a production cluster", sp.Name))
+			continue
+		}
+		if err := s.k8sMgr.EnsureSpaceNamespace(ctx, cluster, sp); err != nil {
+			warnings = append(warnings, fmt.Sprintf("could not prepare namespace for %s: %v", sp.Name, err))
+			continue
+		}
+		tokName := k8s.SanitizeName("invite-" + sp.Namespace)
+		if tokName == "" {
+			tokName = fmt.Sprintf("invite-%s", time.Now().Format("0102-1504"))
+		}
+		pack, err := s.issueAccessPackForMember(r, member, team, cluster, sp, perms, tokName, inv.GrantTTLDays, nil)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("could not issue access pack for %s: %v", sp.Name, err))
+			continue
+		}
+		issuedPacks = append(issuedPacks, pack)
+		activeSpaceIDs[sp.ID] = true
+	}
+	return issuedPacks, skippedSpaces, warnings
+}
+
 func (s *Server) handlePortalPreviewInvite(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(chi.URLParam(r, "code"))
 	inv, err := s.store.GetTeamInviteByCode(r.Context(), code)
@@ -823,6 +1225,9 @@ func (s *Server) handlePortalPreviewInvite(w http.ResponseWriter, r *http.Reques
 		teamName = team.Name
 	}
 	tpls, _ := s.store.ListSpaceTemplates(r.Context(), inv.TeamID)
+	boundSpaces := s.resolveInviteSpaces(r.Context(), inv)
+	kit := openapi.ResolveTeamAIKit(r.Context(), s.store, inv.TeamID, teamName)
+	kitSummary := kit.Summary()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":          inv.Code,
 		"teamId":        inv.TeamID,
@@ -832,6 +1237,11 @@ func (s *Server) handlePortalPreviewInvite(w http.ResponseWriter, r *http.Reques
 		"expired":       expired,
 		"exhausted":     exhausted,
 		"templateCount": len(tpls),
+		"spaces":        boundSpaces,
+		"grantPreset":   inv.GrantPreset,
+		"grantTtlDays":  inv.GrantTTLDays,
+		"skillCount":    kitSummary.SkillCount,
+		"mcpCount":      kitSummary.MCPCount,
 	})
 }
 
@@ -867,6 +1277,7 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var member *store.Member
+	consumed := false
 	if existing, err := s.store.GetMemberByUsername(r.Context(), username); err == nil {
 		if existing.Disabled {
 			writeErr(w, http.StatusForbidden, "this member account has been disabled/offboarded")
@@ -874,10 +1285,6 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 		}
 		if !existing.CanLogin {
 			writeErr(w, http.StatusForbidden, "login is disabled for this account; contact your team administrator")
-			return
-		}
-		if existing.TeamID != inv.TeamID {
-			writeErr(w, http.StatusConflict, "username already belongs to another team; sign in on the login page")
 			return
 		}
 		if existing.PasswordHash == "" {
@@ -891,6 +1298,15 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 		if err := bcrypt.CompareHashAndPassword([]byte(existing.PasswordHash), []byte(req.Password)); err != nil {
 			writeErr(w, http.StatusUnauthorized, "username already exists with a different password")
 			return
+		}
+		existing.NormalizeMemberships()
+		if existing.Role != "admin" && existing.Role != "ops" && !existing.HasTeam(inv.TeamID) {
+			existing.Memberships = append(existing.Memberships, store.TeamMembership{TeamID: inv.TeamID, Role: inv.Role})
+			if err := s.store.UpdateMember(r.Context(), existing); err != nil {
+				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("add team membership failed: %v", err))
+				return
+			}
+			consumed = true
 		}
 		member = existing
 	} else {
@@ -923,6 +1339,12 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, fmt.Sprintf("join team failed: %v", err))
 			return
 		}
+		consumed = true
+	}
+
+	// Auto-issue real-name AI Access Packs for any bound non-production project spaces
+	issuedPacks, skippedSpaces, warnings := s.issueInviteSpacesForMember(r, member, inv)
+	if consumed || len(issuedPacks) > 0 {
 		inv.UsedCount++
 		_ = s.store.UpdateTeamInvite(r.Context(), inv)
 	}
@@ -941,7 +1363,11 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   7 * 24 * 3600,
 	})
-	team, _ := s.store.GetTeam(r.Context(), member.TeamID)
+	member.NormalizeMemberships()
+	team, _ := s.store.GetTeam(r.Context(), inv.TeamID)
+	if team == nil {
+		team, _ = s.store.GetTeam(r.Context(), member.TeamID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": rawSess,
 		"user": &ext.Identity{
@@ -950,15 +1376,118 @@ func (s *Server) handlePortalJoin(w http.ResponseWriter, r *http.Request) {
 			DisplayName: member.DisplayName,
 			TeamID:      member.TeamID,
 			Role:        member.Role,
+			Memberships: member.Memberships,
 		},
-		"team": team,
+		"team":          team,
+		"issuedPacks":   issuedPacks,
+		"skippedSpaces": skippedSpaces,
+		"warnings":      warnings,
+	})
+}
+
+// handlePortalAcceptInvite lets an already signed-in member accept a team/project invite link
+// to join an additional team and/or claim real-name AI Access Packs for newly bound spaces.
+func (s *Server) handlePortalAcceptInvite(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if me == nil || me.UserID == "" {
+		writeErr(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req struct {
+		InviteCode string `json:"inviteCode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	code := strings.TrimSpace(req.InviteCode)
+	if code == "" {
+		writeErr(w, http.StatusBadRequest, "inviteCode is required")
+		return
+	}
+	inv, err := s.store.GetTeamInviteByCode(r.Context(), code)
+	if err != nil || inv.Revoked {
+		writeErr(w, http.StatusNotFound, "invite code is invalid or revoked")
+		return
+	}
+	if inv.ExpiresAt != nil && time.Now().UTC().After(*inv.ExpiresAt) {
+		writeErr(w, http.StatusGone, "invite code has expired")
+		return
+	}
+	if inv.MaxUses > 0 && inv.UsedCount >= inv.MaxUses {
+		writeErr(w, http.StatusGone, "invite code has reached its usage limit")
+		return
+	}
+
+	member, err := s.store.GetMemberByID(r.Context(), me.UserID)
+	if err != nil || member == nil {
+		writeErr(w, http.StatusNotFound, "member account not found")
+		return
+	}
+	if member.Disabled {
+		writeErr(w, http.StatusForbidden, "this member account has been disabled/offboarded")
+		return
+	}
+
+	member.NormalizeMemberships()
+	addedTeam := false
+	if member.Role != "admin" && member.Role != "ops" && !member.HasTeam(inv.TeamID) {
+		member.Memberships = append(member.Memberships, store.TeamMembership{TeamID: inv.TeamID, Role: inv.Role})
+		if err := s.store.UpdateMember(r.Context(), member); err != nil {
+			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("add team membership failed: %v", err))
+			return
+		}
+		addedTeam = true
+	}
+
+	issuedPacks, skippedSpaces, warnings := s.issueInviteSpacesForMember(r, member, inv)
+	if addedTeam || len(issuedPacks) > 0 {
+		inv.UsedCount++
+		_ = s.store.UpdateTeamInvite(r.Context(), inv)
+	}
+
+	member.NormalizeMemberships()
+	team, _ := s.store.GetTeam(r.Context(), inv.TeamID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"addedTeam": addedTeam,
+		"team":      team,
+		"user": &ext.Identity{
+			UserID:      member.ID,
+			Username:    member.Username,
+			DisplayName: member.DisplayName,
+			TeamID:      member.TeamID,
+			Role:        member.Role,
+			Memberships: member.Memberships,
+		},
+		"issuedPacks":   issuedPacks,
+		"skippedSpaces": skippedSpaces,
+		"warnings":      warnings,
 	})
 }
 
 func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	team, _ := s.store.GetTeam(r.Context(), me.TeamID)
-	tpls, _ := s.store.ListSpaceTemplates(r.Context(), me.TeamID)
+	allTeams, _ := s.store.ListTeams(r.Context())
+	teamByID := map[string]*store.Team{}
+	myTeams := make([]*store.Team, 0)
+	for _, tm := range allTeams {
+		teamByID[tm.ID] = tm
+		if isGlobalAdmin(me) || me.HasTeam(tm.ID) {
+			myTeams = append(myTeams, tm)
+		}
+	}
+	team := teamByID[me.TeamID]
+	if team == nil && len(myTeams) > 0 {
+		team = myTeams[0]
+	}
+
+	allTpls, _ := s.store.ListSpaceTemplates(r.Context(), "")
+	tpls := make([]*store.SpaceTemplate, 0)
+	for _, tpl := range allTpls {
+		if tpl.TeamID == "" || isGlobalAdmin(me) || me.HasTeam(tpl.TeamID) {
+			tpls = append(tpls, tpl)
+		}
+	}
 	clusters, _ := s.store.ListClusters(r.Context())
 	cNames := map[string]string{}
 	for _, c := range clusters {
@@ -972,34 +1501,60 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 	if myTokens == nil {
 		myTokens = []*store.KubeconfigToken{}
 	}
+	now := time.Now().UTC()
 	authorizedSpaces := map[string]bool{}
 	for _, tk := range myTokens {
-		if !tk.Revoked && tk.SpaceID != "" {
+		if !tk.Revoked && !tk.ExpiredAt(now) && tk.SpaceID != "" {
 			authorizedSpaces[tk.SpaceID] = true
 		}
 	}
 
-	allSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
+	rawSpaces, _ := s.store.ListSpaces(r.Context(), "", "")
+	allSpaces := make([]*store.Space, 0)
 	mySpaces := make([]*store.Space, 0)
-	for _, sp := range allSpaces {
+	for _, sp := range rawSpaces {
+		if !isGlobalAdmin(me) && !me.HasTeam(sp.TeamID) && !authorizedSpaces[sp.ID] && sp.OwnerMemberID != me.UserID {
+			continue
+		}
+		if tm := teamByID[sp.TeamID]; tm != nil {
+			sp.TeamName = tm.Name
+		}
+		sp.ClusterName = cNames[sp.ClusterID]
+		allSpaces = append(allSpaces, sp)
 		if sp.OwnerMemberID == me.UserID || sp.OwnerUsername == me.Username || authorizedSpaces[sp.ID] {
-			sp.ClusterName = cNames[sp.ClusterID]
 			mySpaces = append(mySpaces, sp)
 		}
 	}
-	if tpls == nil {
-		tpls = []*store.SpaceTemplate{}
-	}
 
 	teamLeads := make([]map[string]string, 0)
-	if teamMembers, err := s.store.ListMembers(r.Context(), me.TeamID); err == nil {
-		for _, m := range teamMembers {
-			if m.Role == "lead" && !m.Disabled {
+	seenLead := map[string]bool{}
+	myTeamIDs := make([]string, 0, len(myTeams))
+	for _, tm := range myTeams {
+		if tm != nil && tm.ID != "" {
+			myTeamIDs = append(myTeamIDs, tm.ID)
+		}
+	}
+	var candidateMembers []*store.Member
+	if isGlobalAdmin(me) {
+		candidateMembers, _ = s.store.ListMembers(r.Context(), "")
+	} else if len(myTeamIDs) > 0 {
+		candidateMembers, _ = s.store.ListMembersByTeamIDs(r.Context(), myTeamIDs)
+	}
+	for _, m := range candidateMembers {
+		if m.Disabled || seenLead[m.ID] {
+			continue
+		}
+		for _, tm := range myTeams {
+			if m.IsLeadOf(tm.ID) {
+				seenLead[m.ID] = true
 				teamLeads = append(teamLeads, map[string]string{
 					"id":          m.ID,
 					"username":    m.Username,
 					"displayName": m.DisplayName,
+					"teamId":      tm.ID,
+					"teamName":    tm.Name,
 				})
+				break
 			}
 		}
 	}
@@ -1025,74 +1580,114 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 	for _, sp := range allSpaces {
 		spaceByID[sp.ID] = sp
 	}
-	routeURLs := map[string][]string{}
-	if reqs, err := s.store.ListResourceRequests(r.Context(), "", "", "approved"); err == nil {
-		seenURL := map[string]map[string]bool{}
-		for _, rq := range reqs {
-			if rq.Type != "route" || rq.AccessURL == "" || rq.SpaceID == "" {
-				continue
-			}
-			if seenURL[rq.SpaceID] == nil {
-				seenURL[rq.SpaceID] = map[string]bool{}
-			}
-			if !seenURL[rq.SpaceID][rq.AccessURL] {
-				seenURL[rq.SpaceID][rq.AccessURL] = true
-				routeURLs[rq.SpaceID] = append(routeURLs[rq.SpaceID], rq.AccessURL)
+
+	trackFilterTeam := ""
+	if !isGlobalAdmin(me) && len(myTeamIDs) == 1 {
+		trackFilterTeam = myTeamIDs[0]
+	}
+	var visibleTracks []*store.ReleaseTrack
+	if isGlobalAdmin(me) || len(myTeamIDs) > 0 {
+		if tracks, err := s.store.ListReleaseTracks(r.Context(), trackFilterTeam); err == nil {
+			for _, tr := range tracks {
+				if !isGlobalAdmin(me) && !me.HasTeam(tr.TeamID) {
+					continue
+				}
+				visibleTracks = append(visibleTracks, tr)
 			}
 		}
 	}
-	reviewReleases := make([]reviewReleaseView, 0)
-	if tracks, err := s.store.ListReleaseTracks(r.Context(), me.TeamID); err == nil {
-		for _, tr := range tracks {
-			rels, _ := s.store.ListAppReleases(r.Context(), tr.ID)
-			for _, rel := range rels {
-				if rel.TestStatus == "deployed" || rel.TestStatus == "verified" {
-					if sp := spaceByID[tr.TestSpaceID]; sp != nil {
-						urls := routeURLs[sp.ID]
-						if urls == nil {
-							urls = []string{}
-						}
-						reviewReleases = append(reviewReleases, reviewReleaseView{
-							TrackID:      tr.ID,
-							TrackName:    tr.Name,
-							ReleaseID:    rel.ID,
-							Version:      rel.Version,
-							Stage:        "test",
-							SpaceID:      sp.ID,
-							SpaceName:    sp.Name,
-							Namespace:    sp.Namespace,
-							TestStatus:   rel.TestStatus,
-							TestVerified: rel.TestVerifiedAt != nil,
-							ProdStatus:   rel.ProdStatus,
-							Notes:        rel.Notes,
-							AccessURLs:   urls,
-							UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
-						})
-					}
+
+	reviewSpaceIDs := make([]string, 0, len(visibleTracks)*2)
+	visibleTrackIDs := make([]string, 0, len(visibleTracks))
+	for _, tr := range visibleTracks {
+		visibleTrackIDs = append(visibleTrackIDs, tr.ID)
+		if tr.TestSpaceID != "" && spaceByID[tr.TestSpaceID] != nil {
+			reviewSpaceIDs = append(reviewSpaceIDs, tr.TestSpaceID)
+		}
+		if tr.ProdSpaceID != "" && spaceByID[tr.ProdSpaceID] != nil {
+			reviewSpaceIDs = append(reviewSpaceIDs, tr.ProdSpaceID)
+		}
+	}
+
+	routeURLs := map[string][]string{}
+	if len(reviewSpaceIDs) > 0 {
+		if reqs, err := s.store.ListResourceRequestsFiltered(r.Context(), "", "", "approved", "", nil, reviewSpaceIDs); err == nil {
+			seenURL := map[string]map[string]bool{}
+			for _, rq := range reqs {
+				if rq.Type != "route" || rq.AccessURL == "" || rq.SpaceID == "" {
+					continue
 				}
-				if rel.ProdStatus == "deployed" {
-					if sp := spaceByID[tr.ProdSpaceID]; sp != nil {
-						urls := routeURLs[sp.ID]
-						if urls == nil {
-							urls = []string{}
-						}
-						reviewReleases = append(reviewReleases, reviewReleaseView{
-							TrackID:      tr.ID,
-							TrackName:    tr.Name,
-							ReleaseID:    rel.ID,
-							Version:      rel.Version,
-							Stage:        "prod",
-							SpaceID:      sp.ID,
-							SpaceName:    sp.Name,
-							Namespace:    sp.Namespace,
-							TestStatus:   rel.TestStatus,
-							TestVerified: rel.TestVerifiedAt != nil,
-							ProdStatus:   rel.ProdStatus,
-							Notes:        rel.Notes,
-							AccessURLs:   urls,
-							UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
-						})
+				if seenURL[rq.SpaceID] == nil {
+					seenURL[rq.SpaceID] = map[string]bool{}
+				}
+				if !seenURL[rq.SpaceID][rq.AccessURL] {
+					seenURL[rq.SpaceID][rq.AccessURL] = true
+					routeURLs[rq.SpaceID] = append(routeURLs[rq.SpaceID], rq.AccessURL)
+				}
+			}
+		}
+	}
+
+	relsByTrack := make(map[string][]*store.AppRelease, len(visibleTrackIDs))
+	if len(visibleTrackIDs) > 0 {
+		if allRels, err := s.store.ListAppReleasesByTrackIDs(r.Context(), visibleTrackIDs); err == nil {
+			for _, rel := range allRels {
+				if rel != nil {
+					relsByTrack[rel.TrackID] = append(relsByTrack[rel.TrackID], rel)
+				}
+			}
+		}
+	}
+
+	reviewReleases := make([]reviewReleaseView, 0)
+	for _, tr := range visibleTracks {
+		for _, rel := range relsByTrack[tr.ID] {
+			if rel.TestStatus == "deployed" || rel.TestStatus == "verified" {
+				if sp := spaceByID[tr.TestSpaceID]; sp != nil {
+					urls := routeURLs[sp.ID]
+					if urls == nil {
+						urls = []string{}
 					}
+					reviewReleases = append(reviewReleases, reviewReleaseView{
+						TrackID:      tr.ID,
+						TrackName:    tr.Name,
+						ReleaseID:    rel.ID,
+						Version:      rel.Version,
+						Stage:        "test",
+						SpaceID:      sp.ID,
+						SpaceName:    sp.Name,
+						Namespace:    sp.Namespace,
+						TestStatus:   rel.TestStatus,
+						TestVerified: rel.TestVerifiedAt != nil,
+						ProdStatus:   rel.ProdStatus,
+						Notes:        rel.Notes,
+						AccessURLs:   urls,
+						UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
+					})
+				}
+			}
+			if rel.ProdStatus == "deployed" {
+				if sp := spaceByID[tr.ProdSpaceID]; sp != nil {
+					urls := routeURLs[sp.ID]
+					if urls == nil {
+						urls = []string{}
+					}
+					reviewReleases = append(reviewReleases, reviewReleaseView{
+						TrackID:      tr.ID,
+						TrackName:    tr.Name,
+						ReleaseID:    rel.ID,
+						Version:      rel.Version,
+						Stage:        "prod",
+						SpaceID:      sp.ID,
+						SpaceName:    sp.Name,
+						Namespace:    sp.Namespace,
+						TestStatus:   rel.TestStatus,
+						TestVerified: rel.TestVerifiedAt != nil,
+						ProdStatus:   rel.ProdStatus,
+						Notes:        rel.Notes,
+						AccessURLs:   urls,
+						UpdatedAt:    rel.UpdatedAt.Format(time.RFC3339),
+					})
 				}
 			}
 		}
@@ -1102,6 +1697,7 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":           me,
 		"team":           team,
+		"teams":          myTeams,
 		"templates":      tpls,
 		"mySpaces":       mySpaces,
 		"myTokens":       myTokens,
@@ -1123,7 +1719,7 @@ func (s *Server) canReadPortalSpace(ctx context.Context, me *ext.Identity, sp *s
 	if me.UserID != "" && sp.OwnerMemberID == me.UserID {
 		return true
 	}
-	if me.Username != "" && sp.OwnerUsername == me.Username && (me.TeamID == "" || me.TeamID == sp.TeamID) {
+	if me.Username != "" && sp.OwnerUsername == me.Username && (len(me.AccessibleTeamIDs()) == 0 || me.HasTeam(sp.TeamID)) {
 		return true
 	}
 	if me.UserID == "" {
@@ -1194,16 +1790,18 @@ func (s *Server) handlePortalSpaceOverview(w http.ResponseWriter, r *http.Reques
 		OnlyDenied: true,
 		Limit:      15,
 	})
-	if err != nil || blockedEvents == nil {
-		blockedEvents = []*store.AuditEvent{}
+	if err != nil {
+		blockedEvents = nil
 	}
+	blockedEvents = store.SanitizeAuditEvents(blockedEvents)
 	recentEvents, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
 		SpaceID: sp.ID,
 		Limit:   15,
 	})
-	if err != nil || recentEvents == nil {
-		recentEvents = []*store.AuditEvent{}
+	if err != nil {
+		recentEvents = nil
 	}
+	recentEvents = store.SanitizeAuditEvents(recentEvents)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"space":         sp,
@@ -1274,14 +1872,18 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "space template not found")
 		return
 	}
-	if tpl.TeamID != "" && tpl.TeamID != me.TeamID && !isGlobalAdmin(me) {
+	if tpl.TeamID != "" && !me.HasTeam(tpl.TeamID) && !isGlobalAdmin(me) {
 		writeErr(w, http.StatusForbidden, "this template is restricted to another team")
 		return
+	}
+	targetTeamID := tpl.TeamID
+	if targetTeamID == "" {
+		targetTeamID = me.TeamID
 	}
 
 	// Enforce MaxActivePerMember guardrail (only active self-service sandboxes)!
 	if tpl.MaxActivePerMember > 0 {
-		teamSpaces, _ := s.store.ListSpaces(r.Context(), "", me.TeamID)
+		teamSpaces, _ := s.store.ListSpaces(r.Context(), "", targetTeamID)
 		now := time.Now().UTC()
 		activeMine := 0
 		for _, sp := range teamSpaces {
@@ -1316,7 +1918,7 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "member not found")
 		return
 	}
-	team, _ := s.store.GetTeam(r.Context(), me.TeamID)
+	team, _ := s.store.GetTeam(r.Context(), targetTeamID)
 	teamName := ""
 	if team != nil {
 		teamName = team.Name
@@ -1359,7 +1961,7 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		ClusterName:       cluster.Name,
 		ClusterEnv:        cluster.Env,
 		Environment:       spaceEnv,
-		TeamID:            me.TeamID,
+		TeamID:            targetTeamID,
 		TeamName:          teamName,
 		Name:              req.Name,
 		Namespace:         nsName,
@@ -1512,13 +2114,17 @@ func (s *Server) issueAccessPackForMember(
 		t := time.Now().UTC().Add(time.Duration(expiresInDays) * 24 * time.Hour)
 		exp = &t
 	}
+	tokTeamID := space.TeamID
+	if tokTeamID == "" {
+		tokTeamID = member.TeamID
+	}
 	tok := &store.KubeconfigToken{
 		ID:          uuid.NewString(),
 		Name:        name,
 		MemberID:    member.ID,
 		Username:    member.Username,
 		DisplayName: member.DisplayName,
-		TeamID:      member.TeamID,
+		TeamID:      tokTeamID,
 		TeamName:    teamName,
 		ClusterID:   cluster.ID,
 		ClusterName: cluster.Name,
@@ -1547,18 +2153,30 @@ func (s *Server) issueAccessPackForMember(
 		pluginTools = append(pluginTools, helm.CollectInstalledAITools(installs, space.ID)...)
 	}
 	vaultSecrets, _ := s.k8sMgr.ListVaultSecrets(r.Context(), cluster, space.Namespace)
+	teamKit := openapi.ResolveTeamAIKit(r.Context(), s.store, tokTeamID, teamName)
 	skillCtx := openapi.SkillContext{
-		Cluster:      cluster,
-		Team:         team,
-		Space:        space,
-		Member:       member,
-		Permissions:  perms,
-		VaultSecrets: vaultSecrets,
-		PluginTools:  pluginTools,
+		Cluster:                cluster,
+		Team:                   team,
+		Space:                  space,
+		Member:                 member,
+		Permissions:            perms,
+		VaultSecrets:           vaultSecrets,
+		PluginTools:            pluginTools,
+		TeamCustomInstructions: teamKit.CustomInstructions,
+		BundledSkills:          teamKit.Skills,
+		BundledMCPs:            teamKit.MCPs,
 	}
 	skillZH := openapi.RenderSkillMarkdown(skillCtx, "zh")
 	skillEN := openapi.RenderSkillMarkdown(skillCtx, "en")
-	zipBytes, err := openapi.BuildAccessPackZip(space.Name, space.Namespace, kubeconfigYAML, skillZH, skillEN)
+	zipBytes, err := openapi.BuildTeamAIKitPackZip(openapi.TeamPackOptions{
+		SpaceName:      space.Name,
+		Namespace:      space.Namespace,
+		PublicURL:      publicURL,
+		KubeconfigYAML: kubeconfigYAML,
+		SkillZH:        skillZH,
+		SkillEN:        skillEN,
+		Kit:            teamKit,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("could not assemble access pack")
 	}
@@ -1595,6 +2213,9 @@ func (s *Server) issueAccessPackForMember(
 		"aiAccessPackB64":    base64.StdEncoding.EncodeToString(zipBytes),
 		"openApiUrl":         publicURL + "/openapi/v1",
 		"mcpUrl":             publicURL + "/mcp",
+		"aiKit":              teamKit.Summary(),
+		"mcpTemplateJson":    openapi.RenderMCPTemplateJSON(publicURL, teamKit),
+		"installScript":      openapi.RenderInstallScript(space.Name, space.Namespace, publicURL, teamKit),
 	}, nil
 }
 
@@ -1620,7 +2241,17 @@ func (s *Server) handleImportMembersCSV(w http.ResponseWriter, r *http.Request) 
 	}
 	defTeamID := strings.TrimSpace(req.DefaultTeamID)
 	if isTeamLead(me) {
-		defTeamID = me.TeamID
+		managed := me.ManagedTeamIDs()
+		if len(managed) == 0 {
+			writeErr(w, http.StatusForbidden, "team admin must manage at least one team")
+			return
+		}
+		if defTeamID == "" {
+			defTeamID = managed[0]
+		} else if !me.IsLeadOf(defTeamID) {
+			writeErr(w, http.StatusForbidden, "team lead can only import members into teams they manage")
+			return
+		}
 	}
 	if defTeamID == "" {
 		defTeamID = "default"
@@ -1710,9 +2341,29 @@ func (s *Server) handleOffboardMember(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "member not found")
 		return
 	}
-	if isTeamLead(me) && (m.TeamID != me.TeamID || me.TeamID == "" || m.Role == "admin" || m.Role == "ops") {
-		writeErr(w, http.StatusForbidden, "team lead can only offboard members in their own team")
-		return
+	if isTeamLead(me) {
+		if m.Role == "admin" || m.Role == "ops" {
+			writeErr(w, http.StatusForbidden, "team lead can only offboard ordinary members in their own team")
+			return
+		}
+		m.NormalizeMemberships()
+		sharesManaged := false
+		belongsToOther := false
+		for _, tm := range m.Memberships {
+			if me.IsLeadOf(tm.TeamID) {
+				sharesManaged = true
+			} else {
+				belongsToOther = true
+			}
+		}
+		if !sharesManaged {
+			writeErr(w, http.StatusForbidden, "team lead can only offboard members in teams they manage")
+			return
+		}
+		if belongsToOther {
+			writeErr(w, http.StatusConflict, "this member also belongs to other teams; remove them from your team instead of disabling their global account")
+			return
+		}
 	}
 
 	m.Disabled = true

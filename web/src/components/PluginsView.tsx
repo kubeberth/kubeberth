@@ -94,8 +94,8 @@ export const PluginsView: React.FC<Props> = ({
   const [plForm, setPlForm] = useState({
     name: '',
     displayName: '',
-    type: 'approval-notifier',
-    displayTier: 'infrastructure',
+    type: 'ui-page',
+    displayTier: 'global',
     description: '',
     endpoint: '',
     enabled: true,
@@ -313,8 +313,8 @@ export const PluginsView: React.FC<Props> = ({
       setPlForm({
         name: '',
         displayName: '',
-        type: 'approval-notifier',
-        displayTier: 'infrastructure',
+        type: 'ui-page',
+        displayTier: 'global',
         description: '',
         endpoint: '',
         enabled: true,
@@ -336,7 +336,7 @@ export const PluginsView: React.FC<Props> = ({
   const scopedPlugins = plugins.filter((pl) =>
     isClusterMode
       ? pl.config?.installMode === 'k8s-manifest' && (!pl.config?.clusterId || pl.config.clusterId === targetClusterId)
-      : pl.config?.installMode !== 'k8s-manifest'
+      : pl.config?.installMode !== 'k8s-manifest' && pl.type !== 'approval-notifier'
   );
   const scopedCatalog = catalog.filter((entry) =>
     isClusterMode ? entry.installMode === 'k8s-manifest' : entry.installMode !== 'k8s-manifest'
@@ -354,19 +354,14 @@ export const PluginsView: React.FC<Props> = ({
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             {isClusterMode
               ? zh
-                ? '先在「第一步」安装所需的集群底层组件（如对外网关 Envoy Gateway、私有镜像仓 Zot），再在「第二步」启用默认网关。'
-                : 'Step 1: install cluster components (Envoy Gateway / Zot). Step 2: activate the default gateway adapter.'
+                ? '按需管理本集群的「可用组件」与「默认网关」（两项互相独立）；镜像仓库配置请在「平台设置 → 镜像仓库」维护。'
+                : 'Manage Available Components and Default Gateway independently for this cluster. Maintain container registries under Platform Settings → Registries.'
               : zh
-                ? '安装可独立扩展的平台插件及外部 Webhook 集成；审批通知机器人也可直接在「审批中心 → 审批通知渠道」管理。'
-                : 'Install standalone platform extensions and external webhooks. Manage approval bots directly under Approvals → Notification Channels.'}
+                ? '安装可独立扩展的平台插件及外部 Webhook 集成；审批通知机器人请在「审批中心 → 通知渠道」统一管理。'
+                : 'Install standalone platform extensions and external webhooks. Manage approval bots under Approvals → Notification Channels.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isClusterMode && (
-            <a href="#/clusters" className="kb-btn-secondary">
-              {zh ? '返回集群管理' : 'Back to Clusters'}
-            </a>
-          )}
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto max-w-full">
           <button
             onClick={() => {
               setErrMsg('');
@@ -386,7 +381,9 @@ export const PluginsView: React.FC<Props> = ({
             className="kb-btn-secondary"
           >
             <Settings className="w-4 h-4 text-slate-500" />
-            {lang === 'zh' ? '插件源设置' : 'Catalog Source'}
+            {isClusterMode
+              ? (zh ? '组件源设置' : 'Component Source')
+              : (zh ? '目录源设置' : 'Catalog Source')}
           </button>
           {!isClusterMode && (
             <button onClick={() => { setErrMsg(''); setShowAddPlugin(true); }} className="kb-btn-primary">
@@ -404,23 +401,23 @@ export const PluginsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Built-in / Catalog Components — shown FIRST in Cluster Mode so users install controllers before activating gateways */}
+      {/* Available Cluster Components (independent from Default Gateway) */}
       {isClusterMode && (
         <div className="kb-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Package className="w-4 h-4 text-indigo-500" />
-                {zh ? '第一步 · 安装集群基础组件（含内置离线包）' : 'Step 1 · Install Cluster Components (Built-ins)'}
+                <Package className="w-4 h-4 text-indigo-500 shrink-0" />
+                {zh ? '可用组件' : 'Available Components'}
                 {catalogLoading ? ' · ' + t.common.loading : !catalogErr || scopedCatalog.length > 0 ? ' (' + scopedCatalog.length + ')' : ''}
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 {zh
-                  ? '核心组件已内置离线安装清单，国内环境无需直连 GitHub 即可部署；集群节点仍需能拉取容器镜像。装好 Envoy Gateway 后，再到下方第二步启用网关。'
-                  : 'Core components bundle manifests offline; install Envoy Gateway here first, then activate it below.'}
+                  ? '此处统一管理集群组件安装；若集群已有可用网关则无需重复安装。镜像仓库配置在「平台设置 → 镜像仓库」维护。'
+                  : 'Install or reconfigure cluster components here. Skip installing a gateway if one is already available. Manage registries under Platform Settings → Registries.'}
               </p>
             </div>
-            <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs">
+            <button onClick={loadCatalog} className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0">
               <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
               {t.common.refresh}
             </button>
@@ -482,18 +479,22 @@ export const PluginsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Tier 1: Pure Kubernetes Gateway API Adapters (Cluster Mode Only) */}
+      {/* Default Gateway (independent from Available Components) */}
       {isClusterMode && <div className="kb-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Globe className="w-4 h-4 text-indigo-500" />
-              {t.clusters.gatewaySectionTitle}
+              <Globe className="w-4 h-4 text-indigo-500 shrink-0" />
+              {zh ? '默认网关' : 'Default Gateway'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.gatewaySectionDesc}</p>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+              {zh
+                ? '独立查看本集群网关探测结果并选择默认网关；已检测到可用网关时直接选择即可，无需重复安装。'
+                : 'Inspect detected gateways and choose the default gateway independently. Select an already detected gateway directly without reinstalling.'}
+            </p>
           </div>
           {targetCluster && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs max-w-full">
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-medium kb-mono">
                 {targetCluster.name}
               </span>
@@ -513,7 +514,7 @@ export const PluginsView: React.FC<Props> = ({
                 disabled={bootstrapping || !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady))}
                 title={
                   !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady))
-                    ? (zh ? '请先在第一步安装网关控制器（如 Envoy Gateway）' : 'Install a gateway controller in Step 1 first')
+                    ? (zh ? '未检测到可用网关控制器，如需部署可从上方「可用组件」安装' : 'No gateway controller detected yet; install one from Available Components above if needed')
                     : undefined
                 }
                 onClick={handleBootstrapGateway}
@@ -527,7 +528,7 @@ export const PluginsView: React.FC<Props> = ({
               </button>
               {!gwLoading && !(gatewayClasses.length > 0 || Boolean(routeDefinitions?.httpRouteReady)) && (
                 <span className="text-[11px] text-amber-700 dark:text-amber-300">
-                  {zh ? '请先在第一步安装网关控制器' : 'Install a gateway controller in Step 1 first'}
+                  {zh ? '未检测到网关控制器' : 'No gateway controller detected'}
                 </span>
               )}
             </div>
@@ -549,8 +550,12 @@ export const PluginsView: React.FC<Props> = ({
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-zinc-950/60 p-3 space-y-2 text-sm text-slate-700 dark:text-zinc-300">
             <p className="font-semibold">
               {selectedAdapter
-                ? `${t.clusters.activeBadge} · ${zh && selectedAdapter.id === 'gateway-api' ? 'Kubernetes Gateway API（标准）' : selectedAdapter.name}`
-                : zh ? '未选用网关适配器' : 'No gateway adapter selected'}
+                ? (zh
+                  ? `已配置默认网关 · ${selectedAdapter.id === 'gateway-api' ? 'Kubernetes Gateway API（标准）' : selectedAdapter.name}`
+                  : `Configured · ${selectedAdapter.name}`)
+                : gateways.some((g) => g.detected)
+                  ? (zh ? '已检测 · 未选择默认网关（无需重复安装，请在下方直接选择）' : 'Detected · Default not selected (no reinstall needed; select below)')
+                  : (zh ? '未检测 · 默认网关未配置' : 'Not detected · Default not configured')}
             </p>
             <p>
               {routeDefinitions.httpRouteReady ? t.clusters.httpReady : t.clusters.httpMissing}
@@ -584,8 +589,8 @@ export const PluginsView: React.FC<Props> = ({
             {!gateways.some((g) => g.detected) && (
               <p className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/25 rounded-xl p-3">
                 {zh
-                  ? '尚未检测到已安装的网关控制器，因此下方「设为默认网关」按钮暂不可点。请先在上方「第一步」安装「Envoy Gateway 网关控制器」，安装完成后点刷新即可启用。'
-                  : 'No gateway controller detected yet, so activation buttons below are disabled. Install Envoy Gateway in Step 1 above, then refresh.'}
+                  ? '当前未检测到可用网关控制器，下方「设为默认网关」暂不可选。如需部署网关控制器，可在上方「可用组件」中按需安装后刷新。'
+                  : 'No gateway controller detected yet, so default selection below is disabled. Install one from Available Components above if needed, then refresh.'}
               </p>
             )}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
@@ -650,7 +655,11 @@ export const PluginsView: React.FC<Props> = ({
             <Puzzle className="w-4 h-4 text-indigo-500" />
             {isClusterMode ? (zh ? '本集群已安装组件' : 'Installed Cluster Components') : t.clusters.extSectionTitle}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.extSectionDesc}</p>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+            {isClusterMode
+              ? (zh ? '已安装到本集群的组件清单，可在此启停或卸载。' : 'Components installed in this cluster; enable, disable, or uninstall here.')
+              : t.clusters.extSectionDesc}
+          </p>
         </div>
 
           <div className="divide-y divide-slate-100 dark:divide-white/5">
@@ -729,7 +738,7 @@ export const PluginsView: React.FC<Props> = ({
           </div>
       </div>}
 
-      {/* Official Plugin Marketplace (Platform Mode Only — Cluster Mode already rendered Step 1 above) */}
+      {/* Official Catalog (Platform Mode Only — Cluster Mode renders Available Components above) */}
       {!isClusterMode && (
       <div className="kb-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -945,7 +954,9 @@ export const PluginsView: React.FC<Props> = ({
           <form onSubmit={handleSaveCatalogSource} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                {lang === 'zh' ? '插件源设置' : 'Plugin Catalog Index Source'}
+                {isClusterMode
+                  ? (zh ? '组件源设置' : 'Component Catalog Source')
+                  : (zh ? '目录源设置' : 'Catalog Index Source')}
               </h3>
               <button type="button" onClick={() => setShowSourceModal(false)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
@@ -954,7 +965,11 @@ export const PluginsView: React.FC<Props> = ({
               <input required value={srcForm.indexUrl} onChange={(e) => setSrcForm({ ...srcForm, indexUrl: e.target.value })} className="kb-input kb-mono text-xs" />
             </div>
             <div>
-              <label className="kb-label">{zh ? '私有插件源访问凭据（选填）' : 'Optional bearer token for private sources'}</label>
+              <label className="kb-label">
+                {isClusterMode
+                  ? (zh ? '私有组件源访问凭据（选填）' : 'Optional bearer token for private sources')
+                  : (zh ? '私有目录源访问凭据（选填）' : 'Optional bearer token for private sources')}
+              </label>
               <input type="password" value={srcForm.authToken} onChange={(e) => setSrcForm({ ...srcForm, authToken: e.target.value })} placeholder={catalogSource.hasAuthToken ? (zh ? '已保存，留空不修改' : 'Saved, leave blank to keep') : ''} className="kb-input kb-mono text-xs" />
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
@@ -975,7 +990,9 @@ export const PluginsView: React.FC<Props> = ({
           <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-md p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                {lang === 'zh' ? `卸载插件 · ${uninstallTarget.displayName}` : `Uninstall Plugin · ${uninstallTarget.displayName}`}
+                {isClusterMode
+                  ? (zh ? `卸载组件 · ${uninstallTarget.displayName}` : `Uninstall Component · ${uninstallTarget.displayName}`)
+                  : (zh ? `卸载插件 · ${uninstallTarget.displayName}` : `Uninstall Plugin · ${uninstallTarget.displayName}`)}
               </h3>
               <button type="button" onClick={() => setUninstallTarget(null)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
@@ -1043,24 +1060,30 @@ export const PluginsView: React.FC<Props> = ({
               </button>
             </div>
             {errMsg && <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 rounded-xl p-2.5">{errMsg}</div>}
-            <div className="grid grid-cols-2 gap-2.5">
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              {zh ? '审批通知机器人请前往 ' : 'Manage approval bots in '}
+              <a href="#/approvals?tab=notifiers" onClick={() => setShowAddPlugin(false)} className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium">
+                {zh ? '审批中心 → 通知渠道' : 'Approvals → Notification Channels'}
+              </a>
+              {zh ? ' 统一配置。' : '.'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="kb-label">{zh ? '插件标识' : 'Plugin ID'}</label>
-                <input required value={plForm.name} onChange={(e) => setPlForm({ ...plForm, name: e.target.value })} className="kb-input kb-mono" placeholder="feishu-bot" />
+                <input required value={plForm.name} onChange={(e) => setPlForm({ ...plForm, name: e.target.value })} className="kb-input kb-mono" placeholder="external-tool" />
               </div>
               <div>
                 <label className="kb-label">{zh ? '显示名称' : 'Display name'}</label>
-                <input required value={plForm.displayName} onChange={(e) => setPlForm({ ...plForm, displayName: e.target.value })} className="kb-input" placeholder={zh ? '飞书通知' : 'Lark notifications'} />
+                <input required value={plForm.displayName} onChange={(e) => setPlForm({ ...plForm, displayName: e.target.value })} className="kb-input" placeholder={zh ? '外部扩展工具' : 'External extension'} />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="kb-label">{zh ? '插件类型' : 'Plugin type'}</label>
                 <select value={plForm.type} onChange={(e) => setPlForm({ ...plForm, type: e.target.value })} className="kb-input">
-                  <option value="approval-notifier">{typeLabel('approval-notifier')}</option>
+                  <option value="ui-page">{typeLabel('ui-page')}</option>
                   <option value="proxy-guardrail">{typeLabel('proxy-guardrail')}</option>
                   <option value="pipeline-provider">{typeLabel('pipeline-provider')}</option>
-                  <option value="ui-page">{typeLabel('ui-page')}</option>
                 </select>
               </div>
               <div>

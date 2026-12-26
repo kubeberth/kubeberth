@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -25,34 +27,67 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
 		return
 	}
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
 	clusterFilter := strings.TrimSpace(r.URL.Query().Get("clusterId"))
-	teamFilter := ""
+	var managedTeams []string
 	if isTeamLead(me) {
-		if me.TeamID == "" {
+		managedTeams = me.ManagedTeamIDs()
+		if len(managedTeams) == 0 {
 			writeErr(w, http.StatusForbidden, "team scope required")
 			return
 		}
-		teamFilter = me.TeamID
 	}
 	clusters, _ := s.store.ListClusters(ctx)
 	teams, _ := s.store.ListTeams(ctx)
-	members, _ := s.store.ListMembers(ctx, teamFilter)
-	spaces, _ := s.store.ListSpaces(ctx, clusterFilter, teamFilter)
-	if teamFilter != "" {
-		filtered := make([]*store.Team, 0, 1)
+	members, _ := s.store.ListMembers(ctx, "")
+	spaces, _ := s.store.ListSpaces(ctx, clusterFilter, "")
+	if len(managedTeams) > 0 {
+		filteredTeams := make([]*store.Team, 0, len(managedTeams))
 		for _, t := range teams {
-			if t.ID == teamFilter {
-				filtered = append(filtered, t)
+			if me.IsLeadOf(t.ID) {
+				filteredTeams = append(filteredTeams, t)
 			}
 		}
-		teams = filtered
+		teams = filteredTeams
+
+		filteredMembers := make([]*store.Member, 0, len(members))
+		for _, m := range members {
+			for _, tid := range managedTeams {
+				if m.HasTeam(tid) {
+					filteredMembers = append(filteredMembers, m)
+					break
+				}
+			}
+		}
+		members = filteredMembers
+
+		filteredSpaces := make([]*store.Space, 0, len(spaces))
+		for _, sp := range spaces {
+			if me.IsLeadOf(sp.TeamID) {
+				filteredSpaces = append(filteredSpaces, sp)
+			}
+		}
+		spaces = filteredSpaces
+	}
+
+	neededClusters := map[string]bool{}
+	for _, sp := range spaces {
+		if sp.ClusterID != "" {
+			neededClusters[sp.ClusterID] = true
+		}
 	}
 
 	allAttrs := map[string][]*store.ResourceAttribution{}
 	for _, c := range clusters {
 		if clusterFilter != "" && c.ID != clusterFilter {
 			continue
+		}
+		if !neededClusters[c.ID] {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		if attrs, err := s.store.ListResourceAttributions(ctx, c.ID, "", ""); err == nil {
 			allAttrs[c.ID] = attrs

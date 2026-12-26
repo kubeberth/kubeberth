@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { api, AuditEvent, Cluster, KubeconfigToken, ProductionStatus, ReleaseTrack, Space, SpaceTemplate } from '../api';
+import {
+  api,
+  AuditEvent,
+  Cluster,
+  KubeconfigToken,
+  ProductionStatus,
+  ReleaseTrack,
+  Space,
+  SpaceTemplate,
+  UsageSummary,
+} from '../api';
 import { LiveStatus } from './workbench';
 
 interface Sample {
@@ -7,6 +17,9 @@ interface Sample {
   busy: boolean;
   updated?: string;
   audit?: AuditEvent[] | null;
+  audit24h?: AuditEvent[] | null;
+  audit24hDenied?: AuditEvent[] | null;
+  usage?: UsageSummary | null;
   tracks?: ReleaseTrack[] | null;
   templates?: SpaceTemplate[] | null;
   tokens?: KubeconfigToken[] | null;
@@ -14,6 +27,7 @@ interface Sample {
   serviceReports: Record<string, ProductionStatus | undefined>;
   gateways: Record<string, 'missing' | 'unavailable' | 'ok'>;
 }
+
 const blank = (key: string): Sample => ({ key, busy: true, live: {}, serviceReports: {}, gateways: {} });
 
 export function useWorkbench(
@@ -58,11 +72,23 @@ export function useWorkbench(
     setState((prev) => (prev.key === key ? { ...prev, busy: true } : blank(key)));
     const tasks: Promise<void>[] = [
       api
-        .listAudit({ clusterId: selectedClusterId || undefined, limit: 10 })
+        .listAudit({ clusterId: selectedClusterId || undefined, limit: 12 })
         .then((res) => update({ audit: res.items || [] }))
         .catch(() => update({ audit: null })),
       api
-        .listReleaseTracks()
+        .listAudit({ clusterId: selectedClusterId || undefined, hours: 24, limit: 200 })
+        .then((res) => update({ audit24h: res.items || [] }))
+        .catch(() => update({ audit24h: null })),
+      api
+        .listAudit({ clusterId: selectedClusterId || undefined, hours: 24, onlyDenied: true, limit: 200 })
+        .then((res) => update({ audit24hDenied: res.items || [] }))
+        .catch(() => update({ audit24hDenied: null })),
+      api
+        .usage(selectedClusterId || undefined)
+        .then((res) => update({ usage: res }))
+        .catch(() => update({ usage: null })),
+      api
+        .listReleaseTracks({ releaseLimit: 0 })
         .then((res) => update({ tracks: res.items || [] }))
         .catch(() => update({ tracks: null })),
       api
@@ -81,8 +107,18 @@ export function useWorkbench(
       tasks.push(
         api
           .productionWorkloads(sp.id)
-          .then((res) => update((prev) => ({ live: { ...prev.live, [sp.id]: res.items || [] }, serviceReports: { ...prev.serviceReports, [sp.id]: res } })))
-          .catch(() => update((prev) => ({ live: { ...prev.live, [sp.id]: null }, serviceReports: { ...prev.serviceReports, [sp.id]: undefined } })))
+          .then((res) =>
+            update((prev) => ({
+              live: { ...prev.live, [sp.id]: res.items || [] },
+              serviceReports: { ...prev.serviceReports, [sp.id]: res },
+            }))
+          )
+          .catch(() =>
+            update((prev) => ({
+              live: { ...prev.live, [sp.id]: null },
+              serviceReports: { ...prev.serviceReports, [sp.id]: undefined },
+            }))
+          )
       );
     for (const c of gateways.slice(0, 4))
       tasks.push(

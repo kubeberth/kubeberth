@@ -24,20 +24,12 @@ interface Props {
   onGuide: () => void;
 }
 
-export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide }: Props) {
+export function FirstDeployment({ zh, admin, clusters, teams, onGuide }: Props) {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const dev = clusters.filter(
     (c) => c.status === 'connected' && ['dev', 'development'].includes(c.env?.toLowerCase())
   );
-  const usable = (templates || []).filter(
-    (t) =>
-      dev.some((c) => c.id === t.clusterId) &&
-      ['deploy', 'edit'].includes(t.defaultPreset) &&
-      (!t.teamId || teams.some((team) => team.id === t.teamId))
-  );
-  const teamReady = teams.find(
-    (t) => !!t.approverName && (!usable.length || usable.some((tpl) => !tpl.teamId || tpl.teamId === t.id))
-  );
+  const teamReady = teams.find((t) => !!t.approverName);
   const items = [
     {
       icon: Server,
@@ -57,27 +49,22 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
       ready: !!teamReady,
       info: teamReady?.name
         ? text(`已就绪：${teamReady.name === 'Default Team' ? '默认团队' : teamReady.name}`, `Ready: ${teamReady.name === '默认团队' ? 'Default Team' : teamReady.name}`)
-        : text('指定大额存储、公网入口或生产上线由谁联系审批', 'Set who gets contacted when a request needs review'),
+        : text('指定高风险申请的审批联系人，并按需配置团队预算与 AI 能力包（Skill / MCP）', 'Set an approver contact, team budget, and optional team AI Kit (Skills & MCP)'),
       href: '#/teams/teams',
     },
     {
       icon: Files,
-      label: text('第 3 步 · 创建开发环境模板（设置 AI 操作范围与资源限制）', 'Step 3 · Create a dev template'),
-      ready: usable.length > 0,
-      info:
-        templates === null
-          ? text('模板读取失败，点击前往核对', 'Could not load templates. Check the list.')
-          : usable[0]?.name
-            ? text(`已就绪：${usable[0].name}（已设好资源配额与 4 项安全护栏）`, `Ready: ${usable[0].name}`)
-            : text('设定 CPU / 内存上限和安全护栏，成员就能按模板自助领空间', 'Define quota and safety guardrails for self-service dev spaces'),
-      href: '#/spaces/templates',
+      label: text('第 3 步 · 创建团队首个项目空间（设定配额与安全护栏）', 'Step 3 · Create your first project space'),
+      ready: false,
+      info: text('1 个项目环境对应 1 个隔离的 K8s Namespace，团队成员在空间内各自负责不同组件', 'One project environment maps to one isolated namespace with enforced quota & guardrails'),
+      href: '#/spaces',
     },
     {
       icon: Sparkles,
-      label: text('第 4 步 · 领取开发空间，拿到 AI 接入包', 'Step 4 · Claim a space & get AI Access Pack'),
+      label: text('第 4 步 · 发送团队邀请链接或签发实名 AI 接入包', 'Step 4 · Share team invite link or issue AI Access Pack'),
       ready: false,
-      info: text('去「我的工作空间」选模板领取个人沙盒，拿到可直接给 Cursor / Claude Code 用的 MCP 与 SKILL.md', 'Open My Workspace to claim a sandbox and copy your MCP / SKILL.md pack'),
-      href: '#/portal',
+      info: text('在「团队与权限」生成绑定项目空间的邀请链接，成员点开即自动领取含团队 Skill 与 MCP 的实名接入包', 'Generate an invite link bound to dev/test spaces so members get real-name AI packs with team Skills & MCPs'),
+      href: '#/teams/members',
     },
   ];
   const next = items.findIndex((i) => !i.ready);
@@ -93,8 +80,8 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
           <h2>{text('按顺序走完 4 步，拿到 AI 安全接入包', 'Follow 4 steps to get your AI Access Pack')}</h2>
           <p>
             {text(
-              '无需把集群管理员密码交给 AI。先定好配额与护栏，再去「我的工作空间」申请一个独立沙盒，把生成的接入包配进 Cursor / Claude Code / Codex 即可在授权范围内部署应用。',
-              'Never hand cluster-admin credentials to an agent. Set quota & guardrails, claim a scoped dev space, and connect Cursor or Claude Code safely.'
+              '无需把集群管理员密码交给 AI。由管理员创建受配额与护栏保护的项目空间，再通过邀请链接或授权把含团队 Skill 与 MCP 的实名接入包分发给成员即可安全开工。',
+              'Never hand cluster-admin credentials to an agent. Create a governed project space, bind it to an invite link or grant, and connect Cursor or Claude Code safely.'
             )}
           </p>
         </div>
@@ -123,9 +110,10 @@ export function FirstDeployment({ zh, admin, clusters, teams, templates, onGuide
       <div className="kb-start-footer">
         {nextStep?.href ? (
           <a href={nextStep.href} className="kb-btn-primary">
-            {next === 3
-              ? text('去「我的工作空间」领取空间', 'Open My Workspace')
-              : text(`继续：${nextStep.label.replace(/^第 \d+ 步 · /, '')}`, `Continue: ${nextStep.label}`)}
+            {text(
+              `继续：${nextStep.label.replace(/^第 \d+ 步 · /, '')}`,
+              `Continue: ${nextStep.label.replace(/^Step \d+ · /, '')}`
+            )}
             <ArrowRight size={15} />
           </a>
         ) : (
@@ -181,7 +169,7 @@ export function SpacesWithoutTracks({
           <h2>{title}</h2>
           <p>
             {!spaces.length
-              ? text('去「我的工作空间」一键领取，或在「项目空间」手动新建一个空间。', 'Claim one in My Workspace or create one in Spaces.')
+              ? text('在「项目空间」新建开发或测试空间，再通过邀请链接或成员授权分发实名 AI 接入包。', 'Create a dev or test space in Spaces, then share a space-bound invite link or issue member grants.')
               : text(
                   '点进下方空间可查看运行状态、实时拓扑或为成员签发授权；应用验证通过后，去「版本发布」推进测试与生产上线。',
                   'Open a space below to inspect live workloads, view topology, or issue member grants. Once verified in dev, create a Release Track to promote to test and production.'
@@ -217,8 +205,8 @@ export function SpacesWithoutTracks({
       )}
       <div className="kb-start-footer">
         {spaces.length === 0 ? (
-          <a href="#/portal" className="kb-btn-primary">
-            {text('去「我的工作空间」领取空间', 'Claim a sandbox')}
+          <a href="#/spaces" className="kb-btn-primary">
+            {text('去「项目空间」新建空间', 'Create a space in Spaces')}
             <ArrowRight size={15} />
           </a>
         ) : (
@@ -246,19 +234,19 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
   const text = (cn: string, en: string) => (zh ? cn : en);
   const steps = [
     {
-      label: text('1. 在「我的工作空间」申请开发沙盒', '1. Request a sandbox in My Workspace'),
+      label: text('1. 发放或获取项目空间 AI 接入包', '1. Issue or receive a space AI Access Pack'),
       desc: text(
-        '选好模板、填个应用名，立刻拿到包含 MCP 配置、SKILL.md 和受限 kubeconfig 的安全接入包。',
-        'Pick a template, name your app, and get an access pack with MCP config, SKILL.md and scoped kubeconfig.'
+        '建好项目空间并配妥团队 AI 能力包后，生成绑定空间的邀请链接或手动签发授权；成员可在「我的工作空间」获取含团队 Skill、MCP 配置与受限 kubeconfig 的接入包。',
+        'After creating a space and configuring the team AI Kit, share a space-bound invite link or issue a grant; members open My Workspace to get their scoped kubeconfig, MCP config, and team Skills.'
       ),
-      href: '#/portal',
+      href: '#/teams/invites',
       internal: true,
     },
     {
-      label: text('2. 把接入包配进 Cursor / Claude Code / Codex', '2. Connect Cursor, Claude Code or Codex'),
+      label: text('2. 把接入包私下配进 Cursor / Claude Code / Codex', '2. Connect Cursor, Claude Code or Codex'),
       desc: text(
-        '把复制的 MCP 配置粘贴到本地 AI 工具里，让 AI 先自查自己能改哪个空间、有哪些禁止项。',
-        'Paste the MCP config into your local AI client and ask it to check its granted space and guardrails first.'
+        '在代码库外的本机私有目录安装接入包或本地 MCP 配置（切勿把凭据发到聊天里），先让 AI 自查目标空间与护栏限制。',
+        'Install the pack or MCP config privately outside your repo (never paste credentials into chat), then ask the agent to check its granted space and guardrails first.'
       ),
       href: guideURL(zh, 'ai-workflow'),
       internal: false,
@@ -301,15 +289,15 @@ export function MemberChecklist({ zh }: { zh: boolean }) {
         ))}
       </ol>
       <div className="kb-audit-tip">
-        <strong>{text('想马上自己试一遍？', 'Want to try it yourself right now?')}</strong>
+        <strong>{text('想查看普通成员看到的门户视角？', 'Want to preview the member workspace?')}</strong>
         <p>
           {text(
-            '管理员也可以直接进入「我的工作空间」，像普通成员一样亲自体验查看服务状态与领取个人沙盒。',
-            'Admins can also open My Workspace directly to experience claiming a space and generating an AI Access Pack.'
+            '管理员也可随时切换到「我的工作空间」，以成员视角查看已分配的项目空间、待验收预览版本与团队 Skill / MCP 能力包。',
+            'Admins can switch to My Workspace anytime to preview assigned spaces, releases awaiting verification, and team Skills & MCPs from a member perspective.'
           )}
         </p>
         <a className="kb-text-link" href="#/portal">
-          {text('立即进入我的工作空间', 'Open My Workspace')}
+          {text('进入我的工作空间', 'Open My Workspace')}
           <ArrowRight size={14} />
         </a>
       </div>

@@ -85,6 +85,33 @@ func (p *LocalAuthProvider) EnsureDefaults(ctx context.Context, defaultUser, def
 	return defaultUser, defaultPass, true, nil
 }
 
+func (p *LocalAuthProvider) buildIdentity(ctx context.Context, m *store.Member) *Identity {
+	m.NormalizeMemberships()
+	ms := make([]store.TeamMembership, len(m.Memberships))
+	copy(ms, m.Memberships)
+	if len(ms) > 0 {
+		if teams, err := p.store.ListTeams(ctx); err == nil {
+			names := make(map[string]string, len(teams))
+			for _, tm := range teams {
+				names[tm.ID] = tm.Name
+			}
+			for i := range ms {
+				if n := names[ms[i].TeamID]; n != "" {
+					ms[i].TeamName = n
+				}
+			}
+		}
+	}
+	return &Identity{
+		UserID:      m.ID,
+		Username:    m.Username,
+		DisplayName: m.DisplayName,
+		TeamID:      m.TeamID,
+		Role:        m.Role,
+		Memberships: ms,
+	}
+}
+
 func (p *LocalAuthProvider) AuthenticateCredentials(ctx context.Context, username, password string) (*Identity, string, error) {
 	m, err := p.store.GetMemberByUsername(ctx, strings.ToLower(strings.TrimSpace(username)))
 	if err != nil {
@@ -100,13 +127,7 @@ func (p *LocalAuthProvider) AuthenticateCredentials(ctx context.Context, usernam
 	if err := p.store.CreateSession(ctx, HashToken(rawToken), m.ID, time.Now().UTC().Add(7*24*time.Hour)); err != nil {
 		return nil, "", fmt.Errorf("create session: %w", err)
 	}
-	return &Identity{
-		UserID:      m.ID,
-		Username:    m.Username,
-		DisplayName: m.DisplayName,
-		TeamID:      m.TeamID,
-		Role:        m.Role,
-	}, rawToken, nil
+	return p.buildIdentity(ctx, m), rawToken, nil
 }
 
 func (p *LocalAuthProvider) AuthenticateRequest(ctx context.Context, r *http.Request) (*Identity, error) {
@@ -123,13 +144,7 @@ func (p *LocalAuthProvider) AuthenticateRequest(ctx context.Context, r *http.Req
 	if err != nil || m.Disabled || !m.CanLogin {
 		return nil, ErrUnauthorized
 	}
-	return &Identity{
-		UserID:      m.ID,
-		Username:    m.Username,
-		DisplayName: m.DisplayName,
-		TeamID:      m.TeamID,
-		Role:        m.Role,
-	}, nil
+	return p.buildIdentity(ctx, m), nil
 }
 
 func HashPassword(plain string) (string, error) {

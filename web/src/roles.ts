@@ -31,8 +31,8 @@ export function roleDescription(role: string | undefined, zh: boolean): string {
       : 'Manages team spaces, members, AI grants, and release requests within team budget.';
   }
   return zh
-    ? '进入「我的工作空间」查看分配的项目空间、运行状态、日志、申请进度及待验收版本，也可按需领取个人沙盒。'
-    : 'Uses My Workspace to inspect assigned spaces, logs, requests, previews, and optional sandboxes.';
+    ? '进入「我的工作空间」查看本人可访问的项目空间、服务日志与只读交付版本；开发迭代通过已签发的 AI 接入包执行（不含在线发版与审批验收）。'
+    : 'Uses My Workspace to view assigned spaces, logs, and read-only release previews. Development writes use issued AI access packs (no console release or sign-off).';
 }
 
 export const ROLE_OPTIONS: CanonicalRole[] = ['dev', 'lead', 'admin'];

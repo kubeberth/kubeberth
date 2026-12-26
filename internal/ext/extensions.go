@@ -10,17 +10,122 @@ import (
 // Identity represents an authenticated principal within KubeBerth.
 // Explicit camelCase JSON tags keep API responses strictly consistent with the frontend.
 type Identity struct {
-	UserID      string            `json:"id"`
-	Username    string            `json:"username"`
-	DisplayName string            `json:"displayName"`
-	TeamID      string            `json:"teamId,omitempty"`
-	Role        string            `json:"role"` // admin | lead | dev | qa | ops
-	TokenID     string            `json:"tokenId,omitempty"`
-	TokenName   string            `json:"tokenName,omitempty"`
-	ClusterID   string            `json:"clusterId,omitempty"`
-	SpaceID     string            `json:"spaceId,omitempty"`
-	Namespace   string            `json:"namespace,omitempty"`
-	Permissions store.Permissions `json:"permissions,omitempty"`
+	UserID      string                 `json:"id"`
+	Username    string                 `json:"username"`
+	DisplayName string                 `json:"displayName"`
+	TeamID      string                 `json:"teamId,omitempty"`
+	Role        string                 `json:"role"` // admin | ops | lead | dev | qa | pm
+	Memberships []store.TeamMembership `json:"memberships,omitempty"`
+	TokenID     string                 `json:"tokenId,omitempty"`
+	TokenName   string                 `json:"tokenName,omitempty"`
+	ClusterID   string                 `json:"clusterId,omitempty"`
+	SpaceID     string                 `json:"spaceId,omitempty"`
+	Namespace   string                 `json:"namespace,omitempty"`
+	Permissions store.Permissions      `json:"permissions,omitempty"`
+}
+
+func (id *Identity) IsGlobalAdmin() bool {
+	return id != nil && (id.Role == "admin" || id.Role == "ops")
+}
+
+func (id *Identity) HasTeam(teamID string) bool {
+	if id == nil || teamID == "" {
+		return false
+	}
+	if len(id.Memberships) > 0 {
+		for _, tm := range id.Memberships {
+			if tm.TeamID == teamID {
+				return true
+			}
+		}
+		return false
+	}
+	return id.TeamID == teamID
+}
+
+func (id *Identity) RoleInTeam(teamID string) string {
+	if id == nil || teamID == "" {
+		return ""
+	}
+	if id.IsGlobalAdmin() {
+		return id.Role
+	}
+	if len(id.Memberships) > 0 {
+		for _, tm := range id.Memberships {
+			if tm.TeamID == teamID {
+				return store.NormalizeTeamRole(tm.Role)
+			}
+		}
+		return ""
+	}
+	if id.TeamID == teamID {
+		return store.NormalizeTeamRole(id.Role)
+	}
+	return ""
+}
+
+func (id *Identity) IsLeadOf(teamID string) bool {
+	if id == nil || id.IsGlobalAdmin() || teamID == "" {
+		return false
+	}
+	return id.RoleInTeam(teamID) == "lead"
+}
+
+func (id *Identity) HasAnyLeadRole() bool {
+	if id == nil || id.IsGlobalAdmin() {
+		return false
+	}
+	if len(id.Memberships) > 0 {
+		for _, tm := range id.Memberships {
+			if tm.TeamID != "" && tm.Role == "lead" {
+				return true
+			}
+		}
+		return false
+	}
+	return id.Role == "lead" && id.TeamID != ""
+}
+
+func (id *Identity) ManagedTeamIDs() []string {
+	if id == nil || id.IsGlobalAdmin() {
+		return nil
+	}
+	if len(id.Memberships) > 0 {
+		seen := map[string]bool{}
+		var out []string
+		for _, tm := range id.Memberships {
+			if tm.TeamID != "" && tm.Role == "lead" && !seen[tm.TeamID] {
+				seen[tm.TeamID] = true
+				out = append(out, tm.TeamID)
+			}
+		}
+		return out
+	}
+	if id.Role == "lead" && id.TeamID != "" {
+		return []string{id.TeamID}
+	}
+	return nil
+}
+
+func (id *Identity) AccessibleTeamIDs() []string {
+	if id == nil {
+		return nil
+	}
+	if len(id.Memberships) > 0 {
+		seen := map[string]bool{}
+		out := make([]string, 0, len(id.Memberships))
+		for _, tm := range id.Memberships {
+			if tm.TeamID != "" && !seen[tm.TeamID] {
+				seen[tm.TeamID] = true
+				out = append(out, tm.TeamID)
+			}
+		}
+		return out
+	}
+	if id.TeamID != "" {
+		return []string{id.TeamID}
+	}
+	return nil
 }
 
 // AuthProvider is the Open Core extension slot for console authentication.

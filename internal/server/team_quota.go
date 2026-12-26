@@ -150,6 +150,79 @@ func (s *Server) checkTeamQuotaBudget(ctx context.Context, teamID, excludeSpaceI
 	return nil
 }
 
+// checkTeamQuotaDownsize prevents lowering a team's budget or space count cap below
+// what has already been allocated across existing spaces in that team.
+func (s *Server) checkTeamQuotaDownsize(ctx context.Context, teamID string, next store.ResourceQuotaSpec) error {
+	if strings.TrimSpace(teamID) == "" {
+		return nil
+	}
+	limitCPU, hasCPU, err := parsePositiveQuota(next.CPULimit, "CPU")
+	if err != nil {
+		return err
+	}
+	limitMem, hasMem, err := parsePositiveQuota(next.MemoryLimit, "memory")
+	if err != nil {
+		return err
+	}
+	limitStorage, hasStorage, err := parsePositiveQuota(next.StorageLimit, "storage")
+	if err != nil {
+		return err
+	}
+	hasPods := next.MaxPods > 0
+	hasSpaces := next.MaxSpaces > 0
+	if !hasCPU && !hasMem && !hasStorage && !hasPods && !hasSpaces {
+		return nil
+	}
+
+	spaces, err := s.store.ListSpaces(ctx, "", teamID)
+	if err != nil {
+		return fmt.Errorf("list team spaces: %w", err)
+	}
+	if hasSpaces && len(spaces) > next.MaxSpaces {
+		return fmt.Errorf("team space count limit (%d) cannot be lower than existing %d spaces", next.MaxSpaces, len(spaces))
+	}
+
+	var usedCPU, usedMem, usedStorage resource.Quantity
+	usedPods := 0
+	for _, sp := range spaces {
+		if sp == nil {
+			continue
+		}
+		if hasCPU && strings.TrimSpace(sp.Quota.CPULimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.CPULimit)); qErr == nil {
+				usedCPU.Add(q)
+			}
+		}
+		if hasMem && strings.TrimSpace(sp.Quota.MemoryLimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.MemoryLimit)); qErr == nil {
+				usedMem.Add(q)
+			}
+		}
+		if hasStorage && strings.TrimSpace(sp.Quota.StorageLimit) != "" {
+			if q, qErr := resource.ParseQuantity(strings.TrimSpace(sp.Quota.StorageLimit)); qErr == nil {
+				usedStorage.Add(q)
+			}
+		}
+		if hasPods && sp.Quota.MaxPods > 0 {
+			usedPods += sp.Quota.MaxPods
+		}
+	}
+
+	if hasCPU && usedCPU.Cmp(limitCPU) > 0 {
+		return fmt.Errorf("team CPU budget (%s) cannot be lower than already allocated spaces total (%s)", limitCPU.String(), usedCPU.String())
+	}
+	if hasMem && usedMem.Cmp(limitMem) > 0 {
+		return fmt.Errorf("team memory budget (%s) cannot be lower than already allocated spaces total (%s)", limitMem.String(), usedMem.String())
+	}
+	if hasStorage && usedStorage.Cmp(limitStorage) > 0 {
+		return fmt.Errorf("team storage budget (%s) cannot be lower than already allocated spaces total (%s)", limitStorage.String(), usedStorage.String())
+	}
+	if hasPods && usedPods > next.MaxPods {
+		return fmt.Errorf("team pod budget (%d) cannot be lower than already allocated spaces total (%d)", next.MaxPods, usedPods)
+	}
+	return nil
+}
+
 func parsePositiveQuota(raw, label string) (resource.Quantity, bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "0" {

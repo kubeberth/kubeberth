@@ -33,6 +33,10 @@ type productionPlan struct {
 	Objects       []string                `json:"objects"`
 	Workload      *k8s.ProductionWorkload `json:"workload,omitempty"`
 	SnapshotLabel string                  `json:"snapshotLabel,omitempty"`
+	BeforeYAML    string                  `json:"beforeYaml,omitempty"`
+	AfterYAML     string                  `json:"afterYaml,omitempty"`
+	ManagedBy     string                  `json:"managedBy,omitempty"`
+	Operation     string                  `json:"operation,omitempty"`
 	snapshot      *store.SpaceSnapshot
 	release       *store.AppRelease
 	versions      map[string]string
@@ -105,6 +109,9 @@ func (s *Server) planProduction(ctx context.Context, sp *store.Space, c *store.C
 	if sp.Sleeping {
 		return nil, errors.New("space is sleeping")
 	}
+	if depRel := s.findDeployingReleaseOnSpace(ctx, sp.ID); depRel != nil {
+		return nil, fmt.Errorf("release %s is currently deploying to this production space; wait for rollout completion first", depRel.Version)
+	}
 	switch change.Action {
 	case "restart", "scale":
 		if change.SnapshotID != "" || change.ReleaseID != "" || (change.Action == "restart" && change.Replicas != 0) {
@@ -150,14 +157,89 @@ func (s *Server) planProduction(ctx context.Context, sp *store.Space, c *store.C
 		if err != nil {
 			return nil, err
 		}
+		if qCheck, qErr := s.preflightStageQuota(ctx, c, sp, snap.ManifestYAML); qErr != nil {
+			return nil, qErr
+		} else if qCheck != nil && !qCheck.Allowed {
+			return nil, errors.New(qCheck.Summary)
+		}
+	case "apply_yaml":
+		if change.SnapshotID != "" || change.ReleaseID != "" || change.Replicas != 0 {
+			return nil, errors.New("incompatible yaml change parameters")
+		}
+		parsed, err := k8s.ParseAndValidateYAML(sp.Namespace, change.ManifestYAML)
+		if err != nil {
+			return nil, err
+		}
+		if change.Kind != "" && !strings.EqualFold(change.Kind, parsed.Spec.Kind) {
+			return nil, errors.New("yaml kind does not match requested target")
+		}
+		if change.Name != "" && change.Name != parsed.Name {
+			return nil, errors.New("yaml metadata.name does not match requested target")
+		}
+		plan.Change.Kind = parsed.Spec.Kind
+		plan.Change.Name = parsed.Name
+		plan.Change.ManifestYAML = parsed.CleanYAML
+		objKey := parsed.Spec.Kind + "/" + parsed.Name
+		live, err := s.k8sMgr.GetResourceYAML(ctx, c, sp.Namespace, parsed.Spec.Kind, parsed.Name)
+		if err != nil {
+			if !errors.Is(err, k8s.ErrYAMLNotFound) {
+				return nil, err
+			}
+			plan.BeforeYAML = ""
+			plan.Operation = "create"
+			plan.versions = map[string]string{objKey: ""}
+		} else {
+			if strings.TrimSpace(live.YAML) == strings.TrimSpace(parsed.CleanYAML) {
+				return nil, errors.New("no YAML changes detected")
+			}
+			plan.BeforeYAML = live.YAML
+			plan.ManagedBy = live.ManagedBy
+			plan.Operation = "update"
+			plan.versions = map[string]string{objKey: live.ResourceVersion}
+		}
+		plan.AfterYAML = parsed.CleanYAML
+		plan.Objects = []string{objKey}
+		if parsed.Spec.Kind == "Deployment" || parsed.Spec.Kind == "StatefulSet" || parsed.Spec.Kind == "DaemonSet" {
+			if qCheck, qErr := s.preflightStageQuota(ctx, c, sp, parsed.CleanYAML); qErr != nil {
+				return nil, qErr
+			} else if qCheck != nil && !qCheck.Allowed {
+				return nil, errors.New(qCheck.Summary)
+			}
+		}
+	case "delete_yaml":
+		if change.SnapshotID != "" || change.ReleaseID != "" || change.Replicas != 0 || change.ManifestYAML != "" {
+			return nil, errors.New("incompatible delete parameters")
+		}
+		spec, err := k8s.LookupEditableResource(change.Kind)
+		if err != nil {
+			return nil, err
+		}
+		if spec.Kind == "ConfigMap" && strings.TrimSpace(change.Name) == "kube-root-ca.crt" {
+			return nil, errors.New("system configmap kube-root-ca.crt is protected")
+		}
+		live, err := s.k8sMgr.GetResourceYAML(ctx, c, sp.Namespace, spec.Kind, change.Name)
+		if err != nil {
+			return nil, err
+		}
+		plan.Change.Kind = live.Kind
+		plan.Change.Name = live.Name
+		objKey := live.Kind + "/" + live.Name
+		plan.BeforeYAML = live.YAML
+		plan.AfterYAML = ""
+		plan.ManagedBy = live.ManagedBy
+		plan.Operation = "delete"
+		plan.Objects = []string{objKey}
+		plan.versions = map[string]string{objKey: live.ResourceVersion}
 	default:
 		return nil, errors.New("unknown production action")
 	}
 	manifest := ""
 	if plan.snapshot != nil {
 		manifest = plan.snapshot.ManifestYAML
+	} else if plan.Change.Action == "apply_yaml" {
+		manifest = plan.Change.ManifestYAML
 	}
-	b, err := json.Marshal([]any{c.ID, sp.ID, sp.TeamID, sp.Namespace, sp.Environment, sp.Frozen, change, plan.versions, manifest})
+	b, err := json.Marshal([]any{c.ID, sp.ID, sp.TeamID, sp.Namespace, sp.Environment, sp.Frozen, plan.Change, plan.versions, manifest})
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +249,7 @@ func (s *Server) planProduction(ctx context.Context, sp *store.Space, c *store.C
 
 func readProductionInput(w http.ResponseWriter, r *http.Request, needReason bool) (productionInput, bool) {
 	var body productionInput
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
 		writeErr(w, 400, "invalid production operation")
@@ -311,16 +393,25 @@ func (s *Server) approveProduction(w http.ResponseWriter, r *http.Request, req *
 func productionAudit(me *ext.Identity, sp *store.Space, plan *productionPlan, reason, requestID string) *store.AuditEvent {
 	name := plan.Change.Name
 	resource := plan.Change.Kind
+	verb := plan.Change.Action
 	if plan.Change.Action == "restore" {
 		name = plan.Change.SnapshotID
 		resource = "SpaceSnapshot"
+	} else if plan.Change.Action == "apply_yaml" {
+		if plan.Operation == "create" {
+			verb = "create"
+		} else {
+			verb = "update"
+		}
+	} else if plan.Change.Action == "delete_yaml" {
+		verb = "delete"
 	}
 	detail := reason
-	if plan.Change.Action == "scale" {
+	if plan.Change.Action == "scale" && plan.Workload != nil {
 		detail = fmt.Sprintf("%d → %d · %s", plan.Workload.Desired, plan.Change.Replicas, reason)
 	}
 	return &store.AuditEvent{Source: "console", RequestID: requestID, ClusterID: sp.ClusterID, SpaceID: sp.ID, TeamID: sp.TeamID,
-		MemberID: me.UserID, Username: me.Username, Verb: plan.Change.Action, Namespace: sp.Namespace, Resource: resource, Name: name, Detail: detail, CreatedAt: time.Now().UTC()}
+		MemberID: me.UserID, Username: me.Username, Verb: verb, Namespace: sp.Namespace, Resource: resource, Name: name, Detail: detail, CreatedAt: time.Now().UTC()}
 }
 
 func (s *Server) executeProductionPlan(w http.ResponseWriter, r *http.Request, sp *store.Space, c *store.Cluster, plan *productionPlan, reason string, req *store.ResourceRequest) {
@@ -352,12 +443,58 @@ func (s *Server) executeProductionPlan(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	applied := 0
+	autoSnapshotID := ""
 	var result *k8s.ProductionWorkload
 	var err error
 	if plan.snapshot != nil {
 		applied, err = s.k8sMgr.RestoreReviewedSnapshot(ctx, c, sp.Namespace, plan.snapshot.ManifestYAML, plan.versions)
 		if err == nil && (applied == 0 || applied != len(plan.Objects)) {
 			err = errors.New("incomplete snapshot restore")
+		}
+	} else if plan.Change.Action == "apply_yaml" || plan.Change.Action == "delete_yaml" {
+		// Automatically capture a pre-change safety snapshot so production YAML edits can always be rolled back.
+		if snapYAML, snapCount, snapErr := s.k8sMgr.CaptureSpaceSnapshot(ctx, c, sp.Namespace); snapErr == nil && snapCount > 0 {
+			snap := &store.SpaceSnapshot{
+				ID:            "snap-" + uuid.NewString(),
+				SpaceID:       sp.ID,
+				ClusterID:     c.ID,
+				Namespace:     sp.Namespace,
+				Label:         fmt.Sprintf("pre-yaml-%s-%s", strings.ToLower(plan.Change.Kind), now.Format("0102-1504")),
+				Note:          reason,
+				ResourceCount: snapCount,
+				ManifestYAML:  snapYAML,
+				CreatedBy:     me.Username,
+			}
+			if createErr := s.store.CreateSpaceSnapshot(ctx, snap); createErr == nil {
+				autoSnapshotID = snap.ID
+			}
+		}
+		objKey := plan.Change.Kind + "/" + plan.Change.Name
+		expectedRV := plan.versions[objKey]
+		if plan.Change.Action == "apply_yaml" {
+			var res *k8s.ApplyResourceResult
+			res, err = s.k8sMgr.ApplyResourceYAML(ctx, c, sp.Namespace, plan.Change.ManifestYAML, expectedRV, true)
+			if err == nil && res != nil {
+				applied = 1
+				_ = s.store.UpsertResourceAttribution(ctx, &store.ResourceAttribution{
+					ClusterID:       c.ID,
+					Namespace:       sp.Namespace,
+					APIGroup:        res.APIGroup,
+					Resource:        res.Resource,
+					Name:            res.Name,
+					CreatedByUserID: me.UserID,
+					CreatedByUser:   me.Username,
+					UpdatedByUserID: me.UserID,
+					UpdatedByUser:   me.Username,
+				})
+			}
+		} else {
+			var spec k8s.EditableResourceSpec
+			spec, err = s.k8sMgr.DeleteResourceObject(ctx, c, sp.Namespace, plan.Change.Kind, plan.Change.Name, expectedRV)
+			if err == nil {
+				applied = 1
+				_ = s.store.DeleteResourceAttribution(ctx, c.ID, sp.Namespace, spec.GVR.Group, spec.GVR.Resource, plan.Change.Name)
+			}
 		}
 	} else {
 		var updated k8s.ProductionWorkload
@@ -382,6 +519,8 @@ func (s *Server) executeProductionPlan(w http.ResponseWriter, r *http.Request, s
 	outcome.DurationMs = time.Since(now).Milliseconds()
 	if plan.snapshot != nil {
 		outcome.Detail = fmt.Sprintf("%d/%d · %s", applied, len(plan.Objects), reason)
+	} else if autoSnapshotID != "" {
+		outcome.Detail = fmt.Sprintf("%s (snapshot: %s)", reason, autoSnapshotID)
 	}
 	logErr := s.store.RecordAuditEvent(saveCtx, outcome)
 	if req != nil {
@@ -408,5 +547,5 @@ func (s *Server) executeProductionPlan(w http.ResponseWriter, r *http.Request, s
 		writeJSON(w, 200, req)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"operationId": id, "appliedResources": applied, "workload": result, "status": "submitted", "restoredCount": applied})
+	writeJSON(w, 200, map[string]any{"operationId": id, "appliedResources": applied, "workload": result, "status": "submitted", "restoredCount": applied, "autoSnapshotId": autoSnapshotID})
 }

@@ -563,6 +563,7 @@ func (h *Handler) recordSideChannel(pctx *ext.ProxyRequestContext, parsed Parsed
 			Denied:      pctx.DeniedReason != "" || pctx.StatusCode == http.StatusForbidden,
 			Detail:      pctx.DeniedReason,
 		}
+		store.SanitizeAuditEvent(ev)
 		_ = h.store.RecordAuditEvent(ctx, ev)
 		if h.registry != nil {
 			for _, sink := range h.registry.AuditSinks {

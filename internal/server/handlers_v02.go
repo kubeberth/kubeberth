@@ -321,6 +321,13 @@ func (s *Server) handleRollbackSpaceSnapshot(w http.ResponseWriter, r *http.Requ
 		s.submitProduction(w, r, sp.ID, "", snap.ID)
 		return
 	}
+	if qCheck, qErr := s.preflightStageQuota(r.Context(), c, sp, snap.ManifestYAML); qErr != nil {
+		writeErr(w, http.StatusBadGateway, qErr.Error())
+		return
+	} else if qCheck != nil && !qCheck.Allowed {
+		writeQuotaExceeded(w, qCheck)
+		return
+	}
 	applied, err := s.k8sMgr.RollbackSpaceSnapshot(r.Context(), c, sp.Namespace, snap.ManifestYAML)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -723,6 +730,7 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 // --- Real Metrics Time-Series Sampler (Zero Fake Sparklines) ---
 
 func (s *Server) StartMetricsSampler(ctx context.Context) {
+	s.StartProdRolloutReconciler(ctx)
 	go func() {
 		// Record an initial point shortly after startup, then every 2 minutes
 		select {

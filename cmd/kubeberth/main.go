@@ -2,9 +2,11 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,7 +42,7 @@ func main() {
 		Use:   "kubeberth",
 		Short: "Kubernetes Governance for Coding Agents",
 	}
-	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
+	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newSyncCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -319,14 +321,20 @@ func newLoginCmd() *cobra.Command {
 				return fmt.Errorf("vend sandbox failed (%d): %s", respVend.StatusCode, strings.TrimSpace(string(vendBody)))
 			}
 			var pack struct {
-				RawToken       string `json:"rawToken"`
-				KubeconfigYAML string `json:"kubeconfigYaml"`
-				SkillMD        string `json:"skillMd"`
-				MCPURL         string `json:"mcpUrl"`
-				Space          struct {
+				RawToken        string `json:"rawToken"`
+				KubeconfigYAML  string `json:"kubeconfigYaml"`
+				SkillMD         string `json:"skillMd"`
+				MCPURL          string `json:"mcpUrl"`
+				AIAccessPackB64 string `json:"aiAccessPackB64"`
+				Space           struct {
 					Name      string `json:"name"`
 					Namespace string `json:"namespace"`
 				} `json:"space"`
+				AIKit struct {
+					KitHash    string `json:"kitHash"`
+					SkillCount int    `json:"skillCount"`
+					MCPCount   int    `json:"mcpCount"`
+				} `json:"aiKit"`
 			}
 			if err := json.Unmarshal(vendBody, &pack); err != nil {
 				return err
@@ -334,6 +342,13 @@ func newLoginCmd() *cobra.Command {
 
 			if err := os.MkdirAll(outputDir, 0o700); err != nil {
 				return err
+			}
+			if pack.AIAccessPackB64 != "" {
+				if zipRaw, err := base64.StdEncoding.DecodeString(pack.AIAccessPackB64); err == nil {
+					if err := extractPackZipSafely(zipRaw, outputDir); err != nil {
+						return fmt.Errorf("extract AI workspace pack: %w", err)
+					}
+				}
 			}
 			kcFile := filepath.Join(outputDir, "kubeconfig.yaml")
 			skillFile := filepath.Join(outputDir, "SKILL.md")
@@ -369,9 +384,10 @@ func newLoginCmd() *cobra.Command {
 			fmt.Println("=======================================================")
 			fmt.Printf("  Dev Sandbox Ready: %s (ns/%s)\n", pack.Space.Name, pack.Space.Namespace)
 			fmt.Printf("  Kubeconfig: %s\n", kcFile)
-			fmt.Printf("  AI Skill:   %s\n", skillFile)
-			fmt.Printf("  Cursor MCP: %s\n", mcpFile)
+			fmt.Printf("  AI Skills:  %s (%d bundled skills, hash=%s)\n", filepath.Join(outputDir, "skills"), pack.AIKit.SkillCount, pack.AIKit.KitHash)
+			fmt.Printf("  MCP Config: %s (%d MCP servers)\n", filepath.Join(outputDir, "mcp", "mcp.template.json"), pack.AIKit.MCPCount)
 			fmt.Println("-------------------------------------------------------")
+			fmt.Printf("  Quick Setup: %s/install-ai-env.sh --client auto\n", outputDir)
 			fmt.Printf("  Next: export KUBECONFIG=%s && kubectl get pods\n", kcFile)
 			fmt.Println("=======================================================")
 			return nil
@@ -386,6 +402,144 @@ func newLoginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&templateID, "template", "", "Optional Space Template ID (defaults to first available team template)")
 	cmd.Flags().StringVar(&spaceName, "space", "", "Dev Sandbox name to create (defaults to <username>-dev)")
 	cmd.Flags().StringVar(&outputDir, "output-dir", "./.kubeberth", "Directory to save kubeconfig.yaml, SKILL.md, and mcp.json")
+	return cmd
+}
+
+func extractPackZipSafely(zipRaw []byte, destDir string) error {
+	zr, err := zip.NewReader(bytes.NewReader(zipRaw), int64(len(zipRaw)))
+	if err != nil {
+		return err
+	}
+	cleanDest := filepath.Clean(destDir)
+	for _, f := range zr.File {
+		name := filepath.Clean(f.Name)
+		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+			continue
+		}
+		target := filepath.Join(cleanDest, name)
+		if target != cleanDest && !strings.HasPrefix(target, cleanDest+string(os.PathSeparator)) {
+			continue
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, 2<<20))
+		_ = rc.Close()
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if name == "kubeconfig.yaml" {
+			mode = 0o600
+		} else if name == "install-ai-env.sh" || (f.Mode()&0o111) != 0 {
+			mode = 0o755
+		}
+		if err := os.WriteFile(target, data, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// newSyncCmd refreshes team Skills and credential-free MCP templates using an existing KubeBerth
+// Bearer token without requiring token rotation.
+func newSyncCmd() *cobra.Command {
+	var (
+		serverURL string
+		token     string
+		dir       string
+		caFile    string
+	)
+	cmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Sync latest team Skills & MCP templates without rotating your KubeBerth token",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+			if base == "" {
+				apiURL := strings.TrimSpace(os.Getenv("KB_API"))
+				base = strings.TrimSuffix(strings.TrimRight(apiURL, "/"), "/openapi/v1")
+			}
+			if base == "" {
+				return fmt.Errorf("--server or KB_API env is required")
+			}
+			tok := strings.TrimSpace(token)
+			if tok == "" {
+				tok = strings.TrimSpace(os.Getenv("KB_TOKEN"))
+			}
+			if tok == "" {
+				return fmt.Errorf("--token or KB_TOKEN env is required")
+			}
+			client, err := onboardingHTTPClient(caFile)
+			if err != nil {
+				return err
+			}
+			req, err := http.NewRequest(http.MethodGet, base+"/openapi/v1/ai-kit", nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := client.Do(req)
+			if err != nil {
+				return fmt.Errorf("fetch team AI kit: %w", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				return fmt.Errorf("sync failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			}
+			var res struct {
+				TeamName    string `json:"teamName"`
+				KitHash     string `json:"kitHash"`
+				SyncPackB64 string `json:"syncPackB64"`
+				Summary     struct {
+					SkillCount int      `json:"skillCount"`
+					MCPCount   int      `json:"mcpCount"`
+					SkillSlugs []string `json:"skillSlugs"`
+				} `json:"summary"`
+			}
+			if err := json.Unmarshal(body, &res); err != nil {
+				return err
+			}
+			zipRaw, err := base64.StdEncoding.DecodeString(res.SyncPackB64)
+			if err != nil {
+				return fmt.Errorf("decode sync archive: %w", err)
+			}
+			targetDir := strings.TrimSpace(dir)
+			if targetDir == "" {
+				home, _ := os.UserHomeDir()
+				targetDir = filepath.Join(home, ".kubeberth", "ai-kit")
+			}
+			if err := os.MkdirAll(targetDir, 0o755); err != nil {
+				return err
+			}
+			if err := extractPackZipSafely(zipRaw, targetDir); err != nil {
+				return err
+			}
+			fmt.Println("=======================================================")
+			fmt.Printf("  Team AI Kit Synced: %s (hash=%s)\n", res.TeamName, res.KitHash)
+			fmt.Printf("  Skills (%d): %s\n", res.Summary.SkillCount, strings.Join(res.Summary.SkillSlugs, ", "))
+			fmt.Printf("  MCPs:       %d\n", res.Summary.MCPCount)
+			fmt.Printf("  Output:     %s\n", targetDir)
+			fmt.Println("-------------------------------------------------------")
+			fmt.Printf("  Apply to local AI clients: %s/install-ai-env.sh --client auto\n", targetDir)
+			fmt.Println("=======================================================")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&serverURL, "server", "", "KubeBerth server URL (or read from KB_API env)")
+	cmd.Flags().StringVar(&token, "token", "", "KubeBerth Bearer token (or read from KB_TOKEN env)")
+	cmd.Flags().StringVar(&dir, "dir", "", "Target directory to unpack synced skills & MCP templates (default ~/.kubeberth/ai-kit)")
+	cmd.Flags().StringVar(&caFile, "ca-file", "", "Public endpoint CA PEM for HTTPS verification")
 	return cmd
 }
 

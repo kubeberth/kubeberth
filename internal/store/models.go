@@ -119,21 +119,183 @@ type Team struct {
 	UpdatedAt       time.Time         `json:"updatedAt"`
 }
 
+// TeamMembership binds a Member to a Team with an independent per-team role (lead | dev | qa | pm).
+type TeamMembership struct {
+	TeamID   string `json:"teamId"`
+	TeamName string `json:"teamName,omitempty"`
+	Role     string `json:"role"` // lead | dev | qa | pm
+}
+
 // Member represents a developer, PM, QA, lead, or ops person.
 // By default CanLogin is false — downstream users do NOT need console accounts.
 type Member struct {
-	ID           string    `json:"id"`
-	Username     string    `json:"username"`
-	DisplayName  string    `json:"displayName"`
-	TeamID       string    `json:"teamId"`
-	TeamName     string    `json:"teamName,omitempty"`
-	Role         string    `json:"role"` // admin | lead | dev | pm | qa | ops
-	CanLogin     bool      `json:"canLogin"`
-	HasPassword  bool      `json:"hasPassword,omitempty"`
-	PasswordHash string    `json:"-"`
-	Disabled     bool      `json:"disabled"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID           string           `json:"id"`
+	Username     string           `json:"username"`
+	DisplayName  string           `json:"displayName"`
+	TeamID       string           `json:"teamId"`
+	TeamName     string           `json:"teamName,omitempty"`
+	Role         string           `json:"role"` // Platform role (admin | ops) or derived highest team role (lead | dev | qa | pm)
+	Memberships  []TeamMembership `json:"memberships,omitempty"`
+	CanLogin     bool             `json:"canLogin"`
+	HasPassword  bool             `json:"hasPassword,omitempty"`
+	PasswordHash string           `json:"-"`
+	Disabled     bool             `json:"disabled"`
+	CreatedAt    time.Time        `json:"createdAt"`
+	UpdatedAt    time.Time        `json:"updatedAt"`
+}
+
+func NormalizeTeamRole(role string) string {
+	switch role {
+	case "lead", "dev", "qa", "pm":
+		return role
+	default:
+		return "dev"
+	}
+}
+
+// NormalizeMemberships keeps Member.Memberships, Member.TeamID, and Member.Role mutually consistent
+// while preserving backward compatibility with legacy single-team records.
+func (m *Member) NormalizeMemberships() {
+	if m == nil {
+		return
+	}
+	isPlatform := m.Role == "admin" || m.Role == "ops"
+	if len(m.Memberships) > 0 {
+		seen := make(map[string]int, len(m.Memberships))
+		clean := make([]TeamMembership, 0, len(m.Memberships))
+		for _, tm := range m.Memberships {
+			tid := tm.TeamID
+			if tid == "" {
+				continue
+			}
+			role := NormalizeTeamRole(tm.Role)
+			if isPlatform && (tm.Role == "admin" || tm.Role == "ops") {
+				role = "lead"
+			}
+			if idx, ok := seen[tid]; ok {
+				clean[idx].Role = role
+				if tm.TeamName != "" {
+					clean[idx].TeamName = tm.TeamName
+				}
+			} else {
+				seen[tid] = len(clean)
+				clean = append(clean, TeamMembership{TeamID: tid, TeamName: tm.TeamName, Role: role})
+			}
+		}
+		m.Memberships = clean
+		if len(clean) > 0 {
+			m.TeamID = clean[0].TeamID
+			if !isPlatform {
+				derived := clean[0].Role
+				for _, tm := range clean {
+					if tm.Role == "lead" {
+						derived = "lead"
+						break
+					}
+				}
+				m.Role = derived
+			}
+		} else {
+			m.TeamID = ""
+			if !isPlatform {
+				m.Role = NormalizeTeamRole(m.Role)
+			}
+		}
+		return
+	}
+	// Legacy record without explicit Memberships: derive from TeamID + Role.
+	if m.TeamID != "" {
+		if isPlatform {
+			m.Memberships = []TeamMembership{{TeamID: m.TeamID, TeamName: m.TeamName, Role: "lead"}}
+		} else {
+			r := NormalizeTeamRole(m.Role)
+			m.Role = r
+			m.Memberships = []TeamMembership{{TeamID: m.TeamID, TeamName: m.TeamName, Role: r}}
+		}
+	} else if !isPlatform {
+		m.Role = NormalizeTeamRole(m.Role)
+	}
+}
+
+func (m *Member) HasTeam(teamID string) bool {
+	if m == nil || teamID == "" {
+		return false
+	}
+	if len(m.Memberships) > 0 {
+		for _, tm := range m.Memberships {
+			if tm.TeamID == teamID {
+				return true
+			}
+		}
+		return false
+	}
+	return m.TeamID == teamID
+}
+
+func (m *Member) RoleInTeam(teamID string) string {
+	if m == nil || teamID == "" {
+		return ""
+	}
+	if m.Role == "admin" || m.Role == "ops" {
+		return m.Role
+	}
+	if len(m.Memberships) > 0 {
+		for _, tm := range m.Memberships {
+			if tm.TeamID == teamID {
+				return NormalizeTeamRole(tm.Role)
+			}
+		}
+		return ""
+	}
+	if m.TeamID == teamID {
+		return NormalizeTeamRole(m.Role)
+	}
+	return ""
+}
+
+func (m *Member) IsLeadOf(teamID string) bool {
+	if m == nil || m.Role == "admin" || m.Role == "ops" {
+		return false
+	}
+	return m.RoleInTeam(teamID) == "lead"
+}
+
+func (m *Member) ManagedTeamIDs() []string {
+	if m == nil || m.Role == "admin" || m.Role == "ops" {
+		return nil
+	}
+	if len(m.Memberships) > 0 {
+		var out []string
+		for _, tm := range m.Memberships {
+			if tm.TeamID != "" && tm.Role == "lead" {
+				out = append(out, tm.TeamID)
+			}
+		}
+		return out
+	}
+	if m.Role == "lead" && m.TeamID != "" {
+		return []string{m.TeamID}
+	}
+	return nil
+}
+
+func (m *Member) AccessibleTeamIDs() []string {
+	if m == nil {
+		return nil
+	}
+	if len(m.Memberships) > 0 {
+		out := make([]string, 0, len(m.Memberships))
+		for _, tm := range m.Memberships {
+			if tm.TeamID != "" {
+				out = append(out, tm.TeamID)
+			}
+		}
+		return out
+	}
+	if m.TeamID != "" {
+		return []string{m.TeamID}
+	}
+	return nil
 }
 
 type Cluster struct {
@@ -268,12 +430,13 @@ type KubeconfigToken struct {
 
 // ResourceRequest represents an infrastructure resource request submitted by AI (via OpenAPI) or admin.
 type ProductionChange struct {
-	Action     string `json:"action"`
-	Kind       string `json:"kind,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Replicas   int32  `json:"replicas,omitempty"`
-	SnapshotID string `json:"snapshotId,omitempty"`
-	ReleaseID  string `json:"releaseId,omitempty"`
+	Action       string `json:"action"`
+	Kind         string `json:"kind,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Replicas     int32  `json:"replicas,omitempty"`
+	SnapshotID   string `json:"snapshotId,omitempty"`
+	ReleaseID    string `json:"releaseId,omitempty"`
+	ManifestYAML string `json:"manifestYaml,omitempty"`
 }
 
 type ResourceRequest struct {
@@ -283,8 +446,8 @@ type ResourceRequest struct {
 	TaskTokenID     string            `json:"taskTokenId,omitempty"`
 	TaskID          string            `json:"taskId,omitempty"`
 	ID              string            `json:"id"`
-	Type            string            `json:"type"`   // storage | route | nodeport | quota
-	Status          string            `json:"status"` // pending | approved | rejected | expired
+	Type            string            `json:"type"`   // storage | route | nodeport | quota | release_prod | production_change
+	Status          string            `json:"status"` // pending | executing | approved | rejected | expired | failed
 	ClusterID       string            `json:"clusterId"`
 	ClusterName     string            `json:"clusterName,omitempty"`
 	TeamID          string            `json:"teamId"`
@@ -332,6 +495,17 @@ type ResourceRequest struct {
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ResourceRequestHistoryCounts summarizes processed request counts across the full filtered
+// history scope (excluding pending/executing) prior to outcome slicing and pagination.
+type ResourceRequestHistoryCounts struct {
+	All      int `json:"all"`
+	Approved int `json:"approved"`
+	Auto     int `json:"auto"`
+	Rejected int `json:"rejected"`
+	Expired  int `json:"expired"`
+	Failed   int `json:"failed"`
 }
 
 // ChartRecord is a Helm Chart version stored in the optional Chart Catalog.
@@ -401,17 +575,22 @@ type AuditFilter struct {
 	TokenID    string
 	TaskID     string
 	OnlyDenied bool
+	OnlyFailed bool
 	ClusterID  string
 	TeamID     string
+	TeamIDs    []string
 	SpaceID    string
 	Namespace  string
 	MemberID   string
 	Username   string
 	Usernames  []string
 	Verb       string
+	Verbs      []string
 	Source     string
 	OnlyExec   bool
+	Since      *time.Time
 	Limit      int
+	Offset     int
 }
 
 type PluginAITool struct {
@@ -503,7 +682,10 @@ type AppRelease struct {
 	TestDeploymentRevision string     `json:"testDeploymentRevision,omitempty"`
 	TestVerifiedBy         string     `json:"testVerifiedBy,omitempty"`
 	TestVerifiedAt         *time.Time `json:"testVerifiedAt,omitempty"`
-	ProdStatus             string     `json:"prodStatus"` // pending | approval_pending | deployed | rolled_back | failed
+	ProdStatus             string     `json:"prodStatus"` // pending | approval_pending | deploying | deployed | rolled_back | failed
+	ProdStatusReason       string     `json:"prodStatusReason,omitempty"`
+	ProdDeployStartedAt    *time.Time `json:"prodDeployStartedAt,omitempty"`
+	ProdIsRollback         bool       `json:"prodIsRollback,omitempty"`
 	ProdApprovalRequestID  string     `json:"prodApprovalRequestId,omitempty"`
 	ProdPreSnapshotID      string     `json:"prodPreSnapshotId,omitempty"`
 	ProdPreSnapshotState   string     `json:"prodPreSnapshotState,omitempty"` // captured | first_deploy | missing
@@ -538,17 +720,21 @@ type SpaceTemplate struct {
 
 // TeamInvite is a shareable link/code for employees/PMs to self-onboard into /portal without manual admin account creation.
 type TeamInvite struct {
-	ID        string     `json:"id"`
-	Code      string     `json:"code"`
-	TeamID    string     `json:"teamId"`
-	TeamName  string     `json:"teamName,omitempty"`
-	Role      string     `json:"role"` // dev | pm | qa
-	MaxUses   int        `json:"maxUses"`
-	UsedCount int        `json:"usedCount"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Revoked   bool       `json:"revoked"`
-	CreatedBy string     `json:"createdBy"`
-	CreatedAt time.Time  `json:"createdAt"`
+	ID           string     `json:"id"`
+	Code         string     `json:"code"`
+	TeamID       string     `json:"teamId"`
+	TeamName     string     `json:"teamName,omitempty"`
+	Role         string     `json:"role"` // dev | pm | qa
+	SpaceIDs     []string   `json:"spaceIds,omitempty"`
+	SpaceNames   []string   `json:"spaceNames,omitempty"`
+	GrantPreset  string     `json:"grantPreset,omitempty"`  // readonly | deploy | edit
+	GrantTTLDays int        `json:"grantTtlDays,omitempty"` // 0 = never, default 30 when spaces bound
+	MaxUses      int        `json:"maxUses"`
+	UsedCount    int        `json:"usedCount"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	Revoked      bool       `json:"revoked"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
 }
 
 // SSOConfig stores enterprise identity provider settings (Feishu / DingTalk / WeCom / OIDC) for self-service portal & console SSO.
@@ -562,4 +748,69 @@ type SSOConfig struct {
 	DefaultTeamID string `json:"defaultTeamId,omitempty"`
 	AutoCreate    bool   `json:"autoCreate"`
 	WebhookSecret string `json:"-"`
+}
+
+// --- Team AI Kit: Skill Market, MCP Catalog & Unified Workspace Access Pack ---
+
+// AISkill represents a reusable Agent Skill (SKILL.md standard) managed by the platform or a team
+// and automatically bundled into developers' AI Access Packs.
+type AISkill struct {
+	ID          string    `json:"id"`
+	Slug        string    `json:"slug"`        // ^[a-z0-9][a-z0-9-]{1,62}$
+	Name        string    `json:"name"`        // Display title
+	Description string    `json:"description"` // Concise when-to-use summary
+	Category    string    `json:"category"`    // container | k8s | backend | frontend | security | custom
+	Version     string    `json:"version"`     // e.g. 1.0.0
+	Scope       string    `json:"scope"`       // builtin | global | team
+	TeamID      string    `json:"teamId,omitempty"`
+	SourceType  string    `json:"sourceType"` // builtin | manual | url
+	SourceURL   string    `json:"sourceUrl,omitempty"`
+	Content     string    `json:"content"` // Full SKILL.md markdown body
+	Tags        []string  `json:"tags,omitempty"`
+	Enabled     bool      `json:"enabled"`
+	CreatedBy   string    `json:"createdBy,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// EnvKeySpec declares an environment variable name required by an external MCP server.
+// Only variable names and guidance are stored — never plaintext personal secrets.
+type EnvKeySpec struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required"`
+}
+
+// AIMCPServer represents a team/platform-cataloged external MCP server distributed alongside
+// KubeBerth's built-in /mcp endpoint inside developers' AI Access Packs.
+type AIMCPServer struct {
+	ID              string            `json:"id"`
+	Slug            string            `json:"slug"` // Unique per scope/team, used as mcpServers key
+	Name            string            `json:"name"`
+	Description     string            `json:"description"`
+	Scope           string            `json:"scope"` // global | team
+	TeamID          string            `json:"teamId,omitempty"`
+	Transport       string            `json:"transport"` // http | sse | stdio
+	URL             string            `json:"url,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	AuthMode        string            `json:"authMode"` // none | kubeberth_token | env_bearer | env_headers
+	EnvKeys         []EnvKeySpec      `json:"envKeys,omitempty"`
+	HeadersTemplate map[string]string `json:"headersTemplate,omitempty"` // Values must use ${VAR} placeholders only
+	Enabled         bool              `json:"enabled"`
+	CreatedBy       string            `json:"createdBy,omitempty"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	UpdatedAt       time.Time         `json:"updatedAt"`
+}
+
+// TeamAIKitConfig defines which Skills, MCP servers, and team-level instructions are automatically
+// bundled when issuing or syncing AI Access Packs for a team's Project Spaces.
+type TeamAIKitConfig struct {
+	TeamID             string    `json:"teamId"`
+	SkillIDs           []string  `json:"skillIds"`
+	MCPIDs             []string  `json:"mcpIds"`
+	IncludeBuiltinMCP  bool      `json:"includeBuiltinMcp"`
+	CustomInstructions string    `json:"customInstructions,omitempty"`
+	UpdatedBy          string    `json:"updatedBy,omitempty"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }

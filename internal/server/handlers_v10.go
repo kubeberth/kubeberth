@@ -92,36 +92,48 @@ func auditCSVText(text string) string {
 
 func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) || (isTeamLead(me) && me.TeamID == "") {
+	if !isAdminOrOps(me) || (isTeamLead(me) && len(me.ManagedTeamIDs()) == 0) {
 		writeErr(w, http.StatusForbidden, "admin or team lead permission required")
 		return
 	}
 	q := r.URL.Query()
-	if id := q.Get("taskId"); id != "" && !store.ValidTaskID(id) {
-		writeErr(w, http.StatusBadRequest, "invalid task identifier")
+	teamID := strings.TrimSpace(q.Get("teamId"))
+	var managedTeamIDs []string
+	if isTeamLead(me) {
+		managed := me.ManagedTeamIDs()
+		if teamID != "" {
+			if !me.IsLeadOf(teamID) {
+				writeErr(w, http.StatusForbidden, "team audit access denied")
+				return
+			}
+		} else if len(managed) == 1 {
+			teamID = managed[0]
+		} else {
+			managedTeamIDs = managed
+		}
+	}
+	filter, err := s.parseAuditFilter(r, teamID, 2000)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	teamID := q.Get("teamId")
-	if isTeamLead(me) {
-		teamID = me.TeamID
+	if len(managedTeamIDs) > 0 {
+		filter.TeamIDs = managedTeamIDs
 	}
-	onlyDenied := q.Get("onlyDenied") == "true"
-	usernameQuery := strings.TrimSpace(q.Get("username"))
-	items, err := s.store.ListAuditEvents(r.Context(), store.AuditFilter{
-		TaskID: q.Get("taskId"), TokenID: q.Get("tokenId"), OnlyDenied: onlyDenied,
-		ClusterID: q.Get("clusterId"),
-		TeamID:    teamID,
-		SpaceID:   q.Get("spaceId"),
-		Namespace: q.Get("namespace"),
-		Username:  usernameQuery,
-		Usernames: s.resolveFuzzyAuditUsernames(r.Context(), teamID, usernameQuery),
-		Verb:      q.Get("verb"),
-		OnlyExec:  q.Get("onlyExec") == "true",
-		Limit:     2000,
-	})
+	onlyDenied := filter.OnlyDenied
+	items, err := s.store.ListAuditEvents(r.Context(), filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if len(managedTeamIDs) > 0 {
+		scoped := make([]*store.AuditEvent, 0, len(items))
+		for _, ev := range items {
+			if ev != nil && me.IsLeadOf(ev.TeamID) {
+				scoped = append(scoped, ev)
+			}
+		}
+		items = scoped
 	}
 
 	var buf bytes.Buffer
@@ -132,24 +144,30 @@ func (s *Server) handleExportAuditCSV(w http.ResponseWriter, r *http.Request) {
 		"Timestamp", "Username", "TokenName", "ClusterID", "Namespace",
 		"Verb", "Resource", "Name", "StatusCode", "Denied", "IsExec", "DurationMs", "Detail", "SpaceID", "CredentialID", "TaskID", "Source", "RequestID",
 	})
-	for _, ev := range items {
-		if onlyDenied && !ev.Denied {
+	for _, rawEv := range items {
+		ev := store.SanitizedAuditEvent(rawEv)
+		if ev == nil || (onlyDenied && !ev.Denied) {
 			continue
 		}
 		_ = cw.Write([]string{
 			ev.CreatedAt.Format(time.RFC3339),
 			auditCSVText(ev.Username),
 			auditCSVText(ev.TokenName),
-			ev.ClusterID,
+			auditCSVText(ev.ClusterID),
 			auditCSVText(ev.Namespace),
-			ev.Verb,
+			auditCSVText(ev.Verb),
 			auditCSVText(ev.Resource),
 			auditCSVText(ev.Name),
 			fmt.Sprintf("%d", ev.StatusCode),
 			fmt.Sprintf("%v", ev.Denied),
 			fmt.Sprintf("%v", ev.IsExec),
 			fmt.Sprintf("%d", ev.DurationMs),
-			auditCSVText(ev.Detail), ev.SpaceID, ev.TokenID, ev.TaskID, ev.Source, ev.RequestID,
+			auditCSVText(ev.Detail),
+			auditCSVText(ev.SpaceID),
+			auditCSVText(ev.TokenID),
+			auditCSVText(ev.TaskID),
+			auditCSVText(ev.Source),
+			auditCSVText(ev.RequestID),
 		})
 	}
 	cw.Flush()

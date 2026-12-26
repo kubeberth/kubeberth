@@ -1,9 +1,16 @@
+export interface TeamMembership {
+  teamId: string;
+  teamName?: string;
+  role: string; // lead | dev | qa | pm
+}
+
 export interface Identity {
   id: string;
   username: string;
   displayName: string;
   role: string;
   teamId?: string;
+  memberships?: TeamMembership[];
 }
 
 export interface CapturePlan {
@@ -81,6 +88,7 @@ export interface Member {
   teamId: string;
   teamName?: string;
   role: string;
+  memberships?: TeamMembership[];
   canLogin: boolean;
   hasPassword?: boolean;
   disabled: boolean;
@@ -250,6 +258,100 @@ export interface KubeconfigToken {
   createdAt: string;
 }
 
+export interface AISkill {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: 'container' | 'k8s' | 'backend' | 'frontend' | 'security' | 'custom' | string;
+  version: string;
+  scope: 'builtin' | 'global' | 'team';
+  teamId?: string;
+  sourceType: 'builtin' | 'manual' | 'url';
+  sourceUrl?: string;
+  content: string;
+  tags?: string[];
+  enabled: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnvKeySpec {
+  name: string;
+  description?: string;
+  required: boolean;
+}
+
+export interface AIMCPServer {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  scope: 'global' | 'team';
+  teamId?: string;
+  transport: 'http' | 'sse' | 'stdio';
+  url?: string;
+  command?: string;
+  args?: string[];
+  authMode: 'none' | 'kubeberth_token' | 'env_bearer' | 'env_headers';
+  envKeys?: EnvKeySpec[];
+  headersTemplate?: Record<string, string>;
+  enabled: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AIKitSummary {
+  teamId: string;
+  teamName: string;
+  kitHash: string;
+  includeBuiltinMcp: boolean;
+  skillCount: number;
+  mcpCount: number;
+  skillSlugs: string[];
+  mcpSlugs: string[];
+}
+
+export interface TeamAIKitDetail {
+  teamId: string;
+  teamName: string;
+  skillIds: string[];
+  mcpIds: string[];
+  includeBuiltinMcp: boolean;
+  customInstructions?: string;
+  kitHash: string;
+  summary: AIKitSummary;
+  skills: AISkill[];
+  mcps: AIMCPServer[];
+  mcpTemplateJson: string;
+  canEdit: boolean;
+}
+
+export interface TeamAIKitPreview {
+  teamId: string;
+  teamName: string;
+  kitHash: string;
+  summary: AIKitSummary;
+  files: string[];
+  mcpTemplateJson: string;
+  clientsGuideMd: string;
+}
+
+export interface PortalTeamAIKit {
+  teamId: string;
+  teamName: string;
+  kitHash: string;
+  includeBuiltinMcp: boolean;
+  customInstructions?: string;
+  summary: AIKitSummary;
+  skills: AISkill[];
+  mcps: AIMCPServer[];
+  mcpTemplateJson: string;
+  syncDownloadPath: string;
+}
+
 export interface IssueTokenResponse {
   rbacCleanupPending?: boolean;
   token: KubeconfigToken;
@@ -260,6 +362,9 @@ export interface IssueTokenResponse {
   aiAccessPackB64: string;
   openApiUrl: string;
   mcpUrl: string;
+  aiKit?: AIKitSummary;
+  mcpTemplateJson?: string;
+  installScript?: string;
 }
 
 export interface ProductionService {
@@ -282,6 +387,58 @@ export interface ProductionStatus {
   verificationStatus?:'observed'|'unknown';
 }
 
+export interface RolloutPodStatus {
+  name: string;
+  phase: string;
+  ready: boolean;
+  restarts: number;
+  stateReason: string;
+  message?: string;
+  image: string;
+  createdAt: string;
+  terminating: boolean;
+  isNew: boolean;
+}
+
+export interface RolloutWorkload {
+  kind: string;
+  name: string;
+  images: string[];
+  desired: number;
+  ready: number;
+  updated: number;
+  available: number;
+  generation: number;
+  observedGeneration: number;
+  status: 'ready' | 'updating' | 'not_ready' | 'failed' | 'stopped';
+  message?: string;
+  pods: RolloutPodStatus[];
+}
+
+export interface RolloutEvent {
+  type: string;
+  reason: string;
+  object: string;
+  message: string;
+  lastSeen: string;
+}
+
+export interface SpaceRolloutStatus {
+  spaceId: string;
+  clusterId: string;
+  namespace: string;
+  sampledAt: string;
+  summary: {
+    total: number;
+    ready: number;
+    updating: number;
+    failed: number;
+    stopped: number;
+  };
+  workloads: RolloutWorkload[];
+  events: RolloutEvent[];
+}
+
 export interface ProductionWorkload {
   kind: 'Deployment' | 'StatefulSet';
   name: string;
@@ -300,7 +457,9 @@ export interface ProductionWorkload {
 export type ProductionChange =
   | { action: 'restart'; kind: ProductionWorkload['kind']; name: string }
   | { action: 'scale'; kind: ProductionWorkload['kind']; name: string; replicas: number }
-  | { action: 'restore'; snapshotId: string; releaseId?: string };
+  | { action: 'restore'; snapshotId: string; releaseId?: string }
+  | { action: 'apply_yaml'; kind?: string; name?: string; manifestYaml: string }
+  | { action: 'delete_yaml'; kind: string; name: string };
 
 export interface ProductionPlan {
   change: ProductionChange;
@@ -308,6 +467,43 @@ export interface ProductionPlan {
   objects: string[];
   workload?: ProductionWorkload;
   snapshotLabel?: string;
+  beforeYaml?: string;
+  afterYaml?: string;
+  managedBy?: string;
+  operation?: 'create' | 'update' | 'delete';
+}
+
+export interface HPAFormSpec {
+  targetKind: string;
+  targetName: string;
+  minReplicas: number;
+  maxReplicas: number;
+  targetCpu?: number;
+  targetMemory?: number;
+}
+
+export interface ResourceYAMLDetail {
+  kind: string;
+  apiVersion: string;
+  name: string;
+  namespace: string;
+  resourceVersion: string;
+  yaml: string;
+  readOnly: boolean;
+  managedBy?: string;
+  configMapData?: Record<string, string>;
+  configMapLabels?: Record<string, string>;
+  configMapAnnotations?: Record<string, string>;
+  hpaSpec?: HPAFormSpec;
+}
+
+export interface ApplyResourceYAMLResult {
+  action: 'create' | 'update';
+  kind: string;
+  name: string;
+  namespace: string;
+  resourceVersion: string;
+  yaml: string;
 }
 export interface ProductionInput {
   change: ProductionChange;
@@ -606,15 +802,80 @@ export interface AppRelease {
   testStatus: 'pending' | 'deployed' | 'verified' | 'failed' | string;
   testVerifiedBy?: string;
   testVerifiedAt?: string;
-  prodStatus: 'pending' | 'approval_pending' | 'deployed' | 'rolled_back' | 'failed' | string;
+  prodStatus: 'pending' | 'approval_pending' | 'deploying' | 'deployed' | 'rolled_back' | 'failed' | string;
+  prodStatusReason?: string;
+  prodIsRollback?: boolean;
   prodApprovalRequestId?: string;
   prodPreSnapshotId?: string;
   prodPreSnapshotState?: 'captured' | 'first_deploy' | 'missing';
+  prodDeployStartedAt?: string;
   prodDeployedBy?: string;
   prodDeployedAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RequestHistoryCounts {
+  all: number;
+  approved: number;
+  auto: number;
+  rejected: number;
+  expired: number;
+  failed: number;
+}
+
+export interface RequestPendingCounts {
+  all: number;
+  pending: number;
+  executing: number;
+  actionable: number;
+  mine: number;
+}
+
+export interface RequestListCounts extends Partial<RequestHistoryCounts>, Partial<RequestPendingCounts> {
+  all: number;
+}
+
+export interface RequestListResult extends PaginatedResult<ResourceRequest> {
+  counts?: RequestListCounts;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+  hasMore?: boolean;
+}
+
+export interface ListPageOpts {
+  limit?: number;
+  pageSize?: number;
+  offset?: number;
+  page?: number;
+  q?: string;
+}
+
+export interface ReleaseTrackSummary {
+  total: number;
+  pendingApproval: number;
+  deployingProd?: number;
+  testPendingVerify: number;
+  testVerified: number;
+  deployedProd: number;
+  failed: number;
+  hasPendingApproval: boolean;
+  hasDeployingProd?: boolean;
+  hasTestPendingVerify: boolean;
+  hasFailed: boolean;
+  latestActivityAt?: string;
+  latestTestRelease?: AppRelease;
+  latestProdAttempt?: AppRelease;
+  pendingApprovalRelease?: AppRelease;
+  deployingProdRelease?: AppRelease;
+  failedRelease?: AppRelease;
+  testPendingVerifyRelease?: AppRelease;
 }
 
 export interface ReleaseTrack {
@@ -643,6 +904,13 @@ export interface ReleaseTrack {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  summaryComplete?: boolean;
+  releaseTotal?: number;
+  releasesHasMore?: boolean;
+  latestRelease?: AppRelease;
+  activeProdRelease?: AppRelease;
+  deployingProdRelease?: AppRelease;
+  releaseSummary?: ReleaseTrackSummary;
   releases: AppRelease[];
 }
 
@@ -654,6 +922,51 @@ export interface ReleaseDiffItem {
   summary: string;
   beforeYaml?: string;
   afterYaml?: string;
+}
+
+export interface WorkloadResourceDemand {
+  resource: string;
+  action: string;
+  replicas: number;
+  containers: number;
+  perPodCpu: string;
+  perPodMemory: string;
+  totalCpu: string;
+  totalMemory: string;
+  totalCpuMilli?: number;
+  totalMemoryBytes?: number;
+}
+
+export interface QuotaDimensionCheck {
+  dimension: string;
+  required: string;
+  limit: string;
+  release: string;
+  retained: string;
+  exceeded: boolean;
+  reason?: string;
+}
+
+export interface ReleaseQuotaCheck {
+  enforced: boolean;
+  allowed: boolean;
+  liveInspected: boolean;
+  configOnly?: boolean;
+  requiredCpu: string;
+  requiredMemory: string;
+  requiredPods: number;
+  requiredStorage?: string;
+  limitCpu?: string;
+  limitMemory?: string;
+  limitPods?: number;
+  limitStorage?: string;
+  replacedWorkloads?: string[];
+  retainedWorkloads?: string[];
+  workloads?: WorkloadResourceDemand[];
+  dimensions?: QuotaDimensionCheck[];
+  reasons?: string[];
+  warnings?: string[];
+  summary?: string;
 }
 
 export interface BootstrapJobStatus {
@@ -689,12 +1002,24 @@ export interface SpaceTemplate {
   createdAt: string;
 }
 
+export interface InviteSpacePreview {
+  id: string;
+  name: string;
+  namespace: string;
+  environment: string;
+  clusterName?: string;
+}
+
 export interface TeamInvite {
   id: string;
   code: string;
   teamId: string;
   teamName?: string;
   role: string;
+  spaceIds?: string[];
+  spaceNames?: string[];
+  grantPreset?: string;
+  grantTtlDays?: number;
   maxUses: number;
   usedCount: number;
   expiresAt?: string;
@@ -702,6 +1027,40 @@ export interface TeamInvite {
   createdBy: string;
   createdAt: string;
   portalUrl?: string;
+}
+
+export interface InvitePreviewResponse {
+  code: string;
+  teamId: string;
+  teamName: string;
+  role: string;
+  valid: boolean;
+  expired: boolean;
+  exhausted: boolean;
+  templateCount?: number;
+  spaces?: InviteSpacePreview[];
+  grantPreset?: string;
+  grantTtlDays?: number;
+  skillCount?: number;
+  mcpCount?: number;
+}
+
+export interface PortalJoinResponse {
+  token: string;
+  user: Identity;
+  team?: Team;
+  issuedPacks?: IssueTokenResponse[];
+  skippedSpaces?: string[];
+  warnings?: string[];
+}
+
+export interface PortalAcceptInviteResponse {
+  addedTeam: boolean;
+  team?: Team;
+  user: Identity;
+  issuedPacks?: IssueTokenResponse[];
+  skippedSpaces?: string[];
+  warnings?: string[];
 }
 
 export interface SSOConfig {
@@ -797,10 +1156,11 @@ export interface PortalSpaceOverviewResponse {
 export interface PortalMeResponse {
   user: Identity;
   team?: Team;
+  teams?: Team[];
   templates: SpaceTemplate[];
   mySpaces: Space[];
   myTokens: KubeconfigToken[];
-  teamLeads?: { id: string; username: string; displayName: string }[];
+  teamLeads?: { id: string; username: string; displayName: string; teamId?: string; teamName?: string }[];
   reviewReleases?: PortalReviewRelease[];
   publicUrl: string;
   openApiUrl: string;
@@ -860,13 +1220,36 @@ export interface GovernanceResources {
  cpuRequestMilli: number | null; memRequestBytes: number | null; pvcRequestBytes: number | null;
  cpuActualMilli: number | null; memActualBytes: number | null; podCount: number | null; runningPods: number | null;
 }
-export interface GovernanceSpace {
- spaceId: string; name: string; clusterId: string; teamId: string; memberId: string; environment?: string; sleeping: boolean;
- sampledAt: string; usage: GovernanceResources; missing: string[];
- metricsCoverage: { expectedPods: number | null; cpuMeasuredPods: number; memoryMeasuredPods: number; oldestSampleAt: string | null; newestSampleAt: string | null };
- candidates: { kind: string; resource?: string; evidenceAt: string }[];
+export interface GovernanceClusterCapacity {
+  clusterId: string;
+  clusterName: string;
+  nodeCount: number;
+  allocatableCpuMilli: number;
+  allocatableMemBytes: number;
+  allocatablePods: number;
 }
-export interface GovernanceReport { sampledAt: string; spaces: GovernanceSpace[]; memberBasis: string; }
+export interface GovernanceSpace {
+  spaceId: string;
+  name: string;
+  namespace?: string;
+  clusterId: string;
+  teamId: string;
+  memberId: string;
+  environment?: string;
+  sleeping: boolean;
+  quota?: ResourceQuotaSpec;
+  sampledAt: string;
+  usage: GovernanceResources;
+  missing: string[];
+  metricsCoverage: { expectedPods: number | null; cpuMeasuredPods: number; memoryMeasuredPods: number; oldestSampleAt: string | null; newestSampleAt: string | null };
+  candidates: { kind: string; resource?: string; evidenceAt: string }[];
+}
+export interface GovernanceReport {
+  sampledAt: string;
+  spaces: GovernanceSpace[];
+  clusters?: GovernanceClusterCapacity[];
+  memberBasis: string;
+}
 
 export const api = {
   governance: (clusterId?: string) => {
@@ -899,20 +1282,45 @@ export const api = {
   metricsSeries: (clusterId?: string) =>
     req<{ items: MetricPoint[] }>(`/metrics/series${clusterId ? `?clusterId=${encodeURIComponent(clusterId)}` : ''}`),
 
-  listTeams: () => req<{ items: Team[] }>('/teams'),
+  listTeams: (opts?: ListPageOpts) => {
+    const p = new URLSearchParams();
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
+    const qs = p.toString();
+    return req<PaginatedResult<Team>>(`/teams${qs ? `?${qs}` : ''}`);
+  },
   createTeam: (body: { name: string; description: string; approverName: string; approverContact: string; quota: ResourceQuotaSpec }) =>
     req<Team>('/teams', { method: 'POST', body: JSON.stringify(body) }),
   updateTeam: (id: string, body: { name: string; description: string; approverName: string; approverContact: string; quota: ResourceQuotaSpec }) =>
     req<Team>(`/teams/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteTeam: (id: string) => req(`/teams/${id}`, { method: 'DELETE' }),
 
-  listMembers: (teamId?: string) =>
-    req<{ items: Member[] }>(`/members${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ''}`),
-  createMember: (body: { username: string; displayName: string; teamId: string; role: string; canLogin: boolean; password?: string }) =>
+  addTeamMember: (teamId: string, body: { username?: string; memberId?: string; role: string }) =>
+    req<Member>(`/teams/${encodeURIComponent(teamId)}/members`, { method: 'POST', body: JSON.stringify(body) }),
+  removeTeamMember: (teamId: string, memberId: string) =>
+    req<{ removed: boolean; teamId: string; member: Member }>(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' }),
+
+  listMembers: (teamIdOrOpts?: string | (ListPageOpts & { teamId?: string })) => {
+    const opts = typeof teamIdOrOpts === 'string' ? { teamId: teamIdOrOpts } : teamIdOrOpts;
+    const p = new URLSearchParams();
+    if (opts?.teamId) p.set('teamId', opts.teamId);
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
+    const qs = p.toString();
+    return req<PaginatedResult<Member>>(`/members${qs ? `?${qs}` : ''}`);
+  },
+  createMember: (body: { username: string; displayName: string; teamId: string; role: string; memberships?: TeamMembership[]; canLogin: boolean; password?: string }) =>
     req<Member>('/members', { method: 'POST', body: JSON.stringify(body) }),
-  updateMember: (id: string, body: { displayName?: string; teamId?: string; role?: string; canLogin?: boolean; disabled?: boolean; password?: string }) =>
+  updateMember: (id: string, body: { displayName?: string; teamId?: string; role?: string; memberships?: TeamMembership[]; canLogin?: boolean; disabled?: boolean; password?: string }) =>
     req<Member>(`/members/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  deleteMember: (id: string) => req(`/members/${id}`, { method: 'DELETE' }),
+  deleteMember: (id: string, teamId?: string) =>
+    req(`/members/${id}${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ''}`, { method: 'DELETE' }),
 
   listClusters: () => req<{ items: Cluster[] }>('/clusters'),
   createCluster: (body: { name: string; env: string; description: string; kubeconfig?: string; useLocalKubeconfig?: boolean }) =>
@@ -965,12 +1373,17 @@ export const api = {
   }) => req<RegistryConfig>('/registries', { method: 'POST', body: JSON.stringify(body) }),
   deleteRegistry: (id: string) => req(`/registries/${id}`, { method: 'DELETE' }),
 
-  listSpaces: (clusterId?: string, teamId?: string) => {
+  listSpaces: (clusterId?: string, teamId?: string, opts?: ListPageOpts) => {
     const p = new URLSearchParams();
     if (clusterId) p.set('clusterId', clusterId);
     if (teamId) p.set('teamId', teamId);
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
     const qs = p.toString();
-    return req<{ items: Space[] }>(`/spaces${qs ? `?${qs}` : ''}`);
+    return req<PaginatedResult<Space>>(`/spaces${qs ? `?${qs}` : ''}`);
   },
   createSpace: (body: {
     environment?: string;
@@ -1010,10 +1423,29 @@ export const api = {
   previewProduction: (id: string, change: ProductionChange) =>
     req<ProductionPlan>(`/spaces/${id}/production/preview`, { method: 'POST', body: JSON.stringify({ change }) }),
   executeProduction: (id: string, body: ProductionInput) =>
-    req<{operationId: string; appliedResources: number; workload?: ProductionWorkload}>(`/spaces/${id}/production/execute`, { method: 'POST', body: JSON.stringify(body) }),
+    req<{operationId: string; appliedResources: number; workload?: ProductionWorkload; autoSnapshotId?: string}>(`/spaces/${id}/production/execute`, { method: 'POST', body: JSON.stringify(body) }),
   requestProduction: (id: string, body: ProductionInput) =>
     req<ResourceRequest>(`/spaces/${id}/production/requests`, { method: 'POST', body: JSON.stringify(body) }),
   spaceTopology: (id: string) => req<SpaceTopology>(`/spaces/${id}/topology`),
+  getSpaceResourceYAML: (id: string, kind: string, name: string) =>
+    req<ResourceYAMLDetail>(`/spaces/${id}/resources/yaml?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`),
+  applySpaceResourceYAML: (
+    id: string,
+    body: { yaml: string; expectedResourceVersion?: string; allowCreate?: boolean; reason?: string }
+  ) => req<ApplyResourceYAMLResult>(`/spaces/${id}/resources/yaml`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteSpaceResourceYAML: (id: string, kind: string, name: string, opts?: { resourceVersion?: string; reason?: string }) => {
+    const p = new URLSearchParams({ kind, name });
+    if (opts?.resourceVersion) p.set('resourceVersion', opts.resourceVersion);
+    if (opts?.reason) p.set('reason', opts.reason);
+    return req<{ deleted: boolean; kind: string; name: string }>(`/spaces/${id}/resources/yaml?${p.toString()}`, {
+      method: 'DELETE',
+    });
+  },
+  spaceWorkloadAction: (
+    id: string,
+    body: { action: 'scale' | 'restart'; kind: 'Deployment' | 'StatefulSet'; name: string; replicas?: number }
+  ) => req<{ workload: ProductionWorkload }>(`/spaces/${id}/workloads/action`, { method: 'POST', body: JSON.stringify(body) }),
+  spaceRolloutStatus: (id: string) => req<SpaceRolloutStatus>(`/spaces/${id}/rollout-status`),
   spaceDiagnose: (id: string) => req<SpaceDiagnosis>(`/spaces/${id}/diagnose`),
   allocateSpaceVolume: (id: string, body: { claimName: string; size: string; storageClass?: string; staticPvName?: string }) =>
     req(`/spaces/${id}/volumes`, { method: 'POST', body: JSON.stringify(body) }),
@@ -1039,22 +1471,42 @@ export const api = {
     req<BuildRecord>(`/spaces/${id}/builds`, { method: 'POST', body: JSON.stringify(body) }),
   getSpaceBuildLogs: (id: string, buildId: string) => req<{ logs: string; status: string }>(`/spaces/${id}/builds/${buildId}/logs`),
 
-  listRequests: (opts?: { clusterId?: string; spaceId?: string; status?: string; withHealth?: boolean }) => {
+  listRequests: (opts?: { clusterId?: string; teamId?: string; spaceId?: string; status?: string; view?: 'pending' | 'history'; scope?: 'all' | 'actionable' | 'mine'; outcome?: string; type?: string; withHealth?: boolean } & ListPageOpts) => {
     const p = new URLSearchParams();
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
+    if (opts?.teamId) p.set('teamId', opts.teamId);
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
     if (opts?.status) p.set('status', opts.status);
+    if (opts?.view) p.set('view', opts.view);
+    if (opts?.scope) p.set('scope', opts.scope);
+    if (opts?.outcome) p.set('outcome', opts.outcome);
+    if (opts?.type && opts.type !== 'all') p.set('type', opts.type);
     if (opts?.withHealth) p.set('withHealth', 'true');
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
     const qs = p.toString();
-    return req<{ items: ResourceRequest[] }>(`/requests${qs ? `?${qs}` : ''}`);
+    return req<RequestListResult>(`/requests${qs ? `?${qs}` : ''}`);
   },
   approveRequest: (id: string, opts: Record<string, any>) =>
     req<ResourceRequest>(`/requests/${id}/approve`, { method: 'POST', body: JSON.stringify(opts) }),
   rejectRequest: (id: string, reason: string) =>
     req<ResourceRequest>(`/requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ reason }) }),
 
-  listTokens: (spaceId?: string) =>
-    req<{ items: KubeconfigToken[] }>(`/tokens${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''}`),
+  listTokens: (spaceIdOrOpts?: string | (ListPageOpts & { spaceId?: string })) => {
+    const opts = typeof spaceIdOrOpts === 'string' ? { spaceId: spaceIdOrOpts } : spaceIdOrOpts;
+    const p = new URLSearchParams();
+    if (opts?.spaceId) p.set('spaceId', opts.spaceId);
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
+    const qs = p.toString();
+    return req<PaginatedResult<KubeconfigToken>>(`/tokens${qs ? `?${qs}` : ''}`);
+  },
   issueToken: (body: { name: string; memberId: string; spaceId: string; permissions: Permissions; expiresInDays?: number }) =>
     req<IssueTokenResponse>('/tokens', { method: 'POST', body: JSON.stringify(body) }),
   updateTokenPermissions: (id: string, perms: Permissions) =>
@@ -1064,22 +1516,30 @@ export const api = {
   revokeToken: (id: string) => req<{ revoked: boolean; rbacCleanupPending?: boolean }>(`/tokens/${id}/revoke`, { method: 'POST' }),
 
   getAuditTask: (spaceId: string, tokenId: string, taskId: string) => req<AuditTaskDetail>(`/audit/task?${new URLSearchParams({ spaceId, tokenId, taskId })}`),
-  listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; username?: string; verb?: string; source?: string; onlyExec?: boolean; limit?: number }) => {
+  listAudit: (opts?: { clusterId?: string; spaceId?: string; taskId?: string; tokenId?: string; onlyDenied?: boolean; onlyFailed?: boolean; username?: string; verb?: string; verbs?: string[]; source?: string; onlyExec?: boolean; hours?: number; since?: string; limit?: number; pageSize?: number; offset?: number; page?: number; includeTotal?: boolean }) => {
     const p = new URLSearchParams();
     if (opts?.taskId) p.set('taskId', opts.taskId);
     if (opts?.tokenId) p.set('tokenId', opts.tokenId);
     if (opts?.onlyDenied) p.set('onlyDenied', 'true');
+    if (opts?.onlyFailed) p.set('onlyFailed', 'true');
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
     if (opts?.username) p.set('username', opts.username);
     if (opts?.verb) p.set('verb', opts.verb);
+    if (opts?.verbs && opts.verbs.length > 0) p.set('verbs', opts.verbs.join(','));
     if (opts?.source) p.set('source', opts.source);
     if (opts?.onlyExec) p.set('onlyExec', 'true');
+    if (opts?.hours && opts.hours > 0) p.set('hours', String(opts.hours));
+    if (opts?.since) p.set('since', opts.since);
     if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.includeTotal) p.set('includeTotal', 'true');
     const qs = p.toString();
-    return req<{ items: AuditEvent[] }>(`/audit${qs ? `?${qs}` : ''}`);
+    return req<PaginatedResult<AuditEvent>>(`/audit${qs ? `?${qs}` : ''}`);
   },
-  exportAuditCSV: async (opts?: { spaceId?: string; taskId?: string; tokenId?: string; clusterId?: string; username?: string; verb?: string; onlyExec?: boolean; onlyDenied?: boolean }) => {
+  exportAuditCSV: async (opts?: { spaceId?: string; taskId?: string; tokenId?: string; clusterId?: string; username?: string; verb?: string; verbs?: string[]; source?: string; onlyExec?: boolean; onlyDenied?: boolean; onlyFailed?: boolean; hours?: number; since?: string }) => {
     const p = new URLSearchParams();
     if (opts?.spaceId) p.set('spaceId', opts.spaceId);
     if (opts?.taskId) p.set('taskId', opts.taskId);
@@ -1087,8 +1547,13 @@ export const api = {
     if (opts?.clusterId) p.set('clusterId', opts.clusterId);
     if (opts?.username) p.set('username', opts.username);
     if (opts?.verb) p.set('verb', opts.verb);
+    if (opts?.verbs && opts.verbs.length > 0) p.set('verbs', opts.verbs.join(','));
+    if (opts?.source) p.set('source', opts.source);
     if (opts?.onlyExec) p.set('onlyExec', 'true');
     if (opts?.onlyDenied) p.set('onlyDenied', 'true');
+    if (opts?.onlyFailed) p.set('onlyFailed', 'true');
+    if (opts?.hours && opts.hours > 0) p.set('hours', String(opts.hours));
+    if (opts?.since) p.set('since', opts.since);
     const qs = p.toString();
     const token = localStorage.getItem('kb_token');
     const headers: Record<string, string> = {};
@@ -1195,7 +1660,28 @@ export const api = {
   getClusterBootstrapJob: (id: string) => req<BootstrapJobStatus>(`/clusters/bootstrap-job/${id}`),
 
   // v0.3.0 Module A: Releases (Dev -> Test -> Prod + Helm Chart Export)
-  listReleaseTracks: () => req<{ items: ReleaseTrack[] }>('/release-tracks'),
+  listReleaseTracks: (opts?: ListPageOpts & { teamId?: string; releaseLimit?: number }) => {
+    const p = new URLSearchParams();
+    if (opts?.teamId) p.set('teamId', opts.teamId);
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
+    if (opts?.releaseLimit !== undefined) p.set('releaseLimit', String(opts.releaseLimit));
+    const qs = p.toString();
+    return req<PaginatedResult<ReleaseTrack>>(`/release-tracks${qs ? `?${qs}` : ''}`);
+  },
+  listTrackReleases: (trackId: string, opts?: ListPageOpts) => {
+    const p = new URLSearchParams();
+    if (opts?.limit) p.set('limit', String(opts.limit));
+    if (opts?.pageSize) p.set('pageSize', String(opts.pageSize));
+    if (opts?.offset !== undefined) p.set('offset', String(opts.offset));
+    if (opts?.page) p.set('page', String(opts.page));
+    if (opts?.q) p.set('q', opts.q);
+    const qs = p.toString();
+    return req<PaginatedResult<AppRelease>>(`/release-tracks/${encodeURIComponent(trackId)}/releases${qs ? `?${qs}` : ''}`);
+  },
   createReleaseTrack: (body: {
     name: string;
     description: string;
@@ -1223,16 +1709,25 @@ export const api = {
       overlay: EnvOverlay;
       renderedYaml: string;
       diffs: ReleaseDiffItem[];
+      quotaCheck?: ReleaseQuotaCheck;
     }>(`/releases/${id}/diff?stage=${stage}`),
   promoteReleaseToTest: (id: string) =>
     req<{ release: AppRelease; applied: number; resources: string[] }>(`/releases/${id}/promote-test`, { method: 'POST' }),
   verifyReleaseTest: (id: string) =>
     req<AppRelease>(`/releases/${id}/verify-test`, { method: 'POST' }),
-  promoteReleaseToProd: (id: string, reason?: string) =>
-    req<{ release: AppRelease; request: ResourceRequest; message: string }>(`/releases/${id}/promote-prod`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-    }),
+  promoteReleaseToProd: (
+    id: string,
+    opts?: string | { reason?: string; executeNow?: boolean; rollback?: boolean }
+  ) => {
+    const payload = typeof opts === 'string' ? { reason: opts } : (opts || {});
+    return req<{ executed?: boolean; deploying?: boolean; release: AppRelease; request: ResourceRequest; message: string }>(
+      `/releases/${id}/promote-prod`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
   rollbackReleaseProd: (id: string) =>
     req<{ release: AppRelease; snapshotId: string; restoredCount: number; snapshotLabel: string }>(`/releases/${id}/rollback-prod`, {
       method: 'POST',
@@ -1268,19 +1763,43 @@ export const api = {
     defaultTokenDays: number;
     autoSleepSchedule?: string;
   }) => req<SpaceTemplate>('/space-templates', { method: 'POST', body: JSON.stringify(body) }),
+  updateSpaceTemplate: (
+    id: string,
+    body: {
+      name: string;
+      description: string;
+      clusterId: string;
+      teamId?: string;
+      registryId?: string;
+      quota: ResourceQuotaSpec;
+      guardrails: SpaceGuardrails;
+      ttlDays: number;
+      maxActivePerMember: number;
+      defaultPreset: string;
+      defaultTokenDays: number;
+      autoSleepSchedule?: string;
+    }
+  ) => req<SpaceTemplate>(`/space-templates/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSpaceTemplate: (id: string) => req(`/space-templates/${id}`, { method: 'DELETE' }),
 
   listTeamInvites: () => req<{ items: TeamInvite[] }>('/invites'),
-  createTeamInvite: (body: { teamId: string; role: string; maxUses: number; expiresInDays: number }) =>
-    req<{ invite: TeamInvite; portalUrl: string }>('/invites', { method: 'POST', body: JSON.stringify(body) }),
+  createTeamInvite: (body: {
+    teamId: string;
+    role: string;
+    spaceIds?: string[];
+    grantPreset?: string;
+    grantTtlDays?: number;
+    maxUses: number;
+    expiresInDays: number;
+  }) => req<{ invite: TeamInvite; portalUrl: string }>('/invites', { method: 'POST', body: JSON.stringify(body) }),
   deleteTeamInvite: (id: string) => req(`/invites/${id}`, { method: 'DELETE' }),
 
   portalPreviewInvite: (code: string) =>
-    req<{ code: string; teamId: string; teamName: string; role: string; valid: boolean; expired: boolean; exhausted: boolean; templateCount: number }>(
-      `/portal/invite/${encodeURIComponent(code)}`
-    ),
+    req<InvitePreviewResponse>(`/portal/invite/${encodeURIComponent(code)}`),
   portalJoin: (body: { inviteCode: string; username: string; displayName?: string; password?: string }) =>
-    req<{ token: string; user: Identity; team?: Team }>('/portal/join', { method: 'POST', body: JSON.stringify(body) }),
+    req<PortalJoinResponse>('/portal/join', { method: 'POST', body: JSON.stringify(body) }),
+  portalAcceptInvite: (inviteCode: string) =>
+    req<PortalAcceptInviteResponse>('/portal/accept-invite', { method: 'POST', body: JSON.stringify({ inviteCode }) }),
   portalMe: () => req<PortalMeResponse>('/portal/me'),
   portalSpaceOverview: (spaceId: string) =>
     req<PortalSpaceOverviewResponse>(`/portal/spaces/${encodeURIComponent(spaceId)}/overview`),
@@ -1334,5 +1853,88 @@ export const api = {
       '/plugins/install-tgz',
       { method: 'POST', body: fd }
     );
+  },
+
+  // Team AI Kit: Skill Market, MCP Catalog & Credential-Free Sync
+  listTeamAIKitSummaries: () => req<{ items: Record<string, AIKitSummary> }>('/ai-kit/teams'),
+  getTeamAIKit: (teamId: string) => req<TeamAIKitDetail>(`/teams/${encodeURIComponent(teamId)}/ai-kit`),
+  saveTeamAIKit: (
+    teamId: string,
+    body: { skillIds: string[]; mcpIds: string[]; includeBuiltinMcp: boolean; customInstructions?: string }
+  ) => req<TeamAIKitDetail>(`/teams/${encodeURIComponent(teamId)}/ai-kit`, { method: 'PUT', body: JSON.stringify(body) }),
+  previewTeamAIKit: (teamId: string) => req<TeamAIKitPreview>(`/teams/${encodeURIComponent(teamId)}/ai-kit/preview`),
+
+  listAISkills: () => req<{ items: AISkill[] }>('/ai-kit/skills'),
+  createAISkill: (body: {
+    slug: string;
+    name: string;
+    description?: string;
+    category?: string;
+    version?: string;
+    scope?: 'global' | 'team';
+    teamId?: string;
+    sourceType?: 'manual' | 'url';
+    sourceUrl?: string;
+    content: string;
+    tags?: string[];
+  }) => req<AISkill>('/ai-kit/skills', { method: 'POST', body: JSON.stringify(body) }),
+  updateAISkill: (
+    id: string,
+    body: Partial<Pick<AISkill, 'name' | 'description' | 'category' | 'version' | 'content' | 'tags' | 'enabled'>>
+  ) => req<AISkill>(`/ai-kit/skills/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteAISkill: (id: string) => req(`/ai-kit/skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  importAISkillURL: (url: string) =>
+    req<{ url: string; slug: string; name: string; description: string; content: string }>('/ai-kit/skills/import', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+
+  listAIMCPServers: () => req<{ items: AIMCPServer[] }>('/ai-kit/mcps'),
+  createAIMCPServer: (body: {
+    slug: string;
+    name: string;
+    description?: string;
+    scope?: 'global' | 'team';
+    teamId?: string;
+    transport: 'http' | 'sse' | 'stdio';
+    url?: string;
+    command?: string;
+    args?: string[];
+    authMode?: 'none' | 'kubeberth_token' | 'env_bearer' | 'env_headers';
+    envKeys?: EnvKeySpec[];
+    headersTemplate?: Record<string, string>;
+  }) => req<AIMCPServer>('/ai-kit/mcps', { method: 'POST', body: JSON.stringify(body) }),
+  updateAIMCPServer: (
+    id: string,
+    body: Partial<Pick<AIMCPServer, 'name' | 'description' | 'transport' | 'url' | 'command' | 'args' | 'authMode' | 'envKeys' | 'headersTemplate' | 'enabled'>>
+  ) => req<AIMCPServer>(`/ai-kit/mcps/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteAIMCPServer: (id: string) => req(`/ai-kit/mcps/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  portalAIKit: () => req<{ items: PortalTeamAIKit[] }>('/portal/ai-kit'),
+  portalDownloadAIKitZip: async (teamId: string, fallbackName = 'kubeberth-ai-kit.zip') => {
+    const token = localStorage.getItem('kb_token');
+    const res = await fetch(`/api/v1/portal/teams/${encodeURIComponent(teamId)}/ai-kit.zip`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const d = await res.json();
+        if (d?.error) msg = d.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 };

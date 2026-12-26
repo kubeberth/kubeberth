@@ -9,7 +9,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Rocket,
   Search,
   Trash2,
   X,
@@ -27,7 +26,9 @@ import { formatEnvLabel } from '../envLabel';
 import { isProduction, ProductionReview } from './ProductionReview';
 import { ReleaseHistory } from './ReleaseHistory';
 import { ReleaseDiffModal } from './ReleaseDiffModal';
-import { stageStatus } from './workbench';
+import { ComponentChangeSummary, ReleaseActionModal, ReleaseActionMode } from './ReleaseActionModal';
+import { ActiveRolloutSession } from './RolloutMonitorPanel';
+import { stageStatus, summarizeTrackReleases } from './workbench';
 
 interface Props {
   initialTrack?: string;
@@ -60,16 +61,68 @@ function formatSecretMapText(m?: Record<string, string>): string {
     .join('\n');
 }
 
-function trackSummaryState(tr: ReleaseTrack): { hasLive: boolean; hasApproval: boolean; hasVerify: boolean; hasIssue: boolean; liveVersion: string } {
+function getTrackVersionCount(tr: ReleaseTrack): number {
+  return tr.releaseTotal ?? tr.releaseSummary?.total ?? (tr.releases || []).length;
+}
+
+function trackSummaryState(tr: ReleaseTrack): {
+  hasLive: boolean;
+  hasDeploying: boolean;
+  hasApproval: boolean;
+  hasVerify: boolean;
+  hasIssue: boolean;
+  liveVersion: string;
+  deployingVersion: string;
+  pendingApprovalVersion: string;
+} {
   const rels = tr.releases || [];
-  const liveRel = rels.find((r) => r.prodStatus === 'deployed');
-  const hasApproval = rels.some((r) => r.prodStatus === 'approval_pending');
-  const hasVerify = !!tr.testSpaceId && rels.some((r) => r.testStatus === 'deployed' && !r.testVerifiedAt && r.prodStatus !== 'deployed');
-  const hasIssue = rels.some((r) => r.prodStatus === 'failed' || r.testStatus === 'failed');
-  return { hasLive: !!liveRel, hasApproval, hasVerify, hasIssue, liveVersion: liveRel?.version || '' };
+  const { liveProdRelease, deployingRelease, pendingApprovalRelease } = summarizeTrackReleases(tr);
+  const summary = tr.releaseSummary;
+  const hasDeploying = Boolean(
+    deployingRelease || summary?.hasDeployingProd || (summary?.deployingProd && summary.deployingProd > 0)
+  );
+  const hasApproval = Boolean(summary?.hasPendingApproval || pendingApprovalRelease);
+  const hasVerify =
+    !!tr.testSpaceId &&
+    (Boolean(summary?.hasTestPendingVerify) ||
+      rels.some((r) => r.testStatus === 'deployed' && !r.testVerifiedAt && r.id !== liveProdRelease?.id));
+  const hasIssue = Boolean(summary?.hasFailed || rels.some((r) => r.prodStatus === 'failed' || r.testStatus === 'failed'));
+  return {
+    hasLive: Boolean(liveProdRelease || (summary && summary.deployedProd > 0)),
+    hasDeploying,
+    hasApproval,
+    hasVerify,
+    hasIssue,
+    liveVersion: liveProdRelease?.version || '',
+    deployingVersion: deployingRelease?.version || '',
+    pendingApprovalVersion: pendingApprovalRelease?.version || '',
+  };
+}
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(max-width: 767px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsMobile(ev.matches);
+    setIsMobile(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  return isMobile;
 }
 
 export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onRefreshGlobal, canExecute }) => {
+  const isMobile = useIsMobileViewport();
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -176,52 +229,207 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
   const [busyId, setBusyId] = useState('');
   const [reviewError, setReviewError] = useState('');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [actionModal, setActionModal] = useState<{
+    track: ReleaseTrack;
+    release: AppRelease;
+    mode: ReleaseActionMode;
+    currentVersion?: string;
+  } | null>(null);
+  const [activeRollout, setActiveRollout] = useState<ActiveRolloutSession | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 4000);
   };
 
-  const load = async () => {
-    setLoading(true);
+  const loadSeqRef = React.useRef(0);
+  const activeLoadSeqRef = React.useRef(0);
+  const activeLoadInFlightRef = React.useRef(false);
+  const silentLoadInFlightRef = React.useRef(false);
+  const tracksRef = React.useRef<ReleaseTrack[]>([]);
+  const detailRelSeqRef = React.useRef(0);
+  const [detailReleases, setDetailReleases] = useState<{ trackId: string; items: AppRelease[] } | null>(null);
+  const [detailRelLoading, setDetailRelLoading] = useState(false);
+  const [detailRelError, setDetailRelError] = useState(false);
+
+  const trackPollFingerprint = (items: ReleaseTrack[]) =>
+    items
+      .map((tr) => {
+        const s = tr.releaseSummary;
+        return [
+          tr.id,
+          tr.activeProdRelease?.id || '',
+          tr.deployingProdRelease?.id || s?.deployingProdRelease?.id || '',
+          s?.hasDeployingProd ? '1' : '0',
+          s?.deployingProd || 0,
+          s?.failedRelease?.id || '',
+        ].join(':');
+      })
+      .join('|');
+
+  const load = async (silent = false) => {
+    // Avoid overlapping silent polls or letting a silent poll supersede an active load.
+    if (silent && (activeLoadInFlightRef.current || silentLoadInFlightRef.current)) return;
+
+    const seq = ++loadSeqRef.current;
+    const activeSeq = silent ? activeLoadSeqRef.current : ++activeLoadSeqRef.current;
+    if (silent) {
+      silentLoadInFlightRef.current = true;
+    } else {
+      activeLoadInFlightRef.current = true;
+      setLoading(true);
+    }
+
     try {
-      const res = await api.listReleaseTracks();
-      setTracks(res.items || []);
+      const res = await api.listReleaseTracks({ releaseLimit: 0 });
+      if (seq !== loadSeqRef.current) return;
+      const nextItems = res.items || [];
+      const changedState = !silent || trackPollFingerprint(tracksRef.current) !== trackPollFingerprint(nextItems);
+      tracksRef.current = nextItems;
+      setTracks(nextItems);
       setTrackError(false);
+      // Only bump refreshTick on active loads or when deploying/live/failed state actually changed
+      // so silent polling never repeatedly re-fetches full track detail history.
+      if (changedState) setRefreshTick((n) => n + 1);
     } catch {
-      setTracks([]);
-      setTrackError(true);
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) {
+        tracksRef.current = [];
+        setTracks([]);
+        setTrackError(true);
+      }
     } finally {
-      setLoading(false);
+      if (silent) {
+        silentLoadInFlightRef.current = false;
+      } else if (activeSeq === activeLoadSeqRef.current) {
+        activeLoadInFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    load();
+    void load();
   }, []);
 
-  const activeTrack = initialTrack ? tracks.find((tr) => tr.id === initialTrack) || null : null;
+  const hasDeployingTrack = useMemo(
+    () => tracks.some((tr) => trackSummaryState(tr).hasDeploying),
+    [tracks]
+  );
 
-  const filteredTracks = useMemo(() => {
+  // Bounded refresh only when at least one track is actively deploying to production.
+  // 20 polls x 10s = 200s (> 3m backend default wait), paused while document is hidden.
+  useEffect(() => {
+    if (!hasDeployingTrack) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      attempts += 1;
+      if (attempts > 20) {
+        window.clearInterval(timer);
+        return;
+      }
+      void load(true);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [hasDeployingTrack]);
+
+  useEffect(() => {
+    setActiveRollout(null);
+  }, [initialTrack]);
+
+  const activeTrack = initialTrack ? tracks.find((tr) => tr.id === initialTrack) || null : null;
+  const activeTrackNeedsHistory = Boolean(
+    activeTrack &&
+      (activeTrack.releasesHasMore ||
+        ((activeTrack.releaseTotal ?? activeTrack.releaseSummary?.total ?? 0) > (activeTrack.releases?.length ?? 0)))
+  );
+
+  useEffect(() => {
+    if (!activeTrack || !activeTrackNeedsHistory) {
+      setDetailReleases(null);
+      setDetailRelError(false);
+      setDetailRelLoading(false);
+      return;
+    }
+    const seq = ++detailRelSeqRef.current;
+    setDetailRelLoading(true);
+    setDetailRelError(false);
+    api
+      .listTrackReleases(activeTrack.id)
+      .then((res) => {
+        if (seq !== detailRelSeqRef.current) return;
+        setDetailReleases({ trackId: activeTrack.id, items: res.items || [] });
+      })
+      .catch(() => {
+        if (seq !== detailRelSeqRef.current) return;
+        setDetailRelError(true);
+      })
+      .finally(() => {
+        if (seq === detailRelSeqRef.current) setDetailRelLoading(false);
+      });
+  }, [activeTrack?.id, activeTrackNeedsHistory, refreshTick]);
+
+  const hydratedActiveTrack = useMemo(() => {
+    if (!activeTrack) return null;
+    if (detailReleases && detailReleases.trackId === activeTrack.id) {
+      return { ...activeTrack, releases: detailReleases.items, releasesHasMore: false };
+    }
+    return activeTrack;
+  }, [activeTrack, detailReleases]);
+
+  const spaceById = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
+
+  const scopeFilteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
     return tracks.filter((tr) => {
       if (teamFilter && tr.teamId !== teamFilter) return false;
       if (q) {
+        const devName = spaceById.get(tr.devSpaceId)?.name || tr.devSpaceName || '';
+        const testName = (tr.testSpaceId && spaceById.get(tr.testSpaceId)?.name) || tr.testSpaceName || '';
+        const prodName = (tr.prodSpaceId && spaceById.get(tr.prodSpaceId)?.name) || tr.prodSpaceName || '';
+        const teamLabel = teamDisplayName(tr.teamName, tr.teamId);
         const hit =
           tr.name.toLowerCase().includes(q) ||
           (tr.description || '').toLowerCase().includes(q) ||
           (tr.teamName || '').toLowerCase().includes(q) ||
-          (tr.devSpaceName || '').toLowerCase().includes(q) ||
-          (tr.prodSpaceName || '').toLowerCase().includes(q);
+          teamLabel.toLowerCase().includes(q) ||
+          devName.toLowerCase().includes(q) ||
+          testName.toLowerCase().includes(q) ||
+          prodName.toLowerCase().includes(q) ||
+          (tr.releases || []).some((r) => (r.version || '').toLowerCase().includes(q)) ||
+          [
+            tr.latestRelease,
+            tr.activeProdRelease,
+            tr.deployingProdRelease,
+            tr.releaseSummary?.deployingProdRelease,
+            tr.releaseSummary?.pendingApprovalRelease,
+            tr.releaseSummary?.failedRelease,
+          ].some((r) => (r?.version || '').toLowerCase().includes(q));
         if (!hit) return false;
       }
+      return true;
+    });
+  }, [tracks, spaceById, search, teamFilter, zh]);
+
+  const filteredTracks = useMemo(() => {
+    return scopeFilteredTracks.filter((tr) => {
       const st = trackSummaryState(tr);
       if (statusFilter === 'live') return st.hasLive;
-      if (statusFilter === 'review') return st.hasApproval || st.hasVerify;
+      if (statusFilter === 'review') return st.hasDeploying || st.hasApproval || st.hasVerify;
       if (statusFilter === 'issue') return st.hasIssue;
       return true;
     });
-  }, [tracks, search, teamFilter, statusFilter]);
+  }, [scopeFilteredTracks, statusFilter]);
+
+  const hasTrackFilters = Boolean(teamFilter || search.trim() || statusFilter !== 'all');
+  const resetTrackFilters = () => {
+    setSearch('');
+    setTeamFilter('');
+    setStatusFilter('all');
+    setPage(1);
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredTracks.length / TRACK_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -330,25 +538,95 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     return '测试操作未完成，请检查集群连接、空间状态与操作权限。';
   };
 
-  const handlePromoteTest = async (rel: AppRelease) => {
-    if (
-      rel.testStatus === 'verified' &&
-      !confirm(zh ? '该版本已通过测试验收。重新部署将清空验收记录，是否继续？' : 'This release is QA verified. Redeploying will clear sign-off. Continue?')
-    ) {
-      return;
-    }
+  const launchRolloutMonitor = (
+    tr: ReleaseTrack,
+    stage: 'dev' | 'test' | 'prod',
+    actionType: 'upgrade' | 'rollback' | 'inspect',
+    version: string,
+    fromVersion: string | undefined,
+    changedItems: ComponentChangeSummary[]
+  ) => {
+    const spaceId = stage === 'prod' ? tr.prodSpaceId : stage === 'test' ? tr.testSpaceId : tr.devSpaceId;
+    if (!spaceId) return;
+    const sp = spaces.find((s) => s.id === spaceId);
+    setActiveRollout({
+      id: `${spaceId}-${version}-${Date.now()}`,
+      stage,
+      actionType,
+      version,
+      fromVersion,
+      spaceId,
+      spaceName:
+        (stage === 'prod' ? tr.prodSpaceName : stage === 'test' ? tr.testSpaceName : tr.devSpaceName) ||
+        sp?.name ||
+        spaceId,
+      clusterId: sp?.clusterId || '',
+      namespace:
+        (stage === 'prod' ? tr.prodNamespace : stage === 'test' ? tr.testNamespace : tr.devNamespace) ||
+        sp?.namespace ||
+        '',
+      startedAt: Date.now(),
+      changedItems,
+      drawerOpen: true,
+    });
+  };
+
+  const handleConfirmAction = async ({
+    reason,
+    executeNow,
+    summaries,
+  }: {
+    reason: string;
+    executeNow: boolean;
+    summaries: ComponentChangeSummary[];
+  }) => {
+    if (!actionModal) return;
+    const { track: tr, release: rel, mode, currentVersion } = actionModal;
+    const changedItems = summaries.filter((s) => s.action === 'create' || s.action === 'update');
     setReviewError('');
-    setBusyId(`test-${rel.id}`);
+    setBusyId(`action-${rel.id}`);
     try {
-      const res = await api.promoteReleaseToTest(rel.id);
-      await load();
-      showToast(
-        zh
-          ? `已将版本 ${rel.version} 的 ${res.applied} 项资源配置下发到测试环境，请检查运行情况并验收。`
-          : `Applied ${res.applied} resources for ${rel.version} in Test. Verify the deployment before sign-off.`
-      );
-    } catch (e: any) {
-      setReviewError(reviewMessage(e));
+      if (mode === 'test_deploy' || mode === 'test_rollback') {
+        const res = await api.promoteReleaseToTest(rel.id);
+        setActionModal(null);
+        launchRolloutMonitor(tr, 'test', mode === 'test_rollback' ? 'rollback' : 'upgrade', rel.version, currentVersion, changedItems);
+        await load();
+        showToast(
+          zh
+            ? `已将 ${rel.version} 的 ${res.applied} 项资源下发到测试环境，正在追踪各组件滚动进度。`
+            : `Applied ${res.applied} resources for ${rel.version} in Test. Live rollout opened.`
+        );
+      } else if (mode === 'prod_approve') {
+        if (!rel.prodApprovalRequestId) {
+          throw new Error(zh ? '找不到对应的待审批单，请刷新重试。' : 'Pending approval request not found.');
+        }
+        await api.approveRequest(rel.prodApprovalRequestId, { reason });
+        setActionModal(null);
+        launchRolloutMonitor(tr, 'prod', 'upgrade', rel.version, currentVersion, changedItems);
+        await load();
+        onRefreshGlobal();
+        showToast(zh ? `已批准并开始将 ${rel.version} 滚动发布至生产环境。` : `Approved and started production rollout for ${rel.version}.`);
+      } else if (mode === 'prod_promote' || mode === 'prod_rollback') {
+        const isRollback = mode === 'prod_rollback';
+        const res = await api.promoteReleaseToProd(rel.id, { reason, executeNow, rollback: isRollback });
+        setActionModal(null);
+        await load();
+        onRefreshGlobal();
+        if (res.executed) {
+          launchRolloutMonitor(tr, 'prod', isRollback ? 'rollback' : 'upgrade', rel.version, currentVersion, changedItems);
+          showToast(
+            zh
+              ? (isRollback ? `已开始将生产环境回滚至 ${rel.version}，正在实时追踪组件还原进度。` : `已开始将 ${rel.version} 滚动上线至生产环境，正在实时追踪进度。`)
+              : (isRollback ? `Production rollback to ${rel.version} started.` : `Production rollout for ${rel.version} started.`)
+          );
+        } else {
+          showToast(
+            zh
+              ? (isRollback ? `已提交回滚生产至 ${rel.version} 的审批申请。` : `已提交 ${rel.version} 生产上线审批申请。`)
+              : (isRollback ? `Submitted rollback request for ${rel.version}.` : `Submitted ${rel.version} for production approval.`)
+          );
+        }
+      }
     } finally {
       setBusyId('');
     }
@@ -360,24 +638,9 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
     try {
       await api.verifyReleaseTest(rel.id);
       await load();
-      showToast(zh ? `版本 ${rel.version} 已通过测试验收。` : `QA Verified ${rel.version}`);
+      showToast(zh ? `版本 ${rel.version} 已通过测试验收，现在可发布到生产环境。` : `QA Verified ${rel.version}`);
     } catch (e: any) {
       setReviewError(reviewMessage(e));
-    } finally {
-      setBusyId('');
-    }
-  };
-
-  const handlePromoteProd = async (rel: AppRelease) => {
-    setBusyId(`prod-${rel.id}`);
-    setReviewError('');
-    try {
-      await api.promoteReleaseToProd(rel.id, `Request production rollout for ${rel.version}`);
-      await load();
-      onRefreshGlobal();
-      showToast(zh ? `已提交 ${rel.version} 生产发布审批申请。` : `Submitted ${rel.version} for production approval.`);
-    } catch (e: any) {
-      setReviewError(e.message || (zh ? '提交生产发布申请失败。' : 'Failed to submit production request.'));
     } finally {
       setBusyId('');
     }
@@ -427,41 +690,103 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
   return (
     <div className="space-y-5">
-      {/* Header */}
+      {/* Header — Single unified header (NO duplicate card header in detail view!) */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-            <Rocket className="w-5 h-5 text-indigo-500" />
-            {activeTrack ? (
-              <span className="flex items-center gap-2 flex-wrap">
-                <a href="#/releases" className="text-slate-400 hover:text-indigo-600 font-medium text-base inline-flex items-center gap-1">
+        <div className="min-w-0">
+          {activeTrack ? (
+            <>
+              <div className="flex items-center gap-2 flex-wrap">
+                <a
+                  href="#/releases"
+                  className="text-slate-400 hover:text-indigo-600 dark:text-zinc-400 font-medium text-sm inline-flex items-center gap-1"
+                >
                   <ArrowLeft className="w-4 h-4" />
                   {t.releases.title}
                 </a>
                 <span className="text-slate-300 dark:text-zinc-600">/</span>
-                <span>{activeTrack.name}</span>
-              </span>
-            ) : (
-              t.releases.title
-            )}
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-            {text(
-              '团队管理员负责日常通道、切版本与测试验收；平台管理员负责绑定生产空间并最终放行上线（同时拥有全局兜底视角）。',
-              'Team admins manage tracks, cut versions, and verify tests. Platform admins bind production spaces and approve releases.'
-            )}
-          </p>
+                <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  {activeTrack.name}
+                </h1>
+                {activeTrack.teamName && (
+                  <span className="px-2 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                    {teamDisplayName(activeTrack.teamName, activeTrack.teamId)}
+                  </span>
+                )}
+                {activeTrack.prodFrozen && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                    <Lock className="w-3 h-3 text-indigo-500" />
+                    {text('生产受保护', 'Prod protected')}
+                  </span>
+                )}
+              </div>
+              {activeTrack.description && (
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">{activeTrack.description}</p>
+              )}
+            </>
+          ) : (
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+              {t.releases.title}
+            </h1>
+          )}
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={load} className="kb-btn-secondary">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {t.common.refresh}
-          </button>
-          {!activeTrack && (
-            <button onClick={openCreateTrack} className="kb-btn-primary">
-              <Plus className="w-4 h-4" />
-              {t.releases.newTrack}
-            </button>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {activeTrack ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void load()}
+                title={t.common.refresh}
+                aria-label={t.common.refresh}
+                className="kb-btn-secondary !px-2.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+              <button type="button" onClick={() => openEditTrack(activeTrack)} className="kb-btn-secondary">
+                <Pencil className="w-3.5 h-3.5" />
+                {text('编辑通道', 'Edit track')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrMsg('');
+                  setCutTrack(activeTrack);
+                  setCutForm({
+                    version: `v1.0.${activeTrack.releaseTotal ?? activeTrack.releaseSummary?.total ?? (activeTrack.releases || []).length}`,
+                    notes: '',
+                  });
+                }}
+                className="kb-btn-primary"
+              >
+                <Package className="w-3.5 h-3.5" />
+                {text('打包新版本', 'Cut version')}
+              </button>
+              <button
+                type="button"
+                disabled={!canExecute && !!activeTrack.prodSpaceId}
+                title={
+                  !canExecute && !!activeTrack.prodSpaceId
+                    ? text('含生产空间的通道仅平台管理员可删除', 'Only platform admins can delete tracks linked to production')
+                    : t.common.delete
+                }
+                aria-label={t.common.delete}
+                onClick={() => handleDeleteTrack(activeTrack)}
+                className="p-2 text-slate-400 hover:text-rose-600 rounded-xl border border-transparent hover:border-rose-200 dark:hover:border-rose-500/30 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={() => void load()} className="kb-btn-secondary">
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                {t.common.refresh}
+              </button>
+              <button type="button" onClick={openCreateTrack} className="kb-btn-primary">
+                <Plus className="w-4 h-4" />
+                {t.releases.newTrack}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -477,14 +802,23 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
           {toast}
         </div>
       )}
-      {trackError && (
-        <p className="kb-soft-message" role="alert">
-          {text('未能读取发布通道，请刷新重试。', 'Could not load tracks. Please refresh.')}
-        </p>
-      )}
 
       {/* DETAIL VIEW (single selected track) */}
-      {initialTrack && !loading && !trackError && !activeTrack ? (
+      {trackError && !activeTrack ? (
+        <div role="alert" className="kb-card p-8 text-center space-y-3">
+          <p className="text-sm font-medium text-rose-700 dark:text-rose-300">
+            {text('未能读取发布通道，请检查服务连接后重试。', 'Could not load release tracks. Check connectivity and retry.')}
+          </p>
+          <div className="flex items-center justify-center gap-2">
+            <button type="button" onClick={() => void load()} disabled={loading} className="kb-btn-secondary">
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {text('重新加载', 'Retry')}
+            </button>
+          </div>
+        </div>
+      ) : initialTrack && loading && !activeTrack ? (
+        <div className="kb-card p-10 text-center text-xs text-slate-400">{t.common.loading}</div>
+      ) : initialTrack && !loading && !trackError && !activeTrack ? (
         <div className="kb-card p-8 text-center space-y-3">
           <p className="text-sm text-slate-600 dark:text-zinc-300">
             {text('该发布通道已不存在或不在当前访问范围内。', 'This track is unavailable or outside your access.')}
@@ -494,73 +828,68 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
             {text('返回发布通道列表', 'Back to tracks')}
           </a>
         </div>
-      ) : activeTrack ? (
-        <section className="kb-card kb-track-card">
-          <div>
-            <div className="kb-track-header">
-              <div>
-                <div className="flex items-center flex-wrap gap-2">
-                  <GitBranch className="w-4 h-4 text-indigo-500" />
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">{activeTrack.name}</h2>
-                  {activeTrack.teamName && (
-                    <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                      {teamDisplayName(activeTrack.teamName, activeTrack.teamId)}
-                    </span>
-                  )}
-                  {activeTrack.prodFrozen && (
-                    <span className="kb-protected-label">
-                      <Lock className="w-3 h-3" />
-                      {t.releases.frozenBadge}
-                    </span>
-                  )}
-                </div>
-                {activeTrack.description && (
-                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{activeTrack.description}</p>
-                )}
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button onClick={() => openEditTrack(activeTrack)} className="kb-btn-secondary py-1.5 px-3 text-xs">
-                  <Pencil className="w-3.5 h-3.5" />
-                  {text('编辑通道', 'Edit track')}
-                </button>
-                <button
-                  onClick={() => {
-                    setErrMsg('');
-                    setCutTrack(activeTrack);
-                    setCutForm({ version: `v1.0.${(activeTrack.releases || []).length}`, notes: '' });
-                  }}
-                  className="kb-btn-primary py-1.5 px-3 text-xs"
-                >
-                  <Package className="w-3.5 h-3.5" />
-                  {t.releases.cutRelease}
-                </button>
-                <button
-                  disabled={!canExecute && !!activeTrack.prodSpaceId}
-                  title={!canExecute && !!activeTrack.prodSpaceId ? text('含生产空间的通道仅平台管理员可删除', 'Only platform admins can delete tracks linked to production') : t.common.delete}
-                  aria-label={t.common.delete}
-                  onClick={() => handleDeleteTrack(activeTrack)}
-                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <ReleaseHistory
-              track={activeTrack}
-              canExecute={canExecute}
-              production={spaces.find((sp) => sp.id === activeTrack.prodSpaceId)}
-              busy={!!busyId}
-              onDiff={handleOpenDiff}
-              onDeploy={handlePromoteTest}
-              onVerify={handleVerifyTest}
-              onRequest={handlePromoteProd}
-              onRestore={(space, release) => setRestore({ space, release })}
-              onExport={(rel) => handleExportHelm(activeTrack, rel, 'prod')}
-            />
+      ) : hydratedActiveTrack ? (
+        detailRelLoading && (!detailReleases || detailReleases.trackId !== hydratedActiveTrack.id) ? (
+          <div className="kb-card p-10 text-center text-xs text-slate-400">{t.common.loading}</div>
+        ) : detailRelError && (!detailReleases || detailReleases.trackId !== hydratedActiveTrack.id) ? (
+          <div role="alert" className="kb-card p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-rose-700 dark:text-rose-300">
+              {text('未能读取该通道的历史版本，请重试。', 'Could not load release history for this track. Please retry.')}
+            </p>
+            <button type="button" onClick={() => void load()} className="kb-btn-secondary mx-auto">
+              <RefreshCw className="w-3.5 h-3.5" />
+              {text('重试', 'Retry')}
+            </button>
           </div>
-        </section>
-      ) : tracks.length === 0 && !loading && !trackError ? (
+        ) : (
+        <ReleaseHistory
+          track={hydratedActiveTrack}
+          canExecute={canExecute}
+          production={spaces.find((sp) => sp.id === hydratedActiveTrack.prodSpaceId)}
+          testSpace={spaces.find((sp) => sp.id === hydratedActiveTrack.testSpaceId)}
+          devSpace={spaces.find((sp) => sp.id === hydratedActiveTrack.devSpaceId)}
+          busy={!!busyId}
+          refreshTick={refreshTick}
+          activeRollout={activeRollout}
+          onToggleRolloutDrawer={(open) => setActiveRollout((prev) => (prev ? { ...prev, drawerOpen: open } : null))}
+          onDismissRollout={() => setActiveRollout(null)}
+          onInspectStageRollout={(stage, version) =>
+            launchRolloutMonitor(
+              hydratedActiveTrack,
+              stage,
+              'inspect',
+              version ||
+                (stage === 'prod'
+                  ? text('线上配置', 'Live prod')
+                  : stage === 'test'
+                    ? text('测试配置', 'Current test')
+                    : text('开发配置', 'Current dev')),
+              undefined,
+              []
+            )
+          }
+          onCutRelease={() => {
+            setErrMsg('');
+            setCutTrack(hydratedActiveTrack);
+            setCutForm({
+              version: `v1.0.${hydratedActiveTrack.releaseTotal ?? hydratedActiveTrack.releaseSummary?.total ?? (hydratedActiveTrack.releases || []).length}`,
+              notes: '',
+            });
+          }}
+          onOpenAction={(rel, mode, currentVersion) => setActionModal({ track: hydratedActiveTrack, release: rel, mode, currentVersion })}
+          onDiff={handleOpenDiff}
+          onVerify={handleVerifyTest}
+          onRestoreSnapshot={(space, release) => setRestore({ space, release })}
+          onExport={(rel) => handleExportHelm(hydratedActiveTrack, rel, 'prod')}
+          onRolloutSettled={() => {
+            setRefreshTick((n) => n + 1);
+            load();
+          }}
+        />
+        )
+      ) : loading && tracks.length === 0 ? (
+        <div className="kb-card p-10 text-center text-xs text-slate-400">{t.common.loading}</div>
+      ) : tracks.length === 0 ? (
         <div className="kb-card p-10 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
             <GitBranch className="w-6 h-6" />
@@ -573,207 +902,426 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
           </button>
         </div>
       ) : (
-        /* MASTER LIST VIEW (scales cleanly to dozens/hundreds of projects) */
-        <section className="kb-card overflow-hidden">
-          <div className="p-4 border-b border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {([
-                ['all', text(`全部 (${tracks.length})`, `All (${tracks.length})`)],
-                ['review', text('待验收 / 审批中', 'Pending')],
-                ['live', text('已上线', 'Live')],
-                ['issue', text('有异常', 'Issues')],
-              ] as [TrackFilter, string][]).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => { setStatusFilter(key); setPage(1); }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                    statusFilter === key
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              {(canExecute || teams.length > 1) && (
-                <select
-                  aria-label={t.spaces.filterTeam}
-                  value={teamFilter}
-                  onChange={(e) => { setTeamFilter(e.target.value); setPage(1); }}
-                  className="kb-input !w-auto min-w-[130px] py-1.5 text-xs"
-                >
-                  <option value="">{text('全部团队', 'All teams')}</option>
-                  {teams.map((tm) => (
-                    <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
-                  ))}
-                </select>
-              )}
-              <div className="relative flex-1 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-                  placeholder={text('搜索通道或项目空间…', 'Search tracks or spaces…')}
-                  className="kb-input pl-8 py-1.5 text-xs"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50/80 dark:bg-zinc-900/60 text-xs text-slate-500 dark:text-zinc-400 text-left border-b border-slate-200/70 dark:border-white/10">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('发布通道', 'Track')}</th>
-                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('团队', 'Team')}</th>
-                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('线上版本', 'Live')}</th>
-                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('环境状态', 'Stages')}</th>
-                  <th className="py-2.5 px-4 font-medium whitespace-nowrap">{text('版本数', 'Versions')}</th>
-                  <th className="py-2.5 px-4 font-medium text-right whitespace-nowrap">{text('操作', 'Action')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                {loading && !tracks.length ? (
-                  <tr><td colSpan={6} className="py-10 text-center text-xs text-slate-400">{t.common.loading}</td></tr>
-                ) : pageTracks.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-xs text-slate-500 dark:text-zinc-400">
-                      {text('没有匹配的发布通道。', 'No matching release tracks.')}{' '}
-                      <button type="button" className="kb-text-link" onClick={() => { setSearch(''); setTeamFilter(''); setStatusFilter('all'); }}>
-                        {text('清空筛选', 'Reset filters')}
-                      </button>
-                    </td>
-                  </tr>
-                ) : (
-                  pageTracks.map((tr) => {
-                    const rels = tr.releases || [];
-                    const latest = rels[0];
-                    const st = trackSummaryState(tr);
-                    const devSt = stageStatus('dev', tr, latest, zh);
-                    const testSt = tr.testSpaceId ? stageStatus('test', tr, latest, zh) : null;
-                    const prodSt = tr.prodSpaceId ? stageStatus('prod', tr, latest, zh) : null;
+        /* HIGH-DENSITY HORIZONTAL RELEASE TRACKS LIST */
+        <>
+          {(() => {
+            const liveCount = scopeFilteredTracks.filter((tr) => trackSummaryState(tr).hasLive).length;
+            const pendingCount = scopeFilteredTracks.filter((tr) => {
+              const s = trackSummaryState(tr);
+              return s.hasDeploying || s.hasApproval || s.hasVerify;
+            }).length;
+            const issueCount = scopeFilteredTracks.filter((tr) => trackSummaryState(tr).hasIssue).length;
+            const statusTabs: Array<{ id: TrackFilter; label: string }> = [
+              { id: 'all', label: `${text('全部', 'All')} (${scopeFilteredTracks.length})` },
+              { id: 'live', label: `${text('已上线', 'Live')} (${liveCount})` },
+              { id: 'review', label: `${text('待验收/审批', 'Pending')} (${pendingCount})` },
+              ...(issueCount > 0 || statusFilter === 'issue'
+                ? [{ id: 'issue' as const, label: `${text('异常/失败', 'Failed')} (${issueCount})` }]
+                : []),
+            ];
+            return (
+              <div className="kb-card px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-zinc-800/90 p-0.5 flex-wrap">
+                  {statusTabs.map((item) => {
+                    const active = statusFilter === item.id;
                     return (
-                      <tr
-                        key={tr.id}
-                        className="hover:bg-slate-50/80 dark:hover:bg-white/[0.025] cursor-pointer"
-                        onClick={() => openTrackDetail(tr.id)}
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => { setStatusFilter(item.id); setPage(1); }}
+                        className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                        }`}
                       >
-                        <td className="py-3.5 px-4 min-w-[200px]">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />
-                            <span className="font-semibold text-slate-900 dark:text-white">{tr.name}</span>
-                            {st.hasApproval && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
-                                {text('审批中', 'Pending')}
-                              </span>
-                            )}
-                            {!st.hasApproval && st.hasVerify && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300">
-                                {text('待验收', 'Sign-off')}
-                              </span>
-                            )}
-                            {st.hasIssue && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300">
-                                {text('异常', 'Issue')}
-                              </span>
-                            )}
-                          </div>
-                          {tr.description && (
-                            <p className="text-xs text-slate-500 dark:text-zinc-400 truncate max-w-xs mt-0.5">{tr.description}</p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-zinc-300 whitespace-nowrap">
-                          {teamDisplayName(tr.teamName, tr.teamId)}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          {st.liveVersion ? (
-                            <span className="kb-mono px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                              {st.liveVersion}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-zinc-300">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className={`w-2 h-2 rounded-full ${stageDotTone(devSt.tone)}`} />
-                              {formatEnvLabel(tr.devEnv || 'dev', zh)}
-                            </span>
-                            {testSt && (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className={`w-2 h-2 rounded-full ${stageDotTone(testSt.tone)}`} />
-                                {formatEnvLabel(tr.testEnv || 'test', zh)}
-                              </span>
-                            )}
-                            {prodSt && (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className={`w-2 h-2 rounded-full ${stageDotTone(prodSt.tone)}`} />
-                                {formatEnvLabel(tr.prodEnv || 'prod', zh)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs kb-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
-                          {rels.length}
-                        </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openTrackDetail(tr.id)}
-                              className="kb-btn-secondary py-1 px-2.5 text-xs"
-                            >
-                              {text('管理版本', 'Open')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditTrack(tr)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 cursor-pointer"
-                              aria-label={text('编辑通道', 'Edit track')}
-                              title={text('编辑通道', 'Edit track')}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                        {item.label}
+                      </button>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </div>
 
-          {totalPages > 1 && (
-            <div className="px-4 py-3 border-t border-slate-200/70 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
-              <span>{text(`共 ${filteredTracks.length} 个通道 · 第 ${safePage} / ${totalPages} 页`, `${filteredTracks.length} tracks · Page ${safePage}/${totalPages}`)}</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
-                >
-                  <ChevronLeft size={14} /> {text('上一页', 'Prev')}
-                </button>
-                <button
-                  type="button"
-                  disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
-                >
-                  {text('下一页', 'Next')} <ChevronRight size={14} />
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {scopeFilteredTracks.length !== tracks.length && (
+                    <span className="text-[11px] text-slate-400 dark:text-zinc-500 whitespace-nowrap">
+                      {text(`筛选结果 ${filteredTracks.length} / 总通道 ${tracks.length}`, `Showing ${filteredTracks.length} of ${tracks.length}`)}
+                    </span>
+                  )}
+                  {(canExecute || teams.length > 1) && (
+                    <select
+                      aria-label={t.spaces.filterTeam}
+                      value={teamFilter}
+                      onChange={(e) => { setTeamFilter(e.target.value); setPage(1); }}
+                      className="kb-input !w-auto min-w-[126px] py-1 text-xs"
+                    >
+                      <option value="">{text('全部团队', 'All teams')}</option>
+                      {teams.map((tm) => (
+                        <option key={tm.id} value={tm.id}>{teamDisplayName(tm.name, tm.id)}</option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="relative sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                      placeholder={text('搜索通道、空间或版本…', 'Search track, space, version…')}
+                      className="kb-input !pl-8 !py-1 text-xs"
+                    />
+                  </div>
+                  {hasTrackFilters && (
+                    <button
+                      type="button"
+                      onClick={resetTrackFilters}
+                      className="kb-btn-secondary !py-1 !px-2.5 text-xs"
+                    >
+                      {text('重置', 'Reset')}
+                    </button>
+                  )}
+                </div>
               </div>
+            );
+          })()}
+
+          {loading && !tracks.length ? (
+            <div className="kb-card p-10 text-center text-xs text-slate-400">{t.common.loading}</div>
+          ) : pageTracks.length === 0 ? (
+            <div className="kb-card p-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+              {text('没有匹配的发布通道。', 'No matching release tracks.')}{' '}
+              <button type="button" className="kb-text-link" onClick={resetTrackFilters}>
+                {text('清空筛选', 'Reset filters')}
+              </button>
             </div>
+          ) : (
+            <section className="kb-card overflow-hidden">
+              {isMobile ? (
+                /* Mobile Compact Cards (< 768px) — single mounted layout via matchMedia */
+                <div className="divide-y divide-slate-100 dark:divide-white/5">
+                  {pageTracks.map((tr) => {
+                    const versionCount = getTrackVersionCount(tr);
+                    const relSummary = summarizeTrackReleases(tr);
+                    const liveRel = relSummary.liveProdRelease;
+                    const deployingRel = relSummary.deployingRelease;
+                    const pendingApprovalRel = relSummary.pendingApprovalRelease;
+                    const prodAttempt = relSummary.latestProdAttempt;
+                    const st = trackSummaryState(tr);
+                    return (
+                      <div
+                        key={tr.id}
+                        onClick={() => openTrackDetail(tr.id)}
+                        className="p-4 space-y-2.5 min-w-0 overflow-hidden hover:bg-slate-50/80 dark:hover:bg-white/[0.025] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 grid place-items-center shrink-0 mt-0.5">
+                              <GitBranch className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-sm text-slate-900 dark:text-white break-all line-clamp-2">
+                                {tr.name}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                                {teamDisplayName(tr.teamName, tr.teamId)} · {versionCount} {text('个版本', 'ver')}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditTrack(tr);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 shrink-0"
+                            title={text('编辑通道', 'Edit track')}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {tr.description && (
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 line-clamp-2 break-words">
+                            {tr.description}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {tr.prodSpaceId ? (
+                            <>
+                              {st.liveVersion ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 kb-mono font-medium">
+                                  {text('线上', 'Live')} {st.liveVersion}
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400">
+                                  {text('尚未上线', 'Not live')}
+                                </span>
+                              )}
+                              {deployingRel && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/25 kb-mono font-medium">
+                                  {text(`部署中 ${deployingRel.version}`, `Deploying ${deployingRel.version}`)}
+                                </span>
+                              )}
+                              {pendingApprovalRel && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-400/25 kb-mono font-medium">
+                                  {text(`待审批 ${pendingApprovalRel.version}`, `In review ${pendingApprovalRel.version}`)}
+                                </span>
+                              )}
+                              {prodAttempt && prodAttempt.id !== liveRel?.id && prodAttempt.id !== deployingRel?.id && prodAttempt.id !== pendingApprovalRel?.id && prodAttempt.prodStatus === 'failed' && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 kb-mono font-medium">
+                                  {text(`最新失败 ${prodAttempt.version}`, `Failed ${prodAttempt.version}`)}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-400">{text('待绑定生产空间', 'Prod unbound')}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setErrMsg('');
+                              setCutTrack(tr);
+                              setCutForm({ version: `v1.0.${versionCount}`, notes: '' });
+                            }}
+                            className="kb-btn-secondary py-1 px-2.5 text-xs whitespace-nowrap"
+                          >
+                            <Package className="w-3.5 h-3.5 text-indigo-500" />
+                            {text('打包版本', 'Cut')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openTrackDetail(tr.id)}
+                            className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+                          >
+                            {text('进入发布', 'Open')}
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* Desktop Table (>= 768px) — single mounted layout via matchMedia */
+                <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[11px] font-medium text-slate-500 dark:text-zinc-400 bg-slate-50/70 dark:bg-white/[0.02] border-b border-slate-100 dark:border-white/10">
+                      <th className="py-2.5 pl-4 pr-3 whitespace-nowrap">{text('发布通道 / 团队', 'Track / Team')}</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">{text('1 · 开发', '1 · Dev')}</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">{text('2 · 测试验收', '2 · Test')}</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">{text('3 · 生产', '3 · Prod')}</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">{text('版本数', 'Versions')}</th>
+                      <th className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">{text('操作', 'Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                    {pageTracks.map((tr) => {
+                      const versionCount = getTrackVersionCount(tr);
+                      const relSummary = summarizeTrackReleases(tr);
+                      const latest = relSummary.latestRelease;
+                      const testRel = relSummary.testRelease;
+                      const liveRel = relSummary.liveProdRelease;
+                      const deployingRel = relSummary.deployingRelease;
+                      const pendingApprovalRel = relSummary.pendingApprovalRelease;
+                      const prodAttempt = relSummary.latestProdAttempt;
+                      const st = trackSummaryState(tr);
+                      const devSpaceObj = spaces.find((s) => s.id === tr.devSpaceId);
+                      const testSpaceObj = tr.testSpaceId ? spaces.find((s) => s.id === tr.testSpaceId) : undefined;
+                      const prodSpaceObj = tr.prodSpaceId ? spaces.find((s) => s.id === tr.prodSpaceId) : undefined;
+                      const devSt = stageStatus('dev', tr, latest, zh);
+                      const testSt = tr.testSpaceId ? stageStatus('test', tr, testRel, zh) : null;
+                      const prodDotTone = deployingRel
+                        ? 'info'
+                        : pendingApprovalRel
+                          ? 'attention'
+                          : prodAttempt?.prodStatus === 'failed' && prodAttempt.id !== liveRel?.id
+                            ? 'danger'
+                            : liveRel
+                              ? 'good'
+                              : 'neutral';
+
+                      return (
+                        <tr
+                          key={tr.id}
+                          onClick={() => openTrackDetail(tr.id)}
+                          className="hover:bg-slate-50/80 dark:hover:bg-white/[0.025] transition-colors cursor-pointer"
+                        >
+                          <td className="py-3 pl-4 pr-3 max-w-[260px]">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 grid place-items-center shrink-0">
+                                <GitBranch className="w-3.5 h-3.5" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-semibold text-slate-900 dark:text-white truncate" title={tr.name}>{tr.name}</span>
+                                  {tr.prodSpaceId && (
+                                    <span title={text('生产空间已开启写锁保护', 'Production space write-locked')}>
+                                      <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate" title={tr.description || undefined}>
+                                  {teamDisplayName(tr.teamName, tr.teamId)}
+                                  {tr.description ? ` · ${tr.description}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`w-1.5 h-1.5 rounded-full ${stageDotTone(devSt.tone)}`} />
+                              <span className="font-semibold kb-mono text-slate-900 dark:text-white">
+                                {latest ? latest.version : text('待打包', 'Uncut')}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {devSpaceObj ? devSpaceObj.name : tr.devSpaceName || '—'}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {tr.testSpaceId ? (
+                              <>
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`w-1.5 h-1.5 rounded-full ${stageDotTone(testSt?.tone || 'neutral')}`} />
+                                  <span className="font-semibold kb-mono text-slate-900 dark:text-white">
+                                    {testRel?.testStatus ? testRel.version : '—'}
+                                  </span>
+                                  {testSt && (
+                                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">· {testSt.label}</span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                                  {testSpaceObj ? testSpaceObj.name : tr.testSpaceName || '—'}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-slate-400">{text('未配测试空间', 'No test stage')}</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {tr.prodSpaceId ? (
+                              <>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`w-1.5 h-1.5 rounded-full ${stageDotTone(prodDotTone)}`} />
+                                  {st.liveVersion ? (
+                                    <>
+                                      <span className="font-semibold kb-mono text-slate-900 dark:text-white">
+                                        {st.liveVersion}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+                                        {text('线上', 'Live')}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400 dark:text-zinc-500">
+                                      {text('尚未上线', 'Not live')}
+                                    </span>
+                                  )}
+                                  {deployingRel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/25 text-[10px] font-medium kb-mono">
+                                      {text(`部署中 ${deployingRel.version}`, `Deploying ${deployingRel.version}`)}
+                                    </span>
+                                  )}
+                                  {pendingApprovalRel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-400/25 text-[10px] font-medium kb-mono">
+                                      {text(`待审批 ${pendingApprovalRel.version}`, `In review ${pendingApprovalRel.version}`)}
+                                    </span>
+                                  )}
+                                  {prodAttempt && prodAttempt.id !== liveRel?.id && prodAttempt.id !== deployingRel?.id && prodAttempt.id !== pendingApprovalRel?.id && (
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium kb-mono ${
+                                      prodAttempt.prodStatus === 'failed'
+                                        ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-400/25'
+                                        : 'text-slate-500 dark:text-zinc-400'
+                                    }`}>
+                                      {prodAttempt.prodStatus === 'failed'
+                                        ? text(`最新失败 ${prodAttempt.version}`, `Latest failed ${prodAttempt.version}`)
+                                        : `(${prodAttempt.version} ${stageStatus('prod', tr, prodAttempt, zh).label})`}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                                  {prodSpaceObj ? prodSpaceObj.name : tr.prodSpaceName || '—'}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-slate-400">{text('待绑定生产空间', 'Unbound')}</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap kb-mono text-slate-600 dark:text-zinc-300">
+                            {versionCount}
+                          </td>
+
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setErrMsg('');
+                                  setCutTrack(tr);
+                                  setCutForm({ version: `v1.0.${versionCount}`, notes: '' });
+                                }}
+                                className="kb-btn-secondary py-1 px-2.5 text-xs"
+                              >
+                                <Package className="w-3.5 h-3.5 text-indigo-500" />
+                                {text('打包版本', 'Cut')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openTrackDetail(tr.id)}
+                                className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                {text('进入发布', 'Open')}
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditTrack(tr)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                                title={text('编辑通道', 'Edit track')}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                </div>
+              )}
+
+              {totalPages > 1 && (
+                <div className="px-4 py-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+                  <span>{text(`共 ${filteredTracks.length} 个通道 · 第 ${safePage} / ${totalPages} 页`, `${filteredTracks.length} tracks · Page ${safePage}/${totalPages}`)}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
+                    >
+                      <ChevronLeft size={14} /> {text('上一页', 'Prev')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="kb-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
+                    >
+                      {text('下一页', 'Next')} <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
           )}
-        </section>
+        </>
       )}
 
       {/* Restore Modal */}
@@ -784,17 +1332,51 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
           change={{ action: 'restore', snapshotId: restore.release.prodPreSnapshotId!, releaseId: restore.release.id }}
           onClose={() => setRestore(undefined)}
           onDone={async (requested) => {
+            const restoredRel = restore.release;
             setRestore(undefined);
+            if (!requested && activeTrack) {
+              launchRolloutMonitor(activeTrack, 'prod', 'rollback', text('发布前快照', 'Pre-snapshot'), restoredRel.version, []);
+            }
             await load();
             onRefreshGlobal();
-            showToast(requested ? text('已提交配置恢复申请。', 'Restore request submitted.') : text('配置恢复已下发。', 'Restore applied.'));
+            showToast(requested ? text('已提交配置恢复申请。', 'Restore request submitted.') : text('已下发快照恢复，正在实时追踪组件还原状态。', 'Restore applied. Live rollout opened.'));
           }}
+        />
+      )}
+
+      {/* Unified Change-Preview & Release/Rollback Confirm Modal */}
+      {actionModal && (
+        <ReleaseActionModal
+          track={actionModal.track}
+          release={actionModal.release}
+          currentVersion={
+            actionModal.currentVersion ||
+            (actionModal.mode === 'prod_promote' || actionModal.mode === 'prod_approve' || actionModal.mode === 'prod_rollback'
+              ? text('尚未上线', 'Not live')
+              : undefined)
+          }
+          mode={actionModal.mode}
+          canExecute={canExecute}
+          zh={zh}
+          onClose={() => setActionModal(null)}
+          onInspectRawDiff={(diffs, meta) =>
+            setDiffModal({
+              release: actionModal.release,
+              stage: meta.stage,
+              stageLabel: meta.stageLabel,
+              targetSpaceName: meta.targetSpaceName,
+              targetNamespace: meta.targetNamespace,
+              clusterName: meta.clusterName,
+              diffs,
+            })
+          }
+          onConfirm={handleConfirmAction}
         />
       )}
 
       {/* Create / Edit Release Track Modal */}
       {showTrackModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowTrackModal(false)}>
+        <div className="fixed inset-0 !m-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowTrackModal(false)}>
           <div className="kb-card max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -980,7 +1562,7 @@ export const ReleasesView: React.FC<Props> = ({ initialTrack, spaces, teams, onR
 
       {/* Cut Release Modal */}
       {cutTrack && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setCutTrack(null)}>
+        <div className="fixed inset-0 !m-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setCutTrack(null)}>
           <div className="kb-card max-w-md w-full p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">

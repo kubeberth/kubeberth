@@ -1,67 +1,78 @@
 # KubeBerth
 
-[0.1 测试版 5 · v0.1.0-beta.5](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)　建议先在独立开发环境试用。当前没有正式版。
+当前公开测试版：[v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6)（尚无正式版，建议先在独立开发环境试用）。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
-开发者可以让 Cursor、Claude Code、Codex 等 AI Agent 在指定空间部署应用、本机自测、按规申请资源，无需交出集群管理员权限。团队统一在控制台审批高危变更与生产发布，通过密钥保险箱保护明文，并追溯经 KubeBerth 执行的每一步操作。
+KubeBerth 帮助研发与运维团队把 Cursor、Claude Code、Codex 等 AI Agent 纳入统一的 Kubernetes 治理边界：开发者在受控开发空间内通过 MCP 与受限 `kubectl` 部署和本机自测，无需交出集群管理员权限；高危资源与生产变更走审批与审计；团队通过不可变版本通道完成从开发、测试到生产的可控发布与安全回滚。
 
 [官网](https://kubeberth.github.io/) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment) · [快速开始](https://kubeberth.github.io/guide/quickstart) · [国内安装](https://kubeberth.github.io/guide/china-install) · [生产应用](https://kubeberth.github.io/guide/production) · [English](#english)
 
-## 从一次受控部署开始
+## 为谁解决什么问题
 
-| 任务 | KubeBerth 怎么处理 | 如何确认结果 |
-| --- | --- | --- |
-| 开发者用 MCP 确认边界，通过受控的 kubectl 部署 | 按授权检查集群、命名空间、操作和工作负载限制；默认支持本地 `port-forward` 自测 | 用受限身份验证服务响应，核对操作审计 |
-| 应用需要大容量数据卷或公网访问 | 越权直建被 403 拦截并返回申请路径；按配额与策略自动放行或转交人工审批 | 获批后查询原申请单，核实资源状态再继续部署 |
-| 应用需要数据库密码或 API Key | 通过密钥保险箱盲引用字段名，AI 无法读取任何明文值 | 在空间「密钥保险箱」核对键名与掩码状态 |
-| 团队准备上线 | 从开发空间创建不可变版本，检查差异、测试验收，再申请生产审批发布 | 核对固定摘要镜像、就绪副本和业务访问 |
-| 值班人员接手生产 | 生产空间默认禁止 AI 直写；运维预览重启、扩缩容或配置恢复范围后按原因执行 | 对照审核人、快照范围和当前状态，验证业务与原卷数据 |
+| 角色 | 典型痛点 | 常用能力 | 控制台入口 |
+| --- | --- | --- | --- |
+| **平台管理员 / 运维** (`admin` / `ops`) | 既想让团队用 AI 提速，又不能发集群 `cluster-admin` 凭据；生产变更与配额缺少统一闸门 | 接入集群、配置团队总预算与安全护栏、维护全局资源/集群组件/共享镜像仓库与扩展、审批高危资源与生产上线、执行生产变更预览与回滚 | 管理控制台（`#/overview`、`集群管理`、`团队与权限`、`审批中心`、`平台设置`） |
+| **团队管理员** (`lead`) | 跨环境维护开发/测试/生产空间成本高，希望自主推进日常迭代但不误碰生产底线 | 在本团队预算内建空间、管理本团队成员与 AI 接入包、维护非生产空间工作负载与源码构建、打包不可变版本、推进测试与标记验收、**提交**生产发布或生产变更审批（不可直发生产或修改生产绑定） | 管理控制台（`#/overview`、`项目空间`、`版本发布`、`团队与权限`、`审批中心`） |
+| **普通成员** (`dev` / `qa` / `pm`) | 需要快速拿到安全的开发沙盒与 AI 配置，又不想被复杂集群运维界面干扰 | 登录即进入个人入口，查看已授权空间状态与日志、按模板自助领取临时沙盒、复制/下载 AI 接入包（MCP、技能说明与受控 `kubeconfig`），以及**只读查看**本团队已部署测试/生产版本的访问地址；开发部署通过受控 AI 代理执行，控制台不提供直接写入、源码构建、发版或审批操作 | 我的工作空间（`#/portal`） |
 
-### 部署交给 AI Agent，谁来批准上线？
+> 支持**一人多团队、按团队独立角色**：同一账号可在 A 团队担任 `lead`、在 B 团队担任 `dev`，管理视角仅覆盖本人担任 `lead` 的团队，参与团队通过「我的工作空间」和各自团队的 AI Token 隔离使用。
 
-团队共用一个 Kubernetes 集群。管理员在「集群管理 → 策略与访问设置」定好规则，成员打开「我的工作空间」查看已分配的项目空间或领取个人临时沙盒，复制 MCP 配置与启动提示词就能让 AI 开始工作。涉及大额存储、公网入口或生产上线时，申请自动流入「审批中心」；上线后即便遇到故障，运维也能只恢复工作负载与服务配置，不动数据库与存储卷数据。
+## 界面预览（beta.6 · 示例数据）
 
-[![观看 KubeBerth 演示：部署交给 AI Agent，谁来批准上线？](https://kubeberth.github.io/media/kubeberth-beta3.zh.webp)](https://kubeberth.github.io/experience#demo-film)
+以下截图为beta.6 界面与示例数据，展示成员入口与版本发布通道视图。
 
-[看中文演示 · 2:08](https://kubeberth.github.io/experience#demo-film) · [体验发布审批](https://kubeberth.github.io/#demo) · [体验故障恢复](https://kubeberth.github.io/experience#walkthrough) · [首次部署指南](https://kubeberth.github.io/guide/first-deployment)
+### 成员首页：我的工作空间
 
-**Beta 5 重点更新**：完成全站按钮、输入框、策略与场景反推审查并修复全部 P0/P1 问题——加固邀请注册（拦截无密码账号接管）、收紧团队管理员 `lead` 越权（禁止增删改团队/跨团队删邀请/创建 `lead`/绑定生产空间）、补齐 `/usage` 与资源池 RBAC、SSO 校验与 `canLogin` 拦截、改密/禁用登录吊销旧会话及 iframe `sandbox`；修复自动审批策略绕过（`leaseHours` 与空间环境标签），让 `SKILL.md` / MCP 工具描述实时反映真实策略并开放只读构建/就绪检查工具；修复发布抓取吞错、Helm 导出镜像同步、差异对比 `beforeYaml`、两段式与自定义环境发布通道、审计 2000 条导出与 `console` 过滤、`PortalView` 登出与自助改密、CSV 行错误展示及空间断连错误态，并通过实机 k3s 22 项守卫复测。
+普通成员登录后直达「我的工作空间」（`/#/portal`），集中查看本人授权的开发空间、领取受限沙盒、获取团队 AI 接入包（MCP 与受控 `kubeconfig`），并只读查看当前可体验的已部署版本链接。
 
-[示例源码](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [团队试点手册](https://kubeberth.github.io/guide/pilot) · [架构与边界](https://kubeberth.github.io/guide/architecture) · [申请资源与审批](https://kubeberth.github.io/guide/tri-color-approvals) · [处理被拦截的请求](https://kubeberth.github.io/guide/guardrail-proxy) · [版本说明](https://kubeberth.github.io/guide/changelog) · [实机验证](https://kubeberth.github.io/guide/field-test) · [路线图](./ROADMAP.md#路线图)
+![KubeBerth 成员首页「我的工作空间」：展示已授权开发空间、AI 接入包与只读可体验版本（beta.6 · 示例数据）](./docs/images/workspace-zh.webp)
 
-## 生产保护与恢复范围
+### 版本发布：三阶段通道详情
 
-- 发布通道的生产目标、明确指定的生产空间、生产集群内的空间，任一条件命中即受保护。即便与开发共用集群，也不能通过工具代理直接修改生产应用或对整个生产空间设置定时休眠。
-- 管理员和运维可在预览后填写原因执行变更。团队负责人只能在本团队发起此类申请。目标已变化时需重新预览。生产发布仍需人工审批。
-- 配置恢复会重新应用快照中的工作负载、服务和 ConfigMap。空快照无法恢复。数据库、卷数据、密钥、路由和发布后新增的对象需要单独处理。
-- 在测试环境验证空间绑定、授权和恢复流程，涉及真实数据前先做好独立备份。详见[使用前检查](https://kubeberth.github.io/guide/compatibility)。
+团队管理员与平台管理员在「版本发布」中围绕不可变版本推进 `开发 → 测试 → 生产`：区分当前已就绪的线上版本与发布中/待审批候选版本，支持发布前差异对比、配额预检、居中实时滚动进度观测与安全回滚。
 
-**管控范围**　KubeBerth 只治理经过平台的请求。管理员应隔离助手工作区中的独立集群凭据，另行配置集群权限与网络访问。任务标识用于关联同一空间、同一授权下的记录，无法单独证明是谁输入了提示。公网可达性和业务可用性要独立验证。[查看管控边界](https://kubeberth.github.io/guide/control-scope)
+![KubeBerth 版本发布通道详情：展示当前线上版本、发布中或待处理候选版本与开发到生产三阶段状态（beta.6 · 示例数据）](./docs/images/releases-zh.webp)
 
-## 开始使用
+> 历史演练实录（基于 `v0.1.0-beta.3` 界面）：[观看中文演示 · 2:08](https://kubeberth.github.io/experience#demo-film) · [交互演示](https://kubeberth.github.io/#demo) · [故障恢复演练](https://kubeberth.github.io/experience#walkthrough)
+
+## 主要使用路径
+
+1. **平台初始化与基础设施收口（平台管理员）**
+   - 在 **集群管理** 统一维护 `概况`、`用量与配额`、`存储卷`、`访问入口` 与 `集群组件`（网关检测、默认网关及内置离线 Zot 仓库安装均在此完成）。
+   - 在侧栏底部 **平台设置** 统一维护 `镜像仓库`（平台共享仓库接入）与 `扩展`（可选 Helm 扩展与离线 `.tgz` 导入）。
+   - 在 **审批中心 → 通知渠道** 配置飞书、钉钉、企业微信等审批通知，在 **团队与权限** 设定团队总预算、成员角色、邀请链接与团队级 Skill/MCP 接入包。
+2. **团队空间、受控 AI 开发与资源申请（团队管理员 + 普通成员）**
+   - 团队管理员在 **项目空间** 创建开发/测试空间（受团队总预算与命名空间 K8s `ResourceQuota` / `LimitRange` 双层约束），可按「概览与拓扑 / 工作负载 / 网络与访问 / 存储与配置 / 安全与治理」维护 15 类 K8s 资源，并在开发空间触发「从源码构建」或绑定平台镜像仓库。
+   - 普通成员进入 **我的工作空间**（`/#/portal`）获取受控 `kubeconfig`、MCP 配置与启动提示词，通过 AI Agent 在授权开发空间内迭代并用 `port-forward` 本机自测；若触发大容量存储卷、公网路由等护栏规则，平台返回 `403` 与规范申请路径，按配额策略自动放行或转入 **审批中心**。
+   - 应用所需数据库密码与 API Key 存入空间 **密钥保险箱** 盲引用，AI 无法读取明文值。
+3. **不可变版本发布、审批上线与安全回滚（团队管理员 + 平台管理员）**
+   - 团队管理员在 **版本发布** 从开发空间打包不可变快照（捕获 ServiceAccount、ConfigMap、Service、迁移 Job、Deployment、StatefulSet、引用 PVC、CronJob、HPA、PDB、Ingress、NetworkPolicy、HTTPRoute），结合环境覆写（EnvOverlay）预览差异并推送测试、完成验收后提交生产审批。
+   - 平台管理员在 **审批中心** 核对差异与配额预检结果后放行上线；生产升级前自动留存快照，故障时可按历史版本或上线前快照回滚，所有操作可按空间与来源在 **操作审计** 追溯。
+
+## 安全安装与快速体验
 
 KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认使用 SQLite，也支持 PostgreSQL 和 MySQL。发行版覆盖 Linux 和 macOS 的 AMD64、ARM64 架构。
 
-**已有团队邀请**的成员可以直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，在「我的工作空间」即可查看已分配空间、运行状态与日志，并按两步复制 MCP 配置与 AI 启动提示词。命令行 `kubeberth login` 会在本地生成 kubeconfig、技能说明和 MCP 配置。接入文件请保存在版本控制之外。
+**已有团队邀请**的成员可直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，命令行 `kubeberth login` 会在本地生成 `kubeconfig`、技能说明和 MCP 配置。接入文件请保存在版本控制和 AI 通用可读目录之外。
 
-### 管理员在本机试用
+### 管理员在本机试用（v0.1.0-beta.6）
 
-下载 [GitHub 测试版](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)，核对同一版本的 SHA256 校验值。安装脚本默认固定到本次测试版。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载公开测试版 [v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6) 并核对同一版本的 SHA256 校验值。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 
 ```bash
-curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.5/install.sh -o install.sh &&
-(printf '%s  install.sh\n' b511838e585a0c54c517cc301a7ab3270b1e75359e8df05ea97a8fae816ed216 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.6/install.sh -o install.sh &&
+(printf '%s  install.sh\n' 256a6a1539cf0ba0bc3209dffcf8636ba5b24f26b25ac9cd8f6919179a071c3b | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.5 sh ./install.sh &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.6 sh ./install.sh &&
 "$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-示例固定安装 `v0.1.0-beta.5`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
+示例固定安装 `v0.1.0-beta.6`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
 
-先确认当前 kubeconfig 指向**开发集群**。自动接入的宿主集群会被标记为 `dev`。
+先确认当前 `kubeconfig` 指向**开发集群**（macOS 推荐使用 OrbStack 一键启用内置 Kubernetes：`orbctl config set k8s.enable true && orbctl stop && orbctl start`，自带 `local-path` 默认存储类）。自动接入的宿主集群会被标记为 `dev`。
 
 ```bash
 kubectl config current-context
@@ -77,7 +88,7 @@ kubeberth serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080 \
 
 - [空白 Linux 主机与离线安装](https://kubeberth.github.io/guide/quickstart)提供 k3s、Gateway API、Envoy Gateway 和 systemd 引导，可先使用 `--dry-run` 预览。下载失败时可显式配置可信代理或镜像；安装器不自动选择第三方代理，详见[国内安装指南](https://kubeberth.github.io/guide/china-install)。
 - [CLI 参考](https://kubeberth.github.io/reference/cli)涵盖自定义端口、TLS、外部数据库和 SQLite 备份。备份压缩包可能包含主密钥文件，请加密保存。
-- 本地容器试用可执行下列命令，启动后通过控制台接入集群。
+- 本地容器试用可执行下列命令，启动后通过控制台接入集群：
 
 ```bash
 docker build -t kubeberth:local .
@@ -85,36 +96,82 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
   kubeberth:local serve --addr :8080 --db-dsn /var/lib/kubeberth/kubeberth.db --public-url http://127.0.0.1:8080
 ```
 
-## 接入、兼容与更多文档
+## 交付与安全边界
 
-- 空间规则作用于受控接入路径；独立集群凭据需另行管理。严格工作负载规则下的更新方式、出口策略的 CNI 要求和业务影响，先查[管控范围](https://kubeberth.github.io/guide/control-scope)。
-- 向成员发放接入包前，配置团队可访问的 HTTPS 入口与匹配证书。旧接入包和 AI 技能说明不会自动更新，重新签发与客户端信任设置见[管理员指南](https://kubeberth.github.io/guide/admin-handbook)。接入文件应保存在版本控制和 AI 可读上下文之外。
-- 已有集群优先直接接入，集群级 CRD 变更需单独审查。升级前备份数据库、配置和应用数据，并验证恢复步骤，详见[兼容性说明](https://kubeberth.github.io/guide/compatibility)。
-- [OpenAPI / MCP](https://kubeberth.github.io/reference/openapi-mcp) · [应用发布与回滚](https://kubeberth.github.io/guide/releases) · [集群组件与插件中心](https://kubeberth.github.io/guide/plugins) · [CLI](https://kubeberth.github.io/reference/cli)
+- **生产保护与就绪判定**：发布通道的生产目标、明确指定的生产空间或生产集群内的空间，任一条件命中即受保护，禁止通过工具代理直接写入或定时休眠。生产发布使用 `deploying` 中间态，仅当目标工作负载新版本 Pod 全部就绪（或纯配置变更）时才转为线上 `deployed`；部分就绪（如 `0/2`、`1/2`）不会标为已上线，触发 `FailedCreate`（含配额超限）或超时将由服务端后台自动收敛为 `failed`。回滚处于 `deploying` 或失败时，原线上版本状态保持不变。
+- **配额预检与阻断**：平台空间配额与集群 `ResourceQuota` 按 `limits` 与 `requests` 分别核对现存保留负载与目标变更；超额时在发布与审批阶段返回 `409 Conflict` 阻断，集群不可达或预检失败不会静默降级为成功。集群外手工创建的裸 Pod 或自定义 CRD Pod 不在静态预检统计范围内，但执行期触发 K8s `ResourceQuota` 拦截时仍会收敛为失败。
+- **恢复范围与数据安全**：配置恢复会重新应用快照中的工作负载、服务和 ConfigMap；空快照无法恢复。升级、版本回滚与快照恢复均不会删除或覆写已有 PVC 数据卷、密钥保险箱内容或外部数据库数据，相关数据与发布后新增对象需单独备份和治理。
+- **角色与权限边界**：普通成员（`dev` / `qa` / `pm`）使用 `/#/portal`，日常开发部署通过受控 AI 接入包与代理执行，不在控制台直接修改工作负载、触发源码构建、点击测试验收或审批发版；门户中可只读查看本团队已部署的测试与生产访问地址。
+- **管控范围**：KubeBerth 只治理经过平台的请求。管理员应隔离助手工作区中的独立集群凭据，另行配置集群权限与网络访问。任务标识用于关联同一空间、同一授权下的记录，无法单独证明是谁输入了提示。公网可达性与业务可用性需在目标环境独立验证。
+
+## 深入指南、兼容与文档
+
+- 已有集群优先直接接入，集群级 CRD 变更需单独审查；升级前请备份数据库、配置与应用数据并验证恢复步骤，详见[使用前检查与兼容性说明](https://kubeberth.github.io/guide/compatibility)与[管控边界](https://kubeberth.github.io/guide/control-scope)。
+- 旧接入包和 AI 技能说明不会自动更新，重新签发与客户端信任设置见[管理员指南](https://kubeberth.github.io/guide/admin-handbook)。
+- 仓库内专项手册：[多团队与双层配额治理](./docs/TEAMS_AND_QUOTA_GOVERNANCE.md) · [运维资源全纳管与发布/回滚原理](./docs/OPS_AND_RELEASES_GUIDE.md) · [12 微服务全链路场景演练](./docs/SCENARIO_WALKTHROUGH.md) · [插件开发与去中心化分发](./docs/PLUGIN_DEVELOPMENT.md) · [路线图](./ROADMAP.md#路线图)
+- 官网与示例：[示例源码 (Order Desk)](https://github.com/kubeberth/order-desk/blob/main/README.zh-CN.md) · [OpenAPI / MCP](https://kubeberth.github.io/reference/openapi-mcp) · [应用发布与回滚](https://kubeberth.github.io/guide/releases) · [集群组件与扩展](https://kubeberth.github.io/guide/plugins) · [CLI 参考](https://kubeberth.github.io/reference/cli)
+
+---
 
 ## English
 
 **Kubernetes governance and application delivery for AI agents**
 
-The current public beta is `v0.1.0-beta.5`. We recommend using a dedicated development environment. There is no stable release yet.
+Current public beta: [v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6). There is no stable release yet; evaluate in a dedicated development environment first.
 
-Give developers a scoped way to deploy in development with Cursor, Claude Code, or Codex, test locally via `port-forward`, request resources when blocked, and resume work after approval. Coding agents check scope with MCP and deploy via authorized `kubectl` without cluster-admin credentials. The management console lets teams review releases, keep secrets blind-referenced in the vault, inspect live runtime state, and manage production changes safely.
+KubeBerth gives engineering and operations teams a controlled way to use Cursor, Claude Code, or Codex with Kubernetes. Developers inspect boundaries via MCP and deploy to scoped dev spaces with authorized `kubectl` and local `port-forward`—without cluster-admin credentials. High-risk resources and production changes go through approvals, blind-referenced secrets, and audit trails, while releases move through immutable `dev → test → prod` tracks with safe rollback.
 
-- If a volume or public route requires approval, direct creation returns 403 with a clear request path. Poll the same request after approval and verify the resource before continuing.
-- In `v0.1.0-beta.5`, a full end-to-end audit hardened security/RBAC (blocking passwordless invite takeover, tightening team-admin scoping, enforcing RBAC on usage and pool APIs, checking `canLogin` on SSO, revoking sessions on password changes, and sandboxing legacy plugin iframes), fixed approval policy bypasses (`leaseHours` and non-dev space labels), made `SKILL.md` and MCP tool schemas reflect live policy, and resolved key UX gaps across releases, diff previews (`beforeYaml`), audit export, portal logout/password changes, and space error handling.
-- A production release target, a space marked for production, or a space on a production cluster is protected. Administrators preview changes and provide a reason; team admins can request changes for their own team.
-- Offline-embedded `envoy-gateway v0.1.1` and `local-registry v0.1.0` cluster components deploy without direct GitHub access, while the decoupled Plugin Center supports custom Helm repositories and local `.tgz` uploads.
-- Only traffic through KubeBerth is governed. Isolate independent cluster credentials in the agent workspace. Task IDs correlate records within a grant and space; they cannot prove who authored a prompt.
+### Who It Is For & Role Boundaries
 
-### AI agents deploy to dev. Who approves production?
+| Role | Primary Workflow | Entry |
+| --- | --- | --- |
+| **Platform Admin / Ops** (`admin` / `ops`) | Connect clusters, set team budgets and guardrails, manage cluster resources/components (`Clusters`), shared registries & optional extensions (`Platform Settings`), approve resource and production requests, and execute previewed production changes or rollbacks. | Management Console (`#/overview`, `Clusters`, `Teams & Access`, `Approvals`, `Platform Settings`) |
+| **Team Lead** (`lead`) | Create and manage non-production spaces within team budgets, manage team members and AI access kits, build from source in dev spaces, cut immutable releases, deploy/verify test stages, and **submit** production approval requests (cannot directly push to production or modify production bindings). | Management Console (`#/overview`, `Spaces`, `Releases`, `Teams & Access`, `Approvals`) |
+| **Member** (`dev` / `qa` / `pm`) | Land directly in the personal portal to view scoped spaces and logs, claim template-based sandboxes, copy/download team AI access kits (MCP, skills, scoped `kubeconfig`), and view **read-only** links for deployed test/prod releases. Code deployment runs through the authorized AI proxy; members do not have console write, source build, release promotion, or approval permissions. | My Workspace (`#/portal`) |
 
-[![Watch the KubeBerth demo](https://kubeberth.github.io/media/kubeberth-beta3.en.webp)](https://kubeberth.github.io/en/experience#demo-film)
+A single account can belong to multiple teams with independent per-team roles (for example `lead` in Team A and `dev` in Team B). Console management views are strictly scoped to teams where the user is `lead`, while member access stays isolated in `My Workspace` and per-team AI tokens.
 
-[Watch in English · 2:06](https://kubeberth.github.io/en/experience#demo-film) · [Review a release](https://kubeberth.github.io/en/#demo) · [Try recovery](https://kubeberth.github.io/en/experience#walkthrough) · [First deployment guide](https://kubeberth.github.io/en/guide/first-deployment)
+### Interface Preview (Beta 6 · Sample Data)
 
-Verified end-to-end on a live k3s cluster: Envoy Gateway bootstrap, MCP & scoped `kubectl` deploy, `port-forward` HTTP 200, four 403 guardrail blocks, blind-reference Secret Vault, red storage approval & real PVC creation, yellow temporary `HTTPRoute` serving live HTTP 200, `dev → test → prod` release promotion with pinned SHA-256 image digest, safe config snapshot rollback keeping persistent storage intact, and task-scoped audit tracing.
+The screenshots below show beta.6 with sample data, highlighting the member portal and release track views.
 
-[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Field tests](https://kubeberth.github.io/en/guide/field-test) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.5](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.5)
+#### Member Home: My Workspace
+
+Members land directly on `My Workspace` (`#/portal`) to inspect assigned spaces, claim sandboxes, copy or download their team AI access kit, and open read-only links to currently deployed versions.
+
+![KubeBerth My Workspace member portal showing scoped dev spaces, AI access kit, and read-only review links (beta.6 · sample data)](./docs/images/workspace-en.webp)
+
+#### Release Track Detail
+
+Team leads and platform admins manage immutable `dev → test → prod` promotions with clear separation between the active live version and deploying or pending candidates, pre-deploy diffs, quota preflight checks, and rollout progress tracking.
+
+![KubeBerth release track detail showing active live version, deploying or pending candidate, and dev-to-prod stages (beta.6 · sample data)](./docs/images/releases-en.webp)
+
+> Historical walkthrough (recorded on `v0.1.0-beta.3`): [Watch demo in English · 2:06](https://kubeberth.github.io/en/experience#demo-film) · [Release approval demo](https://kubeberth.github.io/en/#demo) · [Recovery walkthrough](https://kubeberth.github.io/en/experience#walkthrough)
+
+### Core Navigation & Workflow
+
+- **Clusters**: Unified tabs for `Overview`, `Usage & Quotas`, `Storage`, `Routes`, and `Components` (including gateway detection and offline-embedded Envoy Gateway / local Zot registry installation).
+- **Platform Settings**: Shared `Registries` (bound by spaces as needed) and optional `Extensions` (Helm repositories and local `.tgz` uploads). Approval notifications (Feishu, DingTalk, WeCom) live under **Approvals → Notification Channels**.
+- **Spaces & Guardrails**: Spaces enforce two-layer limits (team budget + Kubernetes `ResourceQuota`/`LimitRange`), blind-referenced Secret Vault entries, and 403 interception with structured request paths when AI attempts restricted storage or public exposure.
+- **Releases & Rollback**: Immutable snapshots capture 12 Kubernetes resource kinds with per-environment overlays (`EnvOverlay`), pre-deploy production snapshots, and rollback that preserves existing PVC data.
+
+### Safe Installation & Quick Evaluation
+
+KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the verified `v0.1.0-beta.6` install commands in [安全安装与快速体验](#安全安装与快速体验) above, or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation.
+
+### Delivery & Security Boundaries
+
+- **Production Readiness & Protection**: Production release targets, spaces marked for production, and spaces on production clusters are protected from direct AI proxy writes and scheduled sleep. Production rollouts stay in `deploying` until all target workload pods are ready (or for config-only changes); partial readiness (`0/2` or `1/2`) is not marked `deployed`, and quota `FailedCreate` errors or timeouts converge automatically to `failed`. If a rollback fails or is still deploying, the previous live version remains `deployed`.
+- **Quota Preflight**: Space quotas and cluster `ResourceQuota` are checked separately for `limits` vs `requests`. Over-quota promotions or approvals return `409 Conflict`, and unreachable clusters fail closed rather than silently succeeding. Standalone unmanaged pods or custom CRD pods created outside standard controllers are not counted in static preflight, though runtime K8s quota rejections are still caught and surfaced as failed rollouts.
+- **Recovery Scope**: Snapshot recovery reapplies workloads, Services, and ConfigMaps without deleting or overwriting existing PVCs, Secret Vault values, or external database data. Back up persistent data independently before production use.
+- **Control Scope**: Only traffic routed through KubeBerth is governed; isolate independent cluster credentials in agent workspaces. Task IDs correlate actions within a grant and space and cannot prove who authored a prompt.
+
+### Further Guides
+
+[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Compatibility](https://kubeberth.github.io/en/guide/compatibility) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6)
+
+Repo guides (Chinese): [Teams & Quota Governance](./docs/TEAMS_AND_QUOTA_GOVERNANCE.md) · [Ops & Releases Guide](./docs/OPS_AND_RELEASES_GUIDE.md) · [Scenario Walkthrough](./docs/SCENARIO_WALKTHROUGH.md) · [Plugin Development](./docs/PLUGIN_DEVELOPMENT.md)
 
 ## License
 

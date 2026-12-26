@@ -12,13 +12,16 @@ import (
 )
 
 type SkillContext struct {
-	Cluster      *store.Cluster
-	Team         *store.Team
-	Space        *store.Space
-	Member       *store.Member
-	Permissions  store.Permissions
-	VaultSecrets []k8s.VaultSecretMeta
-	PluginTools  []store.PluginAITool
+	Cluster                *store.Cluster
+	Team                   *store.Team
+	Space                  *store.Space
+	Member                 *store.Member
+	Permissions            store.Permissions
+	VaultSecrets           []k8s.VaultSecretMeta
+	PluginTools            []store.PluginAITool
+	TeamCustomInstructions string
+	BundledSkills          []*store.AISkill
+	BundledMCPs            []*store.AIMCPServer
 }
 
 // RenderSkillMarkdown generates a clean, AI-agent-ready SKILL.md (lang: "zh" or "en")
@@ -324,6 +327,42 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 				path = "$KB_PLUGIN_PATH"
 			}
 			b.WriteString(fmt.Sprintf("- **%s** (`%s %s`): %s\n", tool.Name, method, path, tool.Description))
+		}
+	}
+
+	if strings.TrimSpace(sc.TeamCustomInstructions) != "" || len(sc.BundledSkills) > 0 || len(sc.BundledMCPs) > 0 {
+		if lang == "en" {
+			b.WriteString("\n## 7. Team AI Kit Conventions & Bundled Skills / MCP\n")
+		} else {
+			b.WriteString("\n## 7. 团队规范约定与随包 Skill / MCP\n")
+		}
+		if instr := strings.TrimSpace(sc.TeamCustomInstructions); instr != "" {
+			if lang == "en" {
+				b.WriteString("\n### Team Instructions\n")
+			} else {
+				b.WriteString("\n### 团队补充约定\n")
+			}
+			b.WriteString(instr + "\n")
+		}
+		if len(sc.BundledSkills) > 0 {
+			if lang == "en" {
+				b.WriteString("\n### Bundled Team Skills (installed in `skills/`)\n")
+			} else {
+				b.WriteString("\n### 随包团队 Skills（已打包于 `skills/` 目录，请严格遵循）\n")
+			}
+			for _, sk := range sc.BundledSkills {
+				b.WriteString(fmt.Sprintf("- **`%s`** (%s · v%s): %s\n", sk.Slug, sk.Name, sk.Version, sk.Description))
+			}
+		}
+		if len(sc.BundledMCPs) > 0 {
+			if lang == "en" {
+				b.WriteString("\n### Additional Team MCP Servers (see `mcp/mcp.template.json`; enforced by external servers)\n")
+			} else {
+				b.WriteString("\n### 团队登记的外部 MCP（详见 `mcp/mcp.template.json`，由目标服务端独立鉴权）\n")
+			}
+			for _, srv := range sc.BundledMCPs {
+				b.WriteString(fmt.Sprintf("- **`%s`** (%s · `%s`): %s\n", srv.Slug, srv.Name, srv.Transport, srv.Description))
+			}
 		}
 	}
 

@@ -524,6 +524,7 @@ func fallbackStr(v, def string) string {
 // StartAutoSleepSweeper periodically checks Spaces with AutoSleepSchedule (e.g. "22:00")
 // and automatically scales non-frozen, awake workloads to 0 during the scheduled sleep window.
 func (s *Server) StartAutoSleepSweeper(ctx context.Context) {
+	s.StartProdRolloutReconciler(ctx)
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()

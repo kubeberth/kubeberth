@@ -184,8 +184,16 @@ func (m *Manager) InspectWorkloadChange(ctx context.Context, c *store.Cluster, s
 		if change.Replicas < 1 || change.Replicas == w.Desired {
 			return w, errors.New("choose a different positive replica count")
 		}
-		if sp.Quota.MaxPods > 0 && int(change.Replicas) > sp.Quota.MaxPods {
-			return w, errors.New("replica count exceeds space quota")
+		qc, qErr := m.CheckWorkloadScaleQuota(ctx, c, sp, w.Kind, w.Name, change.Replicas)
+		if qErr != nil {
+			return w, fmt.Errorf("cannot verify space quota: %w", qErr)
+		}
+		if qc != nil && !qc.Allowed {
+			msg := strings.TrimSpace(qc.Summary)
+			if msg == "" {
+				msg = "replica count exceeds space quota"
+			}
+			return w, errors.New(msg)
 		}
 		if err := checkReplicaOwner(ctx, cc.Clientset, sp.Namespace, w.Kind, w.Name); err != nil {
 			return w, err

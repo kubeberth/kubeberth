@@ -73,6 +73,18 @@ func TestProductionOperations(t *testing.T) {
 					generation.Add(1)
 				}
 				fmt.Fprintf(w, `{"apiVersion":"apps/v1","kind":"%s","metadata":{"name":"web","namespace":"online","uid":"workload-a","resourceVersion":"%d","generation":%d},"spec":{"replicas":1},"status":{"observedGeneration":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}}`, kind, version.Load(), generation.Load())
+			case r.Method == "GET" && strings.HasSuffix(path, "/deployments"):
+				fmt.Fprintf(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"online","uid":"workload-a","resourceVersion":"%d","generation":%d},"spec":{"replicas":1},"status":{"observedGeneration":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}}]}`, version.Load(), generation.Load())
+			case r.Method == "GET" && strings.HasSuffix(path, "/statefulsets"):
+				fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"StatefulSetList","items":[]}`)
+			case r.Method == "GET" && strings.HasSuffix(path, "/daemonsets"):
+				fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DaemonSetList","items":[]}`)
+			case r.Method == "GET" && strings.HasSuffix(path, "/persistentvolumeclaims"):
+				fmt.Fprint(w, `{"apiVersion":"v1","kind":"PersistentVolumeClaimList","items":[]}`)
+			case r.Method == "GET" && strings.HasSuffix(path, "/limitranges"):
+				fmt.Fprint(w, `{"apiVersion":"v1","kind":"LimitRangeList","items":[]}`)
+			case r.Method == "GET" && strings.HasSuffix(path, "/resourcequotas"):
+				fmt.Fprint(w, `{"apiVersion":"v1","kind":"ResourceQuotaList","items":[]}`)
 			case strings.HasSuffix(path, "/configmaps/app"):
 				if r.Method == "PUT" {
 					writes.Add(1)

@@ -180,12 +180,15 @@ export const CommandPalette: React.FC<{
       { id: 'nav-approvals', group: t.nav.coreSection, title: `${t.nav.approvals} (${pendingRequests.length})`, tab: 'approvals', icon: <CheckSquare className="w-4 h-4 text-amber-500" /> },
       { id: 'nav-teams', group: t.nav.infraSection, title: t.nav.teams, tab: 'teams', icon: <Users className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-clusters', group: t.nav.infraSection, title: t.nav.clusters, tab: 'clusters', icon: <Server className="w-4 h-4 text-emerald-500" /> },
-      { id: 'nav-pools', group: t.nav.infraSection, title: t.nav.pools, tab: 'pools', icon: <Database className="w-4 h-4 text-cyan-500" /> },
-      { id: 'nav-plugins', group: t.nav.infraSection, title: t.nav.plugins, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
+      { id: 'nav-usage', group: t.nav.clusters, title: lang === 'zh' ? '用量与配额' : 'Usage & Quotas', tab: 'pools/usage', icon: <Database className="w-4 h-4 text-cyan-500" /> },
+      { id: 'nav-storage', group: t.nav.clusters, title: lang === 'zh' ? '存储卷' : 'Storage', tab: 'pools/storage', icon: <Database className="w-4 h-4 text-cyan-500" /> },
+      { id: 'nav-routes', group: t.nav.clusters, title: lang === 'zh' ? '访问入口' : 'Routes', tab: 'pools/routes', icon: <Globe className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-plugins', group: t.nav.platformSettings, title: t.nav.extensions, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
+      { id: 'nav-registries', group: t.nav.platformSettings, title: t.nav.registries, tab: 'pools/registries', icon: <Database className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-audit', group: t.nav.infraSection, title: lang === 'zh' ? '操作审计' : 'Audit log', tab: 'audit', icon: <ShieldCheck className="w-4 h-4 text-slate-500" /> },
     ];
     for (const n of navs) {
-      if (!globalAdmin && ['plugins','clusters','pools'].includes(n.tab)) continue;
+      if (!globalAdmin && ['plugins', 'clusters', 'pools/usage', 'pools/storage', 'pools/routes', 'pools/registries', 'audit'].includes(n.tab)) continue;
       list.push({
         id: n.id,
         group: n.group,
@@ -356,7 +359,8 @@ export const CommandPalette: React.FC<{
 export const HolographicAccessCard: React.FC<{
   pack: IssueTokenResponse;
   onClose: () => void;
-}> = ({ pack, onClose }) => {
+  headerSlot?: React.ReactNode;
+}> = ({ pack, onClose, headerSlot }) => {
   const { t, lang } = useI18n();
   const [copiedKey, setCopiedKey] = useState('');
   const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
@@ -441,6 +445,8 @@ export const HolographicAccessCard: React.FC<{
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {headerSlot}
 
         {pack.rbacCleanupPending && <p role="alert" className="text-sm text-red-600 dark:text-red-300">
           {zh ? '旧授权已停止使用。请管理员核对该空间中尚未清理的角色和角色绑定。' : 'The old grant is revoked. Ask an administrator to review remaining Roles and RoleBindings in this namespace.'}
@@ -531,13 +537,64 @@ export const HolographicAccessCard: React.FC<{
                 <span className="flex items-center gap-1">
                   <KeyRound className="w-3 h-3" /> {pack.token.tokenPrefix}
                 </span>
-                <span>{zh ? 'SKILL.md' : 'SKILL.en.md'} + MCP + OpenAPI</span>
+                <span>
+                  {pack.aiKit
+                    ? zh
+                      ? `${pack.aiKit.skillCount} 团队 Skill · ${pack.aiKit.mcpCount} MCP`
+                      : `${pack.aiKit.skillCount} Skills · ${pack.aiKit.mcpCount} MCPs`
+                    : `${zh ? 'SKILL.md' : 'SKILL.en.md'} + MCP + OpenAPI`}
+                </span>
               </div>
             </div>
           </motion.div>
         </div>
 
         <p className="text-xs text-slate-500 dark:text-zinc-400 text-center">{t.teams.packReadyDesc}</p>
+
+        {/* Bundled Team AI Kit Summary (Skills + MCP + 1-command installer) */}
+        {pack.aiKit && (
+          <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-500/25 bg-emerald-50/45 dark:bg-emerald-500/[0.06] p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                {zh
+                  ? `已随包装配团队 AI 能力包：${pack.aiKit.skillCount} 个规范 Skill + ${pack.aiKit.mcpCount} 个 MCP`
+                  : `Bundled Team AI Kit: ${pack.aiKit.skillCount} Skills + ${pack.aiKit.mcpCount} MCPs`}
+              </span>
+              <span className="kb-mono text-[10px] text-emerald-700/80 dark:text-emerald-300/80">
+                hash {pack.aiKit.kitHash}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {pack.aiKit.skillSlugs.map((slug) => (
+                <span key={slug} className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-zinc-900/70 border border-emerald-200/70 dark:border-emerald-500/20 text-[10px] kb-mono text-slate-700 dark:text-zinc-200">
+                  skill/{slug}
+                </span>
+              ))}
+              {pack.aiKit.mcpSlugs.map((slug) => (
+                <span key={slug} className="px-2 py-0.5 rounded-md bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-200/70 dark:border-cyan-400/20 text-[10px] kb-mono text-cyan-800 dark:text-cyan-200">
+                  mcp/{slug}
+                </span>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-600 dark:text-zinc-300">
+              <code className="kb-mono bg-white/80 dark:bg-zinc-950/70 px-2 py-1 rounded-lg border border-slate-200/70 dark:border-white/10 truncate max-w-full">
+                unzip kubeberth-{pack.token.username}-{pack.token.namespace}.zip -d kb-pack &amp;&amp; cd kb-pack &amp;&amp; ./install-ai-env.sh
+              </code>
+              <button
+                type="button"
+                onClick={() =>
+                  doCopy(
+                    'install-cmd',
+                    `unzip kubeberth-${pack.token.username}-${pack.token.namespace}.zip -d kb-pack && cd kb-pack && chmod +x ./install-ai-env.sh && ./install-ai-env.sh --client auto`
+                  )
+                }
+                className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium shrink-0 cursor-pointer"
+              >
+                {copiedKey === 'install-cmd' ? t.common.copied : zh ? '复制一键装配命令' : 'Copy setup command'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Action Buttons — Two-Tier Clear Guidance */}
         <div className="space-y-3">

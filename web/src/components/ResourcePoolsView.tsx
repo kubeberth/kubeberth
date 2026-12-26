@@ -1,4 +1,3 @@
-import { UsageByMember } from './UsageByMember';
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -33,6 +32,7 @@ interface Props {
   initialResource?: string;
   teamNames?: Record<string, string>;
   ownerNames?: Record<string, string>;
+  embedded?: boolean;
   onNavigate: (tab: string) => void;
   onRefreshGlobal: () => void;
 }
@@ -67,6 +67,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
   initialResource = '',
   teamNames,
   ownerNames,
+  embedded = false,
   onNavigate,
   onRefreshGlobal,
 }) => {
@@ -203,57 +204,100 @@ export const ResourcePoolsView: React.FC<Props> = ({
     { id: 'registries', label: `${t.clusters.tabRegistries} (${registries.length})` },
   ] as const;
 
+  const boundStorageCount = visibleStorage.filter((it) => (it.phase || '').toLowerCase() === 'bound').length;
+  const totalStorageGi = visibleStorage.reduce((acc, it) => {
+    const raw = (it.requestedCapacity || it.capacity || '').trim();
+    const m = raw.match(/^(\d+(?:\.\d+)?)([KMGTPE]i)?$/i);
+    if (!m) return acc;
+    const val = Number(m[1]) || 0;
+    const u = (m[2] || 'Gi').toLowerCase();
+    if (u === 'ti') return acc + val * 1024;
+    if (u === 'mi') return acc + val / 1024;
+    if (u === 'ki') return acc + val / (1024 * 1024);
+    return acc + val;
+  }, 0);
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.approvals.poolsTitle}</h1>
-          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">{t.approvals.poolsSubtitle}</p>
+    <div className="space-y-4">
+      {!embedded && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+            {tab === 'registries' ? t.nav.registries : t.approvals.poolsTitle}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            {tab === 'registries' ? (
+              <>
+                {activeCluster && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))}
+                    className="kb-btn-secondary"
+                  >
+                    {zh ? '部署内置 Zot' : 'Install built-in Zot'}
+                  </button>
+                )}
+                <button onClick={() => { setErrMsg(''); setShowAddRegistry(true); }} className="kb-btn-primary">
+                  <Plus className="w-4 h-4" />
+                  {t.clusters.addRegistry}
+                </button>
+              </>
+            ) : showLedger && (
+              <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary">
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                {t.common.refresh}
+              </button>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          {tab === 'registries' && registries.length > 0 ? (
-            <button onClick={() => { setErrMsg(''); setShowAddRegistry(true); }} className="kb-btn-primary">
-              <Plus className="w-4 h-4" />
-              {t.clusters.addRegistry}
-            </button>
-          ) : showLedger && (
-            <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary">
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              {t.common.refresh}
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="kb-section-tabs">
-          {tabs.map((tb) => {
-            const active = tab === tb.id;
-            return (
-              <button
-                key={tb.id}
-                aria-pressed={active}
-                onClick={() => {
-                  if (!active) clearFilters();
-                  setTab(tb.id);
-                }}
+      {!embedded && tab !== 'registries' && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="kb-section-tabs">
+            {tabs.map((tb) => {
+              const active = tab === tb.id;
+              return (
+                <button
+                  key={tb.id}
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (!active) clearFilters();
+                    setTab(tb.id);
+                  }}
                 >
-              {tb.label}
-            </button>
-            );
-          })}
+                  {tb.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
+      )}
 
-        {tab === 'storage' && (
+      {tab === 'storage' && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
             <input type="checkbox" checked={managedOnly} onChange={(e) => setManagedOnly(e.target.checked)} />
             {t.approvals.managedOnly}
           </label>
-        )}
-      </div>
+          {embedded && (
+            <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {t.common.refresh}
+            </button>
+          )}
+        </div>
+      )}
+      {embedded && tab === 'routes' && (
+        <div className="flex justify-end">
+          <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {t.common.refresh}
+          </button>
+        </div>
+      )}
 
       {tab === 'usage' && (
-        <><ResourceGovernance clusterId={selectedClusterId} teamNames={teamNames} ownerNames={ownerNames} /><UsageByMember clusterId={selectedClusterId}/></>
+        <ResourceGovernance clusterId={selectedClusterId} teamNames={teamNames} ownerNames={ownerNames} />
       )}
 
       {showLedger && !poolClusterId && (
@@ -265,43 +309,53 @@ export const ResourcePoolsView: React.FC<Props> = ({
           {zh ? '无法读取当前集群的资源，请检查集群连接和权限后刷新。' : 'Unable to load resources. Check cluster connectivity and permissions, then refresh.'}
         </p>
       )}
-      {current && !current.failed && (
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-0 w-full sm:w-56">
-            <span className="kb-label">{t.common.space}</span>
-            <select className="kb-input" value={spaceId} onChange={e => { setSpaceId(e.target.value); setResource(''); }}>
-              <option value="">{t.common.all}</option>
-              {spaceId && !spaces.has(spaceId) && <option value={spaceId}>{spaceId}</option>}
-              {[...spaces].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>
-          <label className="min-w-0 w-full sm:w-64">
-            <span className="kb-label">
-              {tab === 'storage' ? (zh ? '存储卷声明名称' : 'Claim name') : (zh ? '路由名称' : 'Route name')}
-            </span>
-            <select className="kb-input" value={resource} onChange={e => setResource(e.target.value)}>
-              <option value="">{t.common.all}</option>
-              {resource && !names.has(resource) && <option value={resource}>{resource}</option>}
-              {[...names].sort().map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
-          <button type="button" onClick={clearFilters} disabled={!filtered} className="kb-btn-secondary">
-            {zh ? '清空筛选' : 'Clear filters'}
-          </button>
-        </div>
-      )}
+      {current && !current.failed && null}
 
       {/* PVC ledger and unallocated static volumes */}
       {current?.tab === 'storage' && !current.failed && (
         <div className="space-y-4">
-          <div className="kb-card p-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 mb-3">
-              <HardDrive className="w-4 h-4 text-indigo-500" />
-              {t.approvals.storageAllocated} · {activeCluster?.name || poolClusterId} ({visibleStorage.length})
-            </h2>
-            <p className="mb-3 text-sm text-slate-600 dark:text-zinc-300">
-              {zh ? '这里列出各空间已申请的存储卷（PVC）。「已绑定」表示存储卷已分配就绪，实际写入占用需在应用或监控内查看。' : 'Capacity is requested by the PVC. Binding allocates a volume and does not measure bytes written.'}
-            </p>
+          <div className="kb-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-white/10">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-indigo-500" />
+                  <span>{t.approvals.storageAllocated} · {activeCluster?.name || poolClusterId}</span>
+                  <span className="px-2 py-0.5 rounded-full text-xs kb-mono bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                    {boundStorageCount}/{visibleStorage.length} · {Math.round(totalStorageGi * 10) / 10} GiB
+                  </span>
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                  {zh ? '列出各空间已申请的存储卷（PVC）；「已绑定」表示底层卷已分配就绪。' : 'Allocated PVCs across project spaces. Bound indicates volume readiness.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={t.common.space}
+                  className="kb-input !w-auto min-w-[148px] py-1.5 text-xs"
+                  value={spaceId}
+                  onChange={e => { setSpaceId(e.target.value); setResource(''); }}
+                >
+                  <option value="">{zh ? '全部项目空间' : 'All spaces'}</option>
+                  {spaceId && !spaces.has(spaceId) && <option value={spaceId}>{spaceId}</option>}
+                  {[...spaces].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+                <select
+                  aria-label={zh ? '存储卷声明名称' : 'Claim name'}
+                  className="kb-input !w-auto min-w-[158px] py-1.5 text-xs"
+                  value={resource}
+                  onChange={e => setResource(e.target.value)}
+                >
+                  <option value="">{zh ? '全部 PVC 声明' : 'All PVCs'}</option>
+                  {resource && !names.has(resource) && <option value={resource}>{resource}</option>}
+                  {[...names].sort().map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+                {filtered && (
+                  <button type="button" onClick={clearFilters} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+                    {zh ? '清空筛选' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            </div>
             {visibleStorage.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
                 {filtered || (managedOnly && storageItems.length)
@@ -393,11 +447,43 @@ export const ResourcePoolsView: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="kb-card p-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 mb-3">
-              <Globe className="w-4 h-4 text-cyan-500" />
-              {t.approvals.tabRoutes} · {activeCluster?.name || poolClusterId} ({routeItems.length})
-            </h2>
+          <div className="kb-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-white/10">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Globe className="w-4 h-4 text-cyan-500" />
+                <span>{t.approvals.tabRoutes} · {activeCluster?.name || poolClusterId}</span>
+                <span className="px-2 py-0.5 rounded-full text-xs kb-mono bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
+                  {routeItems.length}
+                </span>
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={t.common.space}
+                  className="kb-input !w-auto min-w-[148px] py-1.5 text-xs"
+                  value={spaceId}
+                  onChange={e => { setSpaceId(e.target.value); setResource(''); }}
+                >
+                  <option value="">{zh ? '全部项目空间' : 'All spaces'}</option>
+                  {spaceId && !spaces.has(spaceId) && <option value={spaceId}>{spaceId}</option>}
+                  {[...spaces].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+                <select
+                  aria-label={zh ? '路由名称' : 'Route name'}
+                  className="kb-input !w-auto min-w-[158px] py-1.5 text-xs"
+                  value={resource}
+                  onChange={e => setResource(e.target.value)}
+                >
+                  <option value="">{zh ? '全部访问路由' : 'All routes'}</option>
+                  {resource && !names.has(resource) && <option value={resource}>{resource}</option>}
+                  {[...names].sort().map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+                {filtered && (
+                  <button type="button" onClick={clearFilters} className="kb-btn-secondary py-1.5 px-2.5 text-xs">
+                    {zh ? '清空筛选' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            </div>
             {routeItems.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-zinc-400 py-8 text-center">
                 {filtered
@@ -457,22 +543,33 @@ export const ResourcePoolsView: React.FC<Props> = ({
       {/* Container registries */}
       {tab === 'registries' && (
         <div className="space-y-4">
-          <div className="kb-card p-4 text-xs text-slate-600 dark:text-zinc-300 flex items-center gap-2.5">
-            <Container className="w-4 h-4 text-indigo-500 shrink-0" />
-            <span>{t.clusters.regDesc}</span>
-          </div>
+          {registries.length > 0 && (
+            <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex items-center gap-2.5">
+              <Container className="w-4 h-4 text-indigo-500 shrink-0" />
+              <span>{t.clusters.regDesc}</span>
+            </div>
+          )}
 
           {registries.length === 0 ? (
-            <div className="kb-card p-10 text-center space-y-3">
-              <Container className="w-8 h-8 text-slate-300 dark:text-zinc-700 mx-auto" />
-              <div className="text-sm font-medium text-slate-700 dark:text-zinc-200">
+            <div className="kb-card p-10 text-center space-y-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
+                <Container className="w-6 h-6" />
+              </div>
+              <div className="text-base font-semibold text-slate-900 dark:text-white">
                 {zh ? '尚未接入镜像仓库' : 'No container registries connected'}
               </div>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
+              <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto leading-relaxed">
                 {zh
-                  ? '如果你已有阿里云 ACR、Harbor 或 Docker Hub，可以直接接入；如果还没有私有镜像仓，也可以去「集群管理 → 集群组件」一键部署集群内置 Zot 私有仓库。'
-                  : 'Connect an existing registry (ACR, Harbor, Docker Hub) or install the built-in Zot registry under Cluster Components.'}
+                  ? '接入镜像仓库后，项目空间会自动注入拉取凭据（imagePullSecret），供集群内 Kaniko 源码构建推仓与工作负载拉取镜像使用。'
+                  : 'Connected registries automatically provision imagePullSecrets into bound project spaces for Kaniko builds and workloads.'}
               </p>
+              <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                {['Harbor', zh ? '阿里云 ACR' : 'Aliyun ACR', 'Docker Hub / GHCR', zh ? '集群内置 Zot' : 'Built-in Zot'].map((tag) => (
+                  <span key={tag} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/10">
+                    {tag}
+                  </span>
+                ))}
+              </div>
               <div className="flex flex-wrap justify-center gap-2 pt-1">
                 <button onClick={() => setShowAddRegistry(true)} className="kb-btn-primary">
                   <Plus className="w-4 h-4" />

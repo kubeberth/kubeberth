@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, BootstrapJobStatus, Cluster, ClusterPoolConfig, Plugin } from '../api';
+import { api, BootstrapJobStatus, Cluster, ClusterPoolConfig, Plugin, UsageMetrics } from '../api';
 import { useI18n } from '../i18n';
 import { copyToClipboard } from '../utils';
 import { SpotlightCard } from './ui/Primitives';
@@ -100,6 +100,35 @@ export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlob
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [clusterUsage, setClusterUsage] = useState<Record<string, { total: UsageMetrics; spaceCount: number }>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    if (clusters.length === 0) {
+      setClusterUsage({});
+      return;
+    }
+    Promise.all(
+      clusters.map(async (c) => {
+        try {
+          const res = await api.usage(c.id);
+          return [c.id, { total: res.total, spaceCount: res.spaces?.length || 0 }] as const;
+        } catch {
+          return null;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      const next: Record<string, { total: UsageMetrics; spaceCount: number }> = {};
+      for (const p of pairs) {
+        if (p) next[p[0]] = p[1];
+      }
+      setClusterUsage(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clusters.map((c) => c.id).join(',')]);
 
   const bootstrapCmd = `sudo kubeberth init-cluster --china-mirror --with-envoy-gateway --install-systemd --public-host <SERVER_IP>
 sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
@@ -152,12 +181,9 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.clusters.title}</h1>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{t.clusters.subtitle}</p>
-        </div>
+        <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">{t.clusters.title}</h1>
         <div className="flex items-center gap-2">
           <button
             onClick={() => {
@@ -186,83 +212,169 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
         )}
         {clusters.map((c) => {
           const pol = c.poolConfig?.approvalPolicy;
-          const manual = pol?.requireManualForNonDev && c.env?.toLowerCase() !== 'dev';
+          const manual = Boolean(pol?.requireManualForNonDev && c.env?.toLowerCase() !== 'dev');
+          const gwConfigured = Boolean(c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin !== 'none');
+          const gwInstalledPlugin = plugins.some(
+            (p) => p.config?.clusterId === c.id && /envoy|gateway/i.test(`${p.name} ${p.displayName}`)
+          );
           return (
             <SpotlightCard key={c.id} className="kb-cluster-row p-5">
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Server className="w-4 h-4 text-indigo-500" />
-                      <h3 className="font-semibold text-base text-slate-900 dark:text-white">{c.name}</h3>
-                      <span className="px-2 py-0.5 text-[10px] kb-mono font-semibold rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
-                        {zh ? '集群环境' : 'Environment'} · {envLabel(c.env)}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <span className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 inline-flex items-center justify-center shrink-0">
+                        <Server className="w-4 h-4" />
                       </span>
+                      <h3 className="font-bold text-base text-slate-900 dark:text-white">{c.name}</h3>
+                      <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-400/20">
+                        {zh ? '环境' : 'Env'} · {envLabel(c.env)}
+                      </span>
+                      {c.hasMetricsServer && (
+                        <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-200/60 dark:border-cyan-400/20">
+                          Metrics Server
+                        </span>
+                      )}
                     </div>
+                    {c.description && (
+                      <p className="text-xs text-slate-500 dark:text-zinc-400 pl-10">
+                        {zh && /^Auto-registered host Kubernetes cluster$/i.test(c.description.trim())
+                          ? '平台自动纳管的当前宿主 Kubernetes 集群'
+                          : c.description}
+                      </p>
+                    )}
                   </div>
                   <span
-                    className={`px-2 py-0.5 text-[11px] rounded-full font-medium ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-full font-semibold border ${
                       c.status === 'connected'
-                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-400/25'
+                        : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-400/25'
                     }`}
                   >
+                    <span className={`w-1.5 h-1.5 rounded-full ${c.status === 'connected' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                     {zh ? statusLabels[c.status] || c.status : c.status}
                   </span>
                 </div>
 
-                {c.lastError && <p className="text-sm text-rose-700 dark:text-rose-300 break-words">{c.lastError}</p>}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-700 dark:text-zinc-300 bg-slate-50/80 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 rounded-xl p-3">
-                  <div className="space-y-1">
-                    <h4 className="font-semibold">{zh ? '网关' : 'Gateway'}</h4>
-                    <p>{c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin!=='none'
-                      ? `${zh ? '已选用适配器' : 'Selected adapter'} · ${gatewayLabels.get(c.poolConfig.gatewayPlugin) ?? c.poolConfig.gatewayPlugin}`
-                      : zh ? '未选用网关适配器' : 'No gateway adapter selected'}</p>
-                  </div>
-                  <div className="space-y-1">
-                    <h4 className="font-semibold">{zh ? '审批与放行规则' : 'Approval & auto-approve policy'}</h4>
-                    {!pol ? (
-                      <p>{zh ? '暂无规则信息' : 'No policy information available'}</p>
-                    ) : manual ? (
-                      <p>{zh ? '非开发集群：生产发布、对外访问与资源申请均需人工审批。' : 'Non-dev cluster: releases, exposure, and resource requests all require manual approval.'}</p>
-                    ) : (
-                      <>
-                        <p>{zh ? '生产与高危变更需人工审批；本地自测支持 port-forward 免审批。' : 'Production & high-risk changes require approval; local port-forward self-testing is allowed.'}</p>
-                        <p className="text-xs text-slate-500 dark:text-zinc-400">
-                          {zh ? '开发自动放行：' : 'Dev auto-approve: '}
-                          {[
-                            pol.autoApproveDevHttpRoute
-                              ? zh
-                                ? `健康 HTTP 路由自动放行（未就绪或限时租约 ${pol.defaultLeaseHours || 24}h）`
-                                : `healthy dev HTTP routes (TTL ${pol.defaultLeaseHours || 24}h when unready/leased)`
-                              : '',
-                            pol.autoApproveStorageMaxGi > 0
-                              ? zh ? `小额存储 ≤ ${pol.autoApproveStorageMaxGi} GiB` : `storage ≤ ${pol.autoApproveStorageMaxGi} GiB`
-                              : '',
-                          ].filter(Boolean).join(' · ') || (zh ? '无（全部人工审批）' : 'None (manual approval for all)')}
-                        </p>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <details className="text-xs text-slate-600 dark:text-zinc-400">
-                  <summary className="cursor-pointer font-medium">{zh ? '连接与资源详情' : 'Connection and resource details'}</summary>
-                  <dl className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 break-all">
-                    {[
-                      [zh ? '接口地址' : 'API server', c.apiServerUrl],
-                      [zh ? 'Kubernetes 版本' : 'Kubernetes version', c.k8sVersion],
-                      [zh ? '架构' : 'Architecture', c.arch],
-                      [zh ? '默认存储类型' : 'Default storage class', c.defaultStorageClass],
-                      [zh ? '基础域名' : 'Base domain', c.poolConfig?.baseDomain],
-                      [zh ? 'TCP 端口池' : 'TCP port pool', `${c.poolConfig?.nodePortStart || 30100}–${c.poolConfig?.nodePortEnd || 30500}`],
-                    ].map(([label, value]) => (
-                      <div key={label}>
-                        <dt className="inline">{label} </dt>
-                        <dd className="inline text-slate-800 dark:text-zinc-100 kb-mono">{value || '—'}</dd>
+                {c.lastError && (
+                  <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-400/20 rounded-xl px-3 py-2 break-words">
+                    {c.lastError}
+                  </p>
+                )}
+
+                {/* 5-Tile Cluster Control Plane, Live Capacity & Governance Vitals */}
+                {(() => {
+                  const cu = clusterUsage[c.id];
+                  const cpuCores = cu ? Math.round(((cu.total.cpuRequestMilli || cu.total.cpuActualMilli || 0) / 100)) / 10 : 0;
+                  const memMi = cu ? Math.round((cu.total.memRequestBytes || cu.total.memActualBytes || 0) / (1024 * 1024)) : 0;
+                  return (
+                    <div
+                      className={
+                        clusters.length > 1
+                          ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 text-xs'
+                          : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs'
+                      }
+                    >
+                      <div className="kb-cluster-tile rounded-xl bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          {zh ? 'Kubernetes 底座' : 'Kubernetes Runtime'}
+                        </div>
+                        <div className="font-bold text-sm text-slate-900 dark:text-white kb-mono">
+                          {c.k8sVersion || '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 kb-mono truncate">
+                          {zh ? '节点架构' : 'Arch'}: {c.arch || '—'}
+                        </div>
                       </div>
-                    ))}
-                  </dl>
-                </details>
+
+                      <div className="kb-cluster-tile rounded-xl bg-indigo-50/55 dark:bg-indigo-500/[0.08] border border-indigo-200/70 dark:border-indigo-400/20 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                          {zh ? '实时沙箱与实例负载' : 'Live Sandbox Capacity'}
+                        </div>
+                        <div className="font-bold text-sm text-slate-900 dark:text-white kb-mono">
+                          {cu ? `${cu.total.runningPods}/${cu.total.podCount} Pod` : '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-zinc-300 kb-mono truncate">
+                          {cu
+                            ? zh
+                              ? `${cu.spaceCount} 空间 · ${cu.total.workloadCount} 应用 · ${cpuCores}c/${memMi}Mi`
+                              : `${cu.spaceCount} spaces · ${cu.total.workloadCount} apps`
+                            : zh ? '正在采样实时指标…' : 'Sampling live usage…'}
+                        </div>
+                      </div>
+
+                      <div className="kb-cluster-tile rounded-xl bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          {zh ? 'API 地址与默认存储' : 'API & StorageClass'}
+                        </div>
+                        <div className="font-semibold text-slate-800 dark:text-zinc-100 kb-mono truncate" title={c.apiServerUrl}>
+                          {c.apiServerUrl || 'in-cluster'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 kb-mono truncate">
+                          SC: {c.defaultStorageClass || (zh ? '未检测默认类' : 'No default')}
+                        </div>
+                      </div>
+
+                      <div className="kb-cluster-tile rounded-xl bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          {zh ? '南北向网关与端口池' : 'Gateway & Port Pool'}
+                        </div>
+                        <div
+                          className={`font-semibold truncate ${
+                            gwConfigured
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : gwInstalledPlugin
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-slate-700 dark:text-zinc-200'
+                          }`}
+                        >
+                          {gwConfigured
+                            ? (gatewayLabels.get(c.poolConfig.gatewayPlugin) ?? c.poolConfig.gatewayPlugin)
+                            : gwInstalledPlugin
+                              ? (zh ? '已安装，默认网关未选择' : 'Detected, default unset')
+                              : (zh ? '未选择默认网关' : 'No default gateway')}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 kb-mono truncate">
+                          {c.poolConfig?.baseDomain ? `*.${c.poolConfig.baseDomain}` : (zh ? '未配开发域名' : 'No base domain')} · TCP {c.poolConfig?.nodePortStart || 30100}–{c.poolConfig?.nodePortEnd || 30500}
+                        </div>
+                      </div>
+
+                      <div className="kb-cluster-tile rounded-xl bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-white/10 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          {zh ? 'AI 三色审批规则' : 'AI Tri-Color Gate'}
+                        </div>
+                        {!pol ? (
+                          <div className="text-slate-500">{zh ? '默认人工核准' : 'Manual review'}</div>
+                        ) : manual ? (
+                          <div className="font-semibold text-rose-700 dark:text-rose-300">
+                            {zh ? '全量人工审批（非开发集群）' : 'Strict manual gate (non-dev)'}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {pol.autoApproveStorageMaxGi > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium kb-mono">
+                                  PVC ≤{pol.autoApproveStorageMaxGi}Gi
+                                </span>
+                              )}
+                              {pol.autoApproveDevHttpRoute && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium kb-mono">
+                                  HTTP {pol.defaultLeaseHours || 24}h
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-medium">
+                                {zh ? '生产人工' : 'Prod manual'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {zh ? 'port-forward 本地自测免审批' : 'Local port-forward exempt'}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
                   <button
@@ -305,6 +417,30 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
           );
         })}
       </div>
+
+      {/* Collapsible CLI Bootstrap Reference */}
+      <details className="kb-card px-4 py-3 text-xs">
+        <summary className="cursor-pointer font-medium text-slate-700 dark:text-zinc-200 flex items-center gap-2 select-none">
+          <Terminal className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+          <span>{zh ? '命令行安装新集群参考（K3s + Gateway API）' : 'CLI cluster bootstrap command reference'}</span>
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0 ml-auto" />
+        </summary>
+        <div className="mt-2.5 flex items-center justify-between gap-3 bg-slate-900 dark:bg-zinc-950 text-slate-100 rounded-xl px-3.5 py-2.5 border border-slate-800 dark:border-white/10">
+          <pre className="kb-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre text-cyan-200">{bootstrapCmd}</pre>
+          <button
+            type="button"
+            onClick={async () => {
+              await copyToClipboard(bootstrapCmd);
+              setCopiedCmd(true);
+              setTimeout(() => setCopiedCmd(false), 1800);
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+          >
+            {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            {copiedCmd ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}
+          </button>
+        </div>
+      </details>
 
       {unmatched.length > 0 && (
         <details className="kb-card p-4 text-sm">
