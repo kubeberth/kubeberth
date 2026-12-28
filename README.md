@@ -34,7 +34,7 @@ KubeBerth 帮助研发与运维团队把 Cursor、Claude Code、Codex 等 AI Age
 
 ![KubeBerth 版本发布通道详情：展示当前线上版本、发布中或待处理候选版本与开发到生产三阶段状态（beta.6 · 示例数据）](./docs/images/releases-zh.webp)
 
-> 历史演练实录（基于 `v0.1.0-beta.3` 界面）：[观看中文演示 · 2:08](https://kubeberth.github.io/experience#demo-film) · [交互演示](https://kubeberth.github.io/#demo) · [故障恢复演练](https://kubeberth.github.io/experience#walkthrough)
+> 正式界面演示（`v0.1.0` · 隔离示例数据 · 无旁白，自带中英字幕）：[观看中文演示](https://kubeberth.github.io/experience#demo-film) · [交互演示](https://kubeberth.github.io/#demo) · [多角色演练](https://kubeberth.github.io/experience#walkthrough)
 
 ## 主要使用路径
 
@@ -58,7 +58,7 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 ### 管理员在本机安装（v0.1.0）
 
-下载稳定版 [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0) 并核对同一版本的 SHA256 校验值。当前**公开分发源为 GitHub Release**；CNB 在未核实前仅作为**待同步渠道**，不保证国内加速渠道或第三方代理可用，且**不提供自动升级**。受限网络请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)走可信 HTTPS 代理或离线目录安装。
+下载稳定版 [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0) 并核对同一版本的 SHA256 校验值。**GitHub Releases 为官方主源**，[CNB `v0.1.0` 发行页](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0)已核验同步同版附件与校验和（下载时请先核对版本与 SHA256）；**不提供自动升级**，受限网络可按[国内安装指南](https://kubeberth.github.io/guide/china-install)走 CNB、可信 HTTPS 代理或离线目录安装。
 
 ```bash
 curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0/install.sh -o install.sh &&
@@ -154,7 +154,7 @@ Team leads and platform admins manage immutable `dev → test → prod` promotio
 
 ![KubeBerth release track detail showing active live version, deploying or pending candidate, and dev-to-prod stages (beta.6 · sample data)](./docs/images/releases-en.webp)
 
-> Historical walkthrough (recorded on `v0.1.0-beta.3`): [Watch demo in English · 2:06](https://kubeberth.github.io/en/experience#demo-film) · [Release approval demo](https://kubeberth.github.io/en/#demo) · [Recovery walkthrough](https://kubeberth.github.io/en/experience#walkthrough)
+> Official `v0.1.0` UI demo (isolated sample data · silent, burned-in captions): [Watch demo in English](https://kubeberth.github.io/en/experience#demo-film) · [Release approval demo](https://kubeberth.github.io/en/#demo) · [Multi-role walkthrough](https://kubeberth.github.io/en/experience#walkthrough)
 
 ### Core Navigation & Workflow
 
@@ -165,7 +165,7 @@ Team leads and platform admins manage immutable `dev → test → prod` promotio
 
 ### Safe Installation & Quick Evaluation
 
-KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the pinned `v0.1.0` install commands in [安全安装与快速体验](#安全安装与快速体验) above (`install.sh` SHA256: `99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733`), or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation. GitHub Releases is the primary distribution source; CNB is only a pending-sync mirror until verified, and China mirrors, proxy availability, and automatic upgrades are not guaranteed.
+KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the pinned `v0.1.0` install commands in [安全安装与快速体验](#安全安装与快速体验) above (`install.sh` SHA256: `99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733`), or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation. GitHub Releases is the canonical source; [CNB `v0.1.0`](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0) is verified in sync (always verify matching version assets and SHA256 checksums before running). Automatic upgrades are not provided.
 
 ### Delivery & Security Boundaries
 
