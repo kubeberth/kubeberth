@@ -63,7 +63,7 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 > **v0.1.1 修复与验证边界**：
 > - 安装脚本输出带引号的绝对路径及临时 `export PATH` 提示（不改 profile），区分已有集群 `serve` 与空白主机 `init-cluster --dry-run`。
 > - `doctor` 缺失数据库时不建库、不建目录；`init-cluster --dry-run` 默认不选网关、步骤编号随参数动态连续生成并提示回环与 SSH 转发。
-> - **尚未在真实空白 Linux 主机上执行实装**（仅完成本地离线回归与隔离 smoke 校验）；需安装旧版时可显式指定 `KUBEBERTH_VERSION=v0.1.0` 并核对对应脚本与校验和。
+> - 已按[空白主机指南](https://kubeberth.github.io/guide/quickstart#empty-host)完成 Ubuntu 24.04 AMD64 国内源安装，[查看实测](https://kubeberth.github.io/guide/field-test#v0-1-1)；需安装旧版时可显式指定 `KUBEBERTH_VERSION=v0.1.0` 并核对对应脚本与校验和。
 
 ```bash
 curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.1/install.sh -o install.sh &&
@@ -175,7 +175,7 @@ KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite
 > **v0.1.1 scope & verification boundary**:
 > - `install.sh` prints the shell-quoted absolute binary path and a temporary `export PATH` hint (never editing profiles), separating existing-cluster `serve` from blank-host `init-cluster --dry-run`.
 > - `doctor` never creates missing databases/directories; `init-cluster --dry-run` skips gateways by default, numbers steps dynamically based on flags, and prints loopback/SSH forwarding hints.
-> - **Not yet installed on a real blank Linux host** (local hermetic and isolated smoke checks only). To install the previous release, pass `KUBEBERTH_VERSION=v0.1.0` explicitly with its matching script and checksum.
+> - Recorded one blank Ubuntu 24.04 AMD64 CNB install following the [fresh-host guide](https://kubeberth.github.io/en/guide/quickstart#empty-host) ([field test](https://kubeberth.github.io/en/guide/field-test#v0-1-1)). To install the previous release, pass `KUBEBERTH_VERSION=v0.1.0` explicitly with its matching script and checksum.
 
 ### Delivery & Security Boundaries
 
