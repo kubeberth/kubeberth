@@ -469,7 +469,7 @@ func exchangeSSOCode(ctx context.Context, cfg *store.SSOConfig, code, callbackUR
 
 // --- 4. Plugin Real K8s Resource Uninstall (v1.0) ---
 
-func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin, deletePVC bool) []string {
+func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin, deletePVC bool, ownedRegistryIDs []string) []string {
 	cleaned := []string{}
 	if p == nil {
 		return cleaned
@@ -562,18 +562,16 @@ func (s *Server) cleanupPluginK8sResources(ctx context.Context, p *store.Plugin,
 		}
 	}
 
-	// If local-registry uninstalled, only remove auto-registered Zot Registry matching this cluster's host/url
-	if p.Name == "local-registry" {
-		if regs, err := s.store.ListRegistries(ctx); err == nil {
-			regHost := strings.TrimSpace(p.Config["publicHost"])
-			if regHost == "" {
-				regHost = strings.TrimSpace(cl.PoolConfig.PublicHost)
+	// Only remove auto-registered Zot Registry IDs explicitly verified and unreferenced
+	// by planLocalRegistryCleanup before K8s cleanup began.
+	if p.Name == "local-registry" && len(ownedRegistryIDs) > 0 {
+		for _, regID := range ownedRegistryIDs {
+			rg, err := s.store.GetRegistry(ctx, regID)
+			if err != nil {
+				continue
 			}
-			for _, rg := range regs {
-				if strings.Contains(rg.URL, "kubeberth-registry.") && (regHost == "" || strings.Contains(rg.URL, regHost) || strings.Contains(rg.Description, cl.Name)) {
-					_ = s.store.DeleteRegistry(ctx, rg.ID)
-					cleaned = append(cleaned, "Registry/"+rg.Name)
-				}
+			if err := s.store.DeleteRegistry(ctx, rg.ID); err == nil {
+				cleaned = append(cleaned, "Registry/"+rg.Name)
 			}
 		}
 	}

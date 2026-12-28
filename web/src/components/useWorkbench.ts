@@ -3,14 +3,16 @@ import {
   api,
   AuditEvent,
   Cluster,
-  KubeconfigToken,
   ProductionStatus,
+  RegistryConfig,
   ReleaseTrack,
   Space,
   SpaceTemplate,
+  TokenSummary,
   UsageSummary,
 } from '../api';
 import { LiveStatus } from './workbench';
+import { classifyClusterGateway, GatewayHealthState } from './onboardState';
 
 interface Sample {
   key: string;
@@ -22,10 +24,11 @@ interface Sample {
   usage?: UsageSummary | null;
   tracks?: ReleaseTrack[] | null;
   templates?: SpaceTemplate[] | null;
-  tokens?: KubeconfigToken[] | null;
+  tokenSummary?: TokenSummary | null;
+  registries?: RegistryConfig[] | null;
   live: LiveStatus;
   serviceReports: Record<string, ProductionStatus | undefined>;
-  gateways: Record<string, 'missing' | 'unavailable' | 'ok'>;
+  gateways: Record<string, GatewayHealthState>;
 }
 
 const blank = (key: string): Sample => ({ key, busy: true, live: {}, serviceReports: {}, gateways: {} });
@@ -41,16 +44,24 @@ export function useWorkbench(
   const [refresh, setRefresh] = useState(0);
   const [state, setState] = useState<Sample>(() => blank(''));
   // Cap the checks on the home page. Full coverage remains available in the resource views.
-  const gateways = admin
+  const configuredGateways = admin
     ? selected.filter((c) => c.poolConfig?.gatewayPlugin && c.poolConfig.gatewayPlugin !== 'none')
     : [];
-  const bounded = production.length > 6 || gateways.length > 4;
+  const unconfiguredClusters = admin
+    ? selected.filter((c) => !c.poolConfig?.gatewayPlugin || c.poolConfig.gatewayPlugin === 'none')
+    : [];
+  const bounded = production.length > 6 || configuredGateways.length > 4;
   const key = JSON.stringify([
     selectedClusterId,
     admin,
     firstRun,
     production.slice(0, 6).map((s) => s.id),
-    gateways.slice(0, 4).map((c) => [c.id, c.poolConfig?.gatewayPlugin]),
+    selected.slice(0, 4).map((c) => [
+      c.id,
+      c.poolConfig?.gatewayPlugin,
+      c.poolConfig?.gatewayNamespace,
+      c.poolConfig?.gatewayName,
+    ]),
   ]);
   const data = state.key === key ? state : blank(key);
   function reload() {
@@ -70,6 +81,13 @@ export function useWorkbench(
     };
     // Retain same-scope data during refresh. Never reuse a result after changing scopes.
     setState((prev) => (prev.key === key ? { ...prev, busy: true } : blank(key)));
+    const initialGateways: Record<string, GatewayHealthState> = {};
+    for (const c of unconfiguredClusters.slice(0, 4)) {
+      initialGateways[c.id] = 'unconfigured';
+    }
+    if (Object.keys(initialGateways).length > 0) {
+      update((prev) => ({ gateways: { ...prev.gateways, ...initialGateways } }));
+    }
     const tasks: Promise<void>[] = [
       api
         .listAudit({ clusterId: selectedClusterId || undefined, limit: 12 })
@@ -92,10 +110,18 @@ export function useWorkbench(
         .then((res) => update({ tracks: res.items || [] }))
         .catch(() => update({ tracks: null })),
       api
-        .listTokens()
-        .then((res) => update({ tokens: res.items || [] }))
-        .catch(() => update({ tokens: null })),
+        .tokenSummary({ clusterId: selectedClusterId || undefined })
+        .then((res) => update({ tokenSummary: res }))
+        .catch(() => update({ tokenSummary: null })),
     ];
+    if (admin) {
+      tasks.push(
+        api
+          .listRegistries()
+          .then((res) => update({ registries: res.items || [] }))
+          .catch(() => update({ registries: null }))
+      );
+    }
     if (firstRun)
       tasks.push(
         api
@@ -120,7 +146,7 @@ export function useWorkbench(
             }))
           )
       );
-    for (const c of gateways.slice(0, 4))
+    for (const c of configuredGateways.slice(0, 4))
       tasks.push(
         api
           .clusterGateways(c.id)
@@ -128,11 +154,21 @@ export function useWorkbench(
             update((prev) => ({
               gateways: {
                 ...prev.gateways,
-                [c.id]: res.gatewayClasses?.length && res.gateways?.length ? 'ok' : 'missing',
+                [c.id]: classifyClusterGateway(c.poolConfig?.gatewayPlugin, res, false, {
+                  namespace: c.poolConfig?.gatewayNamespace,
+                  name: c.poolConfig?.gatewayName,
+                }),
               },
             }))
           )
-          .catch(() => update((prev) => ({ gateways: { ...prev.gateways, [c.id]: 'unavailable' } })))
+          .catch(() =>
+            update((prev) => ({
+              gateways: {
+                ...prev.gateways,
+                [c.id]: classifyClusterGateway(c.poolConfig?.gatewayPlugin, null, true),
+              },
+            }))
+          )
       );
     Promise.all(tasks).then(() => update({ busy: false, updated: new Date().toISOString() }));
     return () => {

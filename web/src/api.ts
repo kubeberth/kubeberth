@@ -135,6 +135,7 @@ export interface Space {
   autoSleepSchedule?: string;
   ttlExpiresAt?: string;
   sourceRef?: string;
+  sourceBranch?: string;
   ownerUsername?: string;
   ownerMemberId?: string;
   createdAt: string;
@@ -208,6 +209,16 @@ export interface RegistryConfig {
   createdAt: string;
 }
 
+export interface SourceRepository {
+  id: string;
+  name: string;
+  teamId: string;
+  url: string;
+  branch: string;
+  createdAt?: string;
+  createdBy?: string;
+}
+
 export interface BuildRecord {
   id: string;
   clusterId: string;
@@ -256,6 +267,36 @@ export interface KubeconfigToken {
   expiresAt?: string;
   lastUsedAt?: string;
   createdAt: string;
+}
+
+export interface TokenSpaceSummary {
+  spaceId: string;
+  teamId?: string;
+  clusterId?: string;
+  total: number;
+  active: number;
+  expiringSoon: number;
+}
+
+export interface TokenExpiringSample {
+  spaceId?: string;
+  teamId?: string;
+  name?: string;
+  spaceName?: string;
+  username?: string;
+  expiresAt?: string;
+}
+
+export interface TokenSummary {
+  summary: boolean;
+  total: number;
+  active: number;
+  expiringSoon: number;
+  expiringDays: number;
+  spaces: TokenSpaceSummary[];
+  expiringSamples: TokenExpiringSample[];
+  expiringTeamIds: string[];
+  generatedAt: string;
 }
 
 export interface AISkill {
@@ -752,10 +793,15 @@ export interface GatewayAdapterStatus {
   httpRouteReady: boolean;
   tcpRouteReady: boolean;
   detected: boolean;
+  apiDetected?: boolean;
+  controllerReady?: boolean;
+  entrypointReady?: boolean;
   active: boolean;
   detectedDetail?: string;
   gatewayClasses?: string[];
+  acceptedClasses?: string[];
   gateways?: string[];
+  readyGateways?: string[];
 }
 
 export interface Plugin {
@@ -1335,6 +1381,7 @@ export const api = {
       gatewayName: string;
       gatewayNamespace: string;
       allowEmergencyNodePort: boolean;
+      gatewayApiVersion?: string;
       gatewayClasses: string[];
       gateways: string[];
       adapters: GatewayAdapterStatus[];
@@ -1372,6 +1419,14 @@ export const api = {
     description?: string;
   }) => req<RegistryConfig>('/registries', { method: 'POST', body: JSON.stringify(body) }),
   deleteRegistry: (id: string) => req(`/registries/${id}`, { method: 'DELETE' }),
+  listSourceRepositories: (teamId?: string) => {
+    const qs = teamId ? `?teamId=${encodeURIComponent(teamId)}` : '';
+    return req<{ items: SourceRepository[] }>(`/source-repositories${qs}`);
+  },
+  createSourceRepository: (body: { name: string; teamId: string; url: string; branch?: string }) =>
+    req<SourceRepository>('/source-repositories', { method: 'POST', body: JSON.stringify(body) }),
+  deleteSourceRepository: (id: string) =>
+    req<{ deleted?: boolean }>(`/source-repositories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listSpaces: (clusterId?: string, teamId?: string, opts?: ListPageOpts) => {
     const p = new URLSearchParams();
@@ -1394,6 +1449,8 @@ export const api = {
     description: string;
     registryId?: string;
     registryUrl?: string;
+    sourceRef?: string;
+    sourceBranch?: string;
     ttlDays?: number;
     autoSleepSchedule?: string;
     quota: ResourceQuotaSpec;
@@ -1409,6 +1466,8 @@ export const api = {
       teamId?: string;
       registryId?: string;
       registryUrl?: string;
+      sourceRef?: string;
+      sourceBranch?: string;
       ttlDays?: number;
       autoSleepSchedule?: string;
       quota?: ResourceQuotaSpec;
@@ -1495,6 +1554,13 @@ export const api = {
   rejectRequest: (id: string, reason: string) =>
     req<ResourceRequest>(`/requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ reason }) }),
 
+  tokenSummary: (opts?: { clusterId?: string; spaceId?: string; memberId?: string }) => {
+    const p = new URLSearchParams({ summary: '1' });
+    if (opts?.clusterId) p.set('clusterId', opts.clusterId);
+    if (opts?.spaceId) p.set('spaceId', opts.spaceId);
+    if (opts?.memberId) p.set('memberId', opts.memberId);
+    return req<TokenSummary>(`/tokens?${p.toString()}`);
+  },
   listTokens: (spaceIdOrOpts?: string | (ListPageOpts & { spaceId?: string })) => {
     const opts = typeof spaceIdOrOpts === 'string' ? { spaceId: spaceIdOrOpts } : spaceIdOrOpts;
     const p = new URLSearchParams();

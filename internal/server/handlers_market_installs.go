@@ -311,6 +311,10 @@ func (s *Server) installMarketSourceChart(w http.ResponseWriter, r *http.Request
 			break
 		}
 	}
+	if src != nil && isUnpublishedMarketSource(*src) {
+		writeErr(w, 409, unpublishedOfficialErrMsg)
+		return
+	}
 	if src == nil || !src.Enabled {
 		writeErr(w, 404, "enabled market source not found")
 		return

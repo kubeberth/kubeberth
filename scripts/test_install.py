@@ -124,8 +124,8 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(file_path.read_text(), 'retain')
                     self.assertEqual(list(child.iterdir()), [])
 
-    def test_beta_default_uses_the_published_tag(self):
-        tag = 'v0.1.0-beta.6'
+    def test_default_uses_the_published_stable_tag(self):
+        tag = 'v0.1.0'
         self.env.pop('KUBEBERTH_VERSION', None)
         for script in INSTALLERS:
             for scenario, settings, expected in (
@@ -141,7 +141,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertIn(expected, requests)
                     self.assertNotIn('/latest', requests)
                     (self.install/'kubeberth').write_bytes(b'old installation')
-            self.run_script(script, 'api_beta_stable', success=False, KUBEBERTH_DOWNLOAD_MODE='api')
+            self.run_script(script, 'api_beta_stable', success=False, KUBEBERTH_VERSION='v0.1.0-beta.6', KUBEBERTH_DOWNLOAD_MODE='api')
 
     def test_network_success_paths(self):
         for script in INSTALLERS:

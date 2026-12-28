@@ -272,20 +272,7 @@ func (m *Manager) CaptureImmutableRelease(ctx context.Context, c *store.Cluster,
 		}
 	}
 
-	// 5f. Ingresses (networking.k8s.io/v1)
-	if ings, err := cc.Clientset.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}); err == nil {
-		sort.Slice(ings.Items, func(i, j int) bool { return ings.Items[i].Name < ings.Items[j].Name })
-		for _, ig := range ings.Items {
-			clean := ig.DeepCopy()
-			clean.TypeMeta = metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"}
-			stripMeta(&clean.ObjectMeta)
-			clean.Status = networkingv1.IngressStatus{}
-			if b, err := yaml.Marshal(clean); err == nil {
-				docs = append(docs, strings.TrimSpace(string(b)))
-				resources = append(resources, "Ingress/"+ig.Name)
-			}
-		}
-	}
+	// 5f. Legacy Ingresses are no longer captured into new releases (read-only inventory only).
 
 	// 5g. NetworkPolicies (networking.k8s.io/v1)
 	if nps, err := cc.Clientset.NetworkingV1().NetworkPolicies(namespace).List(ctx, metav1.ListOptions{}); err == nil {
@@ -587,6 +574,13 @@ func diffReleaseYAML(targetNS, liveYAML, renderedYAML string) []ReleaseDiffItem 
 // 1. Runs any pre-upgrade migration Jobs first and waits for completion.
 // 2. Upserts ConfigMaps, Services, Deployments, StatefulSets, HTTPRoutes, and TCPRoutes.
 func (m *Manager) DeployReleaseToSpace(ctx context.Context, c *store.Cluster, targetNS, renderedYAML string) (int, []string, error) {
+	// Reject Ingress/IngressClass documents upfront BEFORE contacting the cluster.
+	for _, raw := range splitYAMLDocs(renderedYAML) {
+		k, _ := extractKindName(raw)
+		if isIngressObjectKind(k) {
+			return 0, nil, fmt.Errorf("%w: %s", ErrYAMLForbidden, ErrIngressProhibitedMessage)
+		}
+	}
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return 0, nil, err
@@ -835,26 +829,8 @@ func (m *Manager) DeployReleaseToSpace(ctx context.Context, c *store.Cluster, ta
 			applied++
 			appliedRes = append(appliedRes, "PodDisruptionBudget/"+name)
 
-		case "Ingress":
-			var obj networkingv1.Ingress
-			if err := yaml.Unmarshal([]byte(raw), &obj); err != nil {
-				return applied, appliedRes, err
-			}
-			obj.Namespace = targetNS
-			if prev, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Get(ctx, obj.Name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-				if _, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
-					return applied, appliedRes, err
-				}
-			} else if err == nil {
-				obj.ResourceVersion = prev.ResourceVersion
-				if _, err := cc.Clientset.NetworkingV1().Ingresses(targetNS).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
-					return applied, appliedRes, err
-				}
-			} else {
-				return applied, appliedRes, err
-			}
-			applied++
-			appliedRes = append(appliedRes, "Ingress/"+name)
+		case "Ingress", "IngressClass":
+			return applied, appliedRes, fmt.Errorf("%w: %s", ErrYAMLForbidden, ErrIngressProhibitedMessage)
 
 		case "NetworkPolicy":
 			var obj networkingv1.NetworkPolicy

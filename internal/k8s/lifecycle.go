@@ -121,6 +121,9 @@ func SnapshotObjects(namespace, manifest string) ([]string, error) {
 		case "Service":
 			obj = &corev1.Service{}
 		default:
+			if isIngressObjectKind(header.Kind) {
+				return nil, fmt.Errorf("%w: %s", ErrYAMLForbidden, ErrIngressProhibitedMessage)
+			}
 			return nil, fmt.Errorf("unsupported snapshot resource")
 		}
 		name := header.Kind + "/" + header.Metadata.Name
@@ -368,14 +371,17 @@ func (m *Manager) StartKanikoBuild(ctx context.Context, c *store.Cluster, sp *st
 
 	gitCtx := strings.TrimSpace(b.GitURL)
 	isTarball := strings.HasSuffix(gitCtx, ".tar.gz") || strings.HasSuffix(gitCtx, ".tgz") || strings.HasSuffix(gitCtx, ".tar")
-	if !isTarball && !strings.HasPrefix(gitCtx, "git://") && !strings.HasPrefix(gitCtx, "dir://") {
+	isDir := strings.HasPrefix(gitCtx, "dir://")
+	if !isTarball && !strings.HasPrefix(gitCtx, "git://") && !isDir {
 		gitCtx = "git://" + strings.TrimPrefix(strings.TrimPrefix(gitCtx, "https://"), "http://")
 	}
-	if !isTarball && b.GitRef != "" && b.GitRef != "main" {
-		if strings.HasPrefix(b.GitRef, "refs/") {
-			gitCtx += "#" + b.GitRef
-		} else {
-			gitCtx += "#refs/heads/" + b.GitRef
+	if !isTarball && !isDir {
+		if ref := strings.TrimSpace(b.GitRef); ref != "" {
+			if strings.HasPrefix(ref, "refs/") {
+				gitCtx += "#" + ref
+			} else {
+				gitCtx += "#refs/heads/" + ref
+			}
 		}
 	}
 	dockerfile := b.DockerfilePath

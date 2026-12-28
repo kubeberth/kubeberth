@@ -11,7 +11,7 @@ func TestBuiltinPackagesSelfContained(t *testing.T) {
 		t.Fatalf("expected at least 2 embedded built-in packages, got %d", len(entries))
 	}
 	want := map[string]string{
-		"envoy-gateway":  "0.1.1",
+		"envoy-gateway":  "0.1.2",
 		"local-registry": "0.1.0",
 	}
 	for id, version := range want {
@@ -33,20 +33,31 @@ func TestBuiltinPackagesSelfContained(t *testing.T) {
 				t.Fatalf("builtin %s missing embedded manifest %s", id, m.Path)
 			}
 		}
+		if id == "envoy-gateway" {
+			for _, img := range pkg.Entry.Images {
+				if img.ChinaMirror != "" || img.GHCRMirror != "" || img.FallbackMirror != "" {
+					t.Fatalf("envoy-gateway %s must not bundle fake/private mirrors: %+v", version, img)
+				}
+			}
+			install := pkg.ManifestFiles["manifests/install.yaml"]
+			if !strings.Contains(install, "envoyproxy/gateway:v1.10.1") || !strings.Contains(install, "safe-upgrades.gateway.networking.k8s.io") {
+				t.Fatalf("envoy-gateway %s missing expected v1.10.1 or safe-upgrades content", version)
+			}
+		}
 	}
 }
 
 func TestMergeCatalogWithBuiltins(t *testing.T) {
-	// Offline / nil remote still surfaces built-ins.
+	// Offline / nil remote still surfaces built-ins (including any extra built-ins such as traefik).
 	offline := MergeCatalogWithBuiltins(nil)
 	if len(offline.Plugins) < 2 {
 		t.Fatalf("expected built-ins when offline, got %d", len(offline.Plugins))
 	}
 
-	// Older remote envoy-gateway 0.1.0 must NOT replace embedded 0.1.1.
+	// Older remote envoy-gateway 0.1.1 must NOT replace embedded 0.1.2.
 	remote := &PluginIndex{
 		Plugins: []PluginCatalogEntry{
-			{ID: "envoy-gateway", Name: "envoy-gateway", Version: "0.1.0", PackageURL: "https://example.invalid/old.tgz"},
+			{ID: "envoy-gateway", Name: "envoy-gateway", Version: "0.1.1", PackageURL: "https://example.invalid/old.tgz"},
 			{ID: "custom-ext", Name: "custom-ext", Version: "1.0.0"},
 		},
 	}
@@ -60,8 +71,8 @@ func TestMergeCatalogWithBuiltins(t *testing.T) {
 			gotCustom = &merged.Plugins[i]
 		}
 	}
-	if gotEnvoy == nil || !gotEnvoy.Builtin || gotEnvoy.Version != "0.1.1" {
-		t.Fatalf("expected built-in envoy-gateway 0.1.1 to win over remote 0.1.0, got %+v", gotEnvoy)
+	if gotEnvoy == nil || !gotEnvoy.Builtin || gotEnvoy.Version != "0.1.2" {
+		t.Fatalf("expected built-in envoy-gateway 0.1.2 to win over remote 0.1.1, got %+v", gotEnvoy)
 	}
 	if gotCustom == nil || gotCustom.Source != "remote" {
 		t.Fatalf("expected remote custom-ext to be kept, got %+v", gotCustom)

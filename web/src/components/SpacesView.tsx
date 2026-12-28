@@ -42,7 +42,6 @@ import {
   AuditEvent,
   BuildRecord,
   Cluster,
-  KubeconfigToken,
   Plugin,
   ProductionChange,
   ProductionStatus,
@@ -50,6 +49,7 @@ import {
   ReleaseTrack,
   ResourceItem,
   ResourceRequest,
+  SourceRepository,
   Space,
   SpaceDiagnosis,
   SpaceGuardrails,
@@ -57,6 +57,7 @@ import {
   SpaceTopology,
   StaticPVInfo,
   Team,
+  TokenSummary,
   UsageMetrics,
   VaultSecretMeta,
 } from '../api';
@@ -66,7 +67,22 @@ import { WorkloadGuardrailsFields } from './WorkloadGuardrailsFields';
 import { isProduction, productionMessage, ProductionReview } from './ProductionReview';
 import { ResourceYamlModal } from './ResourceYamlModal';
 import { ServiceChecks } from './ServiceChecks';
-import { formatCpuMilli, formatMemBytes, formatSpaceRuntimeCell, grantActive, shortTime, stageStatus, summarizeTrackReleases } from './workbench';
+import { formatCpuMilli, formatMemBytes, formatSpaceRuntimeCell, shortTime, stageStatus, summarizeTrackReleases } from './workbench';
+import { loadProdSpaceTracks, prodSnapshotRestoreGuard } from './releaseTrackLookup';
+import {
+  applySourceRepoPresetSelection,
+  classifySpaceRegistryBinding,
+  clearSourceRepoPresetSelection,
+  filterSourceReposForTeam,
+  resolveBuildGitRefOnUrlChange,
+  resolveBuildTargetSummary,
+  resolveDefaultRegistryForCreate,
+  SourcePresetOrigin,
+  transitionSourceOnTeamChange,
+  validateSpaceSourceBeforeSubmit,
+  validateSourceRepoBranch,
+  validateSourceRepoUrl,
+} from './spaceDeliveryBinding';
 import { SpaceTopologyCanvas } from './SpaceTopologyCanvas';
 import { formatMemberLabel } from '../memberDisplay';
 import { summarizeSpaceDiagnosis } from './teamPortalSpacesHelpers';
@@ -128,6 +144,35 @@ function formatResourceStatus(status: string, zh: boolean): string {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function safeSourceRepoRef(raw?: string): string {
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return '';
+  const s = raw.trim();
+  if (!s || /[\s"'`<>\\?#]/.test(s)) return '';
+  try {
+    const decoded = decodeURIComponent(s);
+    if (/[\x00-\x1f\x7f]/.test(decoded)) return '';
+    const u = new URL(s);
+    if (u.protocol !== 'https:' || u.username || u.password || u.host.includes('@')) return '';
+    if (!u.hostname || !u.pathname || u.pathname === '/') return '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+function safeSourceRepoBranch(raw?: string): string {
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return '';
+  const s = raw.trim();
+  if (!s || /[\s\\:*?[\]~^'"`;|&$<>@]/.test(s) || s.includes('..') || s.includes('//') || s.includes('@{')) return '';
+  try {
+    const decoded = decodeURIComponent(s);
+    if (/[\x00-\x1f\x7f]/.test(decoded)) return '';
+  } catch {
+    return '';
+  }
+  return s;
 }
 
 interface Props {
@@ -211,6 +256,45 @@ export interface ProdSpaceReleaseSummary {
   pendingTrackId?: string;
   failedRelease?: AppRelease;
   failedTrackId?: string;
+}
+
+export interface SpaceGrantSummaryState {
+  state: 'unknown' | 'error' | 'ready';
+  counts: Record<string, number>;
+}
+
+export function resolveSpaceGrantSummary(res: TokenSummary | null | undefined): SpaceGrantSummaryState {
+  if (!res || res.summary !== true || !Array.isArray(res.spaces)) {
+    return { state: 'error', counts: {} };
+  }
+  const counts: Record<string, number> = {};
+  for (const item of res.spaces) {
+    if (!item?.spaceId) continue;
+    const active = typeof item.active === 'number' && Number.isFinite(item.active) ? Math.max(0, Math.floor(item.active)) : 0;
+    counts[item.spaceId] = (counts[item.spaceId] || 0) + active;
+  }
+  return { state: 'ready', counts };
+}
+
+export function formatSpaceGrantBadge(
+  opts: { prod: boolean; state: 'unknown' | 'error' | 'ready'; count?: number },
+  zh: boolean
+): { label: string; tone: 'active' | 'error'; title?: string } | null {
+  if (opts.prod) return null;
+  if (opts.state === 'error') {
+    return {
+      label: zh ? '· 授权未知' : '· AI ?',
+      tone: 'error',
+      title: zh ? '暂时无法读取有效授权数' : 'Active AI grant count unavailable',
+    };
+  }
+  if (opts.state === 'ready' && typeof opts.count === 'number' && opts.count > 0) {
+    return {
+      label: `· ${opts.count} AI`,
+      tone: 'active',
+    };
+  }
+  return null;
 }
 
 export function summarizeProdSpaceRelease(
@@ -315,7 +399,8 @@ export const SpacesView: React.FC<Props> = ({
   const { t, lang } = useI18n();
   const [spaceUsageMap, setSpaceUsageMap] = useState<Record<string, UsageMetrics>>({});
   const [spaceUsageState, setSpaceUsageState] = useState<'unknown' | 'error' | 'ready'>('unknown');
-  const [allTokens, setAllTokens] = useState<KubeconfigToken[]>([]);
+  const [spaceGrantCounts, setSpaceGrantCounts] = useState<Record<string, number>>({});
+  const [spaceGrantState, setSpaceGrantState] = useState<'unknown' | 'error' | 'ready'>('unknown');
   const [spaces, setSpaces] = useState<Space[]>(allSpaces || []);
   const [spaceSearch,setSpaceSearch]=useState('');
   const [envFilter, setEnvFilter] = useState(initialEnvFilter || '');
@@ -523,6 +608,19 @@ export const SpacesView: React.FC<Props> = ({
   // Create Space modal
   const [showCreate, setShowCreate] = useState(false);
   const [nsManual, setNsManual] = useState(false);
+  const [createRegistryManual, setCreateRegistryManual] = useState(false);
+  const [createSourceRepos, setCreateSourceRepos] = useState<SourceRepository[]>([]);
+  const [createSourceRepoState, setCreateSourceRepoState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [createSourcePresetId, setCreateSourcePresetId] = useState('');
+  const [createSourcePresetOrigin, setCreateSourcePresetOrigin] = useState<SourcePresetOrigin | null>(null);
+  const createSourceSeqRef = React.useRef(0);
+  const [editSourceRepos, setEditSourceRepos] = useState<SourceRepository[]>([]);
+  const [editSourceRepoState, setEditSourceRepoState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [editSourcePresetId, setEditSourcePresetId] = useState('');
+  const [editSourcePresetOrigin, setEditSourcePresetOrigin] = useState<SourcePresetOrigin | null>(null);
+  const [editRegistryDirty, setEditRegistryDirty] = useState(false);
+  const [buildBranchManual, setBuildBranchManual] = useState(false);
+  const editSourceSeqRef = React.useRef(0);
   const [environment, setEnvironment] = useState('');
   const [customEnvOpen, setCustomEnvOpen] = useState(false);
   const zh = lang === 'zh';
@@ -534,6 +632,8 @@ export const SpacesView: React.FC<Props> = ({
     namespace: '',
     description: '',
     registryId: '',
+    sourceRef: '',
+    sourceBranch: '',
     ttlDays: 0,
     autoSleepSchedule: '',
     cpuLimit: '4',
@@ -625,9 +725,85 @@ export const SpacesView: React.FC<Props> = ({
     const defaultEnv = isProdEnvValue(targetClusterEnv) && !canExecute ? 'dev' : targetClusterEnv;
     const defaultTeamId = canExecute ? (teamFilter || teams[0]?.id || '') : (teams[0]?.id || '');
     const clamped = clampedDefaultsForTeam(defaultTeamId);
-    setForm({ ...defaults, ...clamped, environment: defaultEnv, teamId: defaultTeamId, clusterId: targetClusterId });
+    const defaultRegistryId = resolveDefaultRegistryForCreate(registries);
+    setCreateRegistryManual(false);
+    setCreateSourcePresetId('');
+    setCreateSourcePresetOrigin(null);
+    setForm({ ...defaults, ...clamped, registryId: defaultRegistryId, environment: defaultEnv, teamId: defaultTeamId, clusterId: targetClusterId });
     setShowCreate(true);
   };
+
+  useEffect(() => {
+    if (!showCreate) {
+      createSourceSeqRef.current += 1;
+      setCreateSourceRepos([]);
+      setCreateSourceRepoState('idle');
+      setCreateSourcePresetId('');
+      setCreateSourcePresetOrigin(null);
+      return;
+    }
+    const targetTeam = (form.teamId || teams[0]?.id || '').trim();
+    const seq = ++createSourceSeqRef.current;
+    setCreateSourceRepos([]);
+    setCreateSourcePresetId('');
+    if (createSourcePresetOrigin && createSourcePresetOrigin.teamId !== targetTeam) {
+      const next = transitionSourceOnTeamChange(
+        targetTeam,
+        { sourceRef: form.sourceRef, sourceBranch: form.sourceBranch },
+        createSourcePresetOrigin
+      );
+      setCreateSourcePresetOrigin(next.origin);
+      if (next.clearedFromPreset) {
+        setForm((prev) => ({ ...prev, sourceRef: next.sourceRef, sourceBranch: next.sourceBranch }));
+      }
+    }
+    if (!targetTeam) {
+      setCreateSourceRepoState('idle');
+      return;
+    }
+    setCreateSourceRepoState('loading');
+    api
+      .listSourceRepositories(targetTeam)
+      .then((res) => {
+        if (seq !== createSourceSeqRef.current) return;
+        setCreateSourceRepos(filterSourceReposForTeam(res.items || [], targetTeam));
+        setCreateSourceRepoState('ready');
+      })
+      .catch(() => {
+        if (seq !== createSourceSeqRef.current) return;
+        setCreateSourceRepos([]);
+        setCreateSourceRepoState('error');
+      });
+  }, [showCreate, form.teamId]);
+
+  useEffect(() => {
+    const activeTeamId = activeSpace?.teamId || '';
+    if (!activeSpace || spaceTab !== 'governance' || govSection !== 'settings' || !canExecute || !activeTeamId) {
+      editSourceSeqRef.current += 1;
+      setEditSourceRepos([]);
+      setEditSourceRepoState('idle');
+      setEditSourcePresetId('');
+      setEditSourcePresetOrigin(null);
+      return;
+    }
+    const seq = ++editSourceSeqRef.current;
+    setEditSourceRepos([]);
+    setEditSourcePresetId('');
+    setEditSourcePresetOrigin(null);
+    setEditSourceRepoState('loading');
+    api
+      .listSourceRepositories(activeTeamId)
+      .then((res) => {
+        if (seq !== editSourceSeqRef.current) return;
+        setEditSourceRepos(filterSourceReposForTeam(res.items || [], activeTeamId));
+        setEditSourceRepoState('ready');
+      })
+      .catch(() => {
+        if (seq !== editSourceSeqRef.current) return;
+        setEditSourceRepos([]);
+        setEditSourceRepoState('error');
+      });
+  }, [activeSpace?.id, activeSpace?.teamId, spaceTab, govSection, canExecute]);
   const purpose = (space: Space) => {
     if (isProduction(space)) return formatEnvLabel(space.environment || 'prod', zh);
     return formatEnvLabel(space.environment || space.clusterEnv, zh);
@@ -644,6 +820,9 @@ export const SpacesView: React.FC<Props> = ({
   });
   const [editQuota, setEditQuota] = useState({ cpuLimit: '', memoryLimit: '', storageLimit: '', maxPods: 0 });
   const [editRegistryId, setEditRegistryId] = useState('');
+  const [editSourceRef, setEditSourceRef] = useState('');
+  const [editSourceBranch, setEditSourceBranch] = useState('');
+  const [editSourceRepoDirty, setEditSourceRepoDirty] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
   // Secret Vault modal (supports multiple key/value rows + .env bulk paste)
@@ -701,12 +880,14 @@ export const SpacesView: React.FC<Props> = ({
     setLoading(true);
     setSpaceError('');
     setSpaceUsageState('unknown');
+    setSpaceGrantState('unknown');
+    setSpaceGrantCounts({});
     try {
-      const [res, tracksRes, usageRes, tokensRes] = await Promise.all([
+      const [res, tracksRes, usageRes, tokenSummaryRes] = await Promise.all([
         api.listSpaces(selectedClusterId || undefined, teamFilter || undefined),
         api.listReleaseTracks({ releaseLimit: 0 }).catch(() => ({ items: [] as ReleaseTrack[] })),
         api.usage(selectedClusterId || undefined).catch(() => null),
-        api.listTokens().catch(() => ({ items: [] as KubeconfigToken[] })),
+        api.tokenSummary({ clusterId: selectedClusterId || undefined }).catch(() => null),
       ]);
       if(generation!==listGeneration.current) return;
       const list = res.items || [];
@@ -723,7 +904,9 @@ export const SpacesView: React.FC<Props> = ({
         setSpaceUsageMap({});
         setSpaceUsageState('error');
       }
-      setAllTokens(tokensRes.items || []);
+      const nextGrantSummary = resolveSpaceGrantSummary(tokenSummaryRes);
+      setSpaceGrantCounts(nextGrantSummary.counts);
+      setSpaceGrantState(nextGrantSummary.state);
       if (activeSpace) {
         const updated = list.find((s) => s.id === activeSpace.id);
         setActiveSpace(current => current?.id === activeSpace.id ? updated || null : current);
@@ -831,7 +1014,7 @@ export const SpacesView: React.FC<Props> = ({
         api.listRequests({ spaceId: sp.id }),
         api.listAudit({ spaceId: sp.id, limit: 60 }),
         prod ? api.productionWorkloads(sp.id) : Promise.resolve(null),
-        prod ? api.listReleaseTracks() : Promise.resolve({ items: [] as ReleaseTrack[] }),
+        prod ? loadProdSpaceTracks(sp, api, signal) : Promise.resolve({ items: [] as ReleaseTrack[] }),
       ]);
       if (signal?.aborted) return;
       const [topoR, resR, vaultR, snapR, bldR, reqR, audR, prodR, trkR] = results;
@@ -968,6 +1151,12 @@ export const SpacesView: React.FC<Props> = ({
     setProdWatch(undefined);
     setReplicaDrafts({});
     setEditRegistryId(activeSpace.registryId || '');
+    setEditRegistryDirty(false);
+    setEditSourceRef(safeSourceRepoRef(activeSpace.sourceRef));
+    setEditSourceBranch(safeSourceRepoRef(activeSpace.sourceRef) ? safeSourceRepoBranch(activeSpace.sourceBranch) : '');
+    setEditSourceRepoDirty(false);
+    setEditSourcePresetId('');
+    setEditSourcePresetOrigin(null);
     setTopology(null);
     setResources([]);
     setVaultSecrets([]);
@@ -1116,9 +1305,40 @@ export const SpacesView: React.FC<Props> = ({
     }
   };
 
+  const openBuildModal = (sp: Space) => {
+    setErrMsg('');
+    setBuildBranchManual(false);
+    const safeUrl = safeSourceRepoRef(sp.sourceRef);
+    const safeBranch = safeUrl ? safeSourceRepoBranch(sp.sourceBranch) : '';
+    setBuildForm({
+      appName: '',
+      gitUrl: safeUrl,
+      gitRef: safeBranch || 'main',
+      contextDir: '',
+      dockerfilePath: 'Dockerfile',
+      targetImage: '',
+    });
+    setShowBuildModal(true);
+  };
+
   const handleTriggerBuild = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSpace) return;
+    const urlErr = validateSourceRepoUrl(buildForm.gitUrl, zh);
+    if (urlErr) {
+      setErrMsg(urlErr);
+      return;
+    }
+    const branchErr = validateSourceRepoBranch(buildForm.gitRef, zh);
+    if (branchErr) {
+      setErrMsg(branchErr);
+      return;
+    }
+    const targetSummary = resolveBuildTargetSummary(activeSpace, registries, buildForm, zh);
+    if (targetSummary.blocked) {
+      setErrMsg(targetSummary.detail);
+      return;
+    }
     setSaving(true);
     setErrMsg('');
     try {
@@ -1174,6 +1394,20 @@ export const SpacesView: React.FC<Props> = ({
 
   const handleCreateSpace = async (e: React.FormEvent) => {
     e.preventDefault();
+    const targetTeamId = form.teamId || teams[0]?.id || '';
+    const sourceValidationErr = validateSpaceSourceBeforeSubmit(
+      {
+        targetTeamId,
+        sourceRef: form.sourceRef,
+        sourceBranch: form.sourceBranch,
+        origin: createSourcePresetOrigin,
+      },
+      zh
+    );
+    if (sourceValidationErr) {
+      setErrMsg(sourceValidationErr);
+      return;
+    }
     setSaving(true);
     setErrMsg('');
     try {
@@ -1184,7 +1418,13 @@ export const SpacesView: React.FC<Props> = ({
         name: form.name,
         namespace: form.namespace || `dev-${form.name}`,
         description: form.description,
-        registryId: form.registryId || undefined,
+        registryId:
+          resolveDefaultRegistryForCreate(registries, {
+            currentValue: form.registryId,
+            manuallySelected: createRegistryManual,
+          }) || undefined,
+        sourceRef: form.sourceRef.trim() || undefined,
+        sourceBranch: form.sourceRef.trim() ? (form.sourceBranch.trim() || undefined) : undefined,
         ttlDays: Number(form.ttlDays) || 0,
         autoSleepSchedule: form.autoSleepSchedule.trim() || undefined,
         quota: {
@@ -1202,7 +1442,7 @@ export const SpacesView: React.FC<Props> = ({
         createNamespace: true,
       });
       setShowCreate(false);
-      setForm((f) => ({ ...f, name: '', namespace: '', description: '' }));
+      setForm((f) => ({ ...f, name: '', namespace: '', description: '', sourceRef: '', sourceBranch: '' }));
       await loadSpaces();
       onRefreshGlobal();
       setActiveSpace(created);
@@ -1218,6 +1458,21 @@ export const SpacesView: React.FC<Props> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSpace) return;
+    if (canExecute && editSourceRepoDirty) {
+      const sourceValidationErr = validateSpaceSourceBeforeSubmit(
+        {
+          targetTeamId: activeSpace.teamId || '',
+          sourceRef: editSourceRef,
+          sourceBranch: editSourceBranch,
+          origin: editSourcePresetOrigin,
+        },
+        zh
+      );
+      if (sourceValidationErr) {
+        setErrMsg(sourceValidationErr);
+        return;
+      }
+    }
     if ((isProdEnvValue(environment) || isProdEnvValue(activeSpace.environment)) && environment !== (activeSpace.environment || '') &&
         !confirm(zh ? '确认更改此空间的生产用途？生产集群或发布目标仍会受到保护。' : 'Change the explicit production setting? Cluster and track protection still apply.')) return;
     setSaving(true);
@@ -1226,7 +1481,13 @@ export const SpacesView: React.FC<Props> = ({
       const updated = await api.updateSpace(activeSpace.id, {
         environment: canExecute ? environment : undefined,
         guardrails: { ...editGuardrails, allowedSecrets: editGuardrails.allowedSecrets?.filter(Boolean), allowedServiceAccounts: editGuardrails.allowedServiceAccounts?.filter(Boolean) },
-        registryId: editRegistryId,
+        ...(editRegistryDirty ? { registryId: editRegistryId } : {}),
+        ...(canExecute && editSourceRepoDirty
+          ? {
+              sourceRef: editSourceRef.trim(),
+              sourceBranch: editSourceRef.trim() ? editSourceBranch.trim() : '',
+            }
+          : {}),
         quota: {
           cpuLimit: editQuota.cpuLimit,
           memoryLimit: editQuota.memoryLimit,
@@ -1236,6 +1497,8 @@ export const SpacesView: React.FC<Props> = ({
       });
       const merged = { ...activeSpace, ...updated };
       setActiveSpace(merged);
+      setEditRegistryDirty(false);
+      setEditSourceRepoDirty(false);
       void loadWorkbench(merged);
       onRefreshGlobal();
       setSettingsSaved(true);
@@ -2541,7 +2804,7 @@ export const SpacesView: React.FC<Props> = ({
                     <button
                       type="button"
                       className="kb-btn-primary !py-1 !px-2.5 !text-xs"
-                      onClick={() => { setErrMsg(''); setShowBuildModal(true); }}
+                      onClick={() => openBuildModal(activeSpace)}
                     >
                       <Hammer size={13} />
                       {zh ? '从源码构建' : 'Build from source'}
@@ -3014,7 +3277,7 @@ export const SpacesView: React.FC<Props> = ({
                       {zh ? '直接从 Git 仓库构建容器镜像并推送到空间绑定的镜像仓库。' : 'Build container images directly from a Git repository and push to the bound registry.'}
                     </p>
                   </div>
-                  <button onClick={() => { setErrMsg(''); setShowBuildModal(true); }} className="kb-btn-primary text-xs">
+                  <button onClick={() => openBuildModal(activeSpace)} className="kb-btn-primary text-xs">
                     <Hammer className="w-3.5 h-3.5" />
                     {zh ? '从源码构建' : 'Build from source'}
                   </button>
@@ -3065,7 +3328,7 @@ export const SpacesView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Tab 3: Network & Access (Routes/Ingresses + Internal Services + NetworkPolicies) */}
+        {/* Tab 3: Network & Access (Gateway API Routes + Internal Services + NetworkPolicies) */}
         {spaceTab === 'network' && (
           <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -3077,7 +3340,7 @@ export const SpacesView: React.FC<Props> = ({
                     {zh ? `对外访问入口 (${externalEntries.length})` : `External Routes (${externalEntries.length})`}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                    {zh ? 'HTTPRoute / TCPRoute / Ingress 经平台网关统一管控与审批。' : 'HTTPRoute, TCPRoute, and Ingress entries managed through platform guardrails.'}
+                    {zh ? 'HTTPRoute / TCPRoute 经平台网关（Gateway API）统一管控与审批；不支持 Ingress。' : 'HTTPRoute and TCPRoute managed via platform Gateway API guardrails; Ingress is not supported.'}
                   </p>
                 </div>
                 <a href="#/approvals" className="kb-text-link text-xs shrink-0">
@@ -3105,12 +3368,19 @@ export const SpacesView: React.FC<Props> = ({
                 )
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
-                  {externalEntries.map((n) => (
+                  {externalEntries.map((n) => {
+                    const legacyIngress = n.kind === 'Ingress' || n.kind === 'IngressClass';
+                    return (
                     <div key={n.id} className="py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 kb-mono text-[10px]">{n.kind}</span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`px-1.5 py-0.5 rounded kb-mono text-[10px] ${legacyIngress ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300' : 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'}`}>{n.kind}</span>
                           <span className="font-semibold kb-mono text-slate-900 dark:text-white truncate">{n.name}</span>
+                          {legacyIngress && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+                              {zh ? '存量 · 平台不支持（请改用 HTTPRoute）' : 'Legacy · Unsupported (use HTTPRoute)'}
+                            </span>
+                          )}
                         </div>
                         {n.accessUrl ? (
                           <a href={n.accessUrl} target="_blank" rel="noopener noreferrer" className="kb-text-link kb-mono break-all mt-1 inline-block">{n.accessUrl}</a>
@@ -3120,7 +3390,7 @@ export const SpacesView: React.FC<Props> = ({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className={`px-2 py-0.5 rounded-full ${statusBadgeClass(n.status)}`}>{formatResourceStatus(n.status, zh)}</span>
-                        {['HTTPRoute', 'TCPRoute', 'Ingress', 'NetworkPolicy'].includes(n.kind) && (
+                        {['HTTPRoute', 'TCPRoute', 'NetworkPolicy'].includes(n.kind) && (
                           <button
                             type="button"
                             onClick={() => setYamlModal({ mode: 'edit', kind: n.kind, name: n.name })}
@@ -3132,7 +3402,7 @@ export const SpacesView: React.FC<Props> = ({
                         )}
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
               )}
             </section>
@@ -3648,6 +3918,23 @@ export const SpacesView: React.FC<Props> = ({
                     {snapMsg}
                   </div>
                 )}
+                {production && tracksState === 'error' && (
+                  <div role="alert" className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {zh
+                        ? '暂时无法读取生产发布历史关联，为避免缺少关联版本记录而误恢复，已暂停配置恢复操作。'
+                        : 'Could not verify production release-snapshot linkage. Snapshot restore is paused until release history loads.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => activeSpace && loadWorkbench(activeSpace)}
+                      className="kb-btn-secondary py-1 px-2.5 text-xs shrink-0"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {zh ? '重试加载' : 'Retry'}
+                    </button>
+                  </div>
+                )}
                 {curSnapshots.length === 0 ? (
                   <div className={`text-xs py-8 text-center border border-dashed rounded-xl ${snapState === 'error' ? 'text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30' : 'text-slate-400 border-slate-200 dark:border-white/10'}`}>
                     {snapState === 'loading'
@@ -3658,7 +3945,9 @@ export const SpacesView: React.FC<Props> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-white/10">
-                    {curSnapshots.map((sn) => {
+                    {(() => {
+                      const snapRestoreGuard = prodSnapshotRestoreGuard(production, tracksState);
+                      return curSnapshots.map((sn) => {
                       const linkedRel = curSpaceTracks
                         .flatMap((tr) => tr.releases || [])
                         .find((r) => r.prodPreSnapshotId === sn.id && r.prodStatus === 'deployed');
@@ -3682,7 +3971,16 @@ export const SpacesView: React.FC<Props> = ({
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
-                            <button onClick={() => production ? setProdChange({ action: 'restore', snapshotId: sn.id, releaseId: linkedRel?.id }) : handleRollback(sn.id)} disabled={saving || sn.resourceCount < 1 || (!production && activeSpace.frozen)} className="kb-btn-secondary py-1.5 px-3 text-xs">
+                            <button
+                              onClick={() => {
+                                if (snapRestoreGuard.blocked) return;
+                                if (production) setProdChange({ action: 'restore', snapshotId: sn.id, releaseId: linkedRel?.id });
+                                else handleRollback(sn.id);
+                              }}
+                              disabled={saving || sn.resourceCount < 1 || snapRestoreGuard.blocked || (!production && activeSpace.frozen)}
+                              title={snapRestoreGuard.blocked ? (zh ? '请先成功加载发布历史关联后再执行配置恢复' : 'Load release linkage before restoring production snapshots') : undefined}
+                              className="kb-btn-secondary py-1.5 px-3 text-xs"
+                            >
                               <RotateCcw className="w-3.5 h-3.5 text-indigo-500" />
                               {production ? (canExecute ? (zh ? '预览配置恢复' : 'Review restore') : (zh ? '申请恢复' : 'Request restore')) : t.spaces.snapRollbackBtn}
                             </button>
@@ -3702,7 +4000,8 @@ export const SpacesView: React.FC<Props> = ({
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
                 )}
               </div>
@@ -3813,7 +4112,7 @@ export const SpacesView: React.FC<Props> = ({
                 {
                   key: 'blockDirectExposure',
                   label: t.spaces.guardExposure,
-                  hint: zh ? '拦截未审批的 Ingress / Gateway 路由与 NodePort 暴露。' : 'Block unapproved Ingress, Gateway routes, and NodePort services.',
+                  hint: zh ? '拦截未审批的 Gateway API 路由（HTTPRoute / TCPRoute）与 NodePort 暴露。' : 'Block unapproved Gateway API routes (HTTPRoute / TCPRoute) and NodePort services.',
                 },
                 {
                   key: 'blockHostPath',
@@ -4015,29 +4314,148 @@ export const SpacesView: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="pt-4 border-t border-slate-100 dark:border-white/10 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="kb-label !mb-0 flex items-center gap-1.5">
-                            <Box className="w-3.5 h-3.5 text-indigo-500" />
-                            {t.spaces.fieldRegistry}
-                          </label>
-                          {canExecute && (
-                            <a href="#/pools/registries" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">
-                              {zh ? '管理镜像仓库 →' : 'Manage registries →'}
-                            </a>
-                          )}
+                      <div className="pt-4 border-t border-slate-100 dark:border-white/10 space-y-3">
+                        <div>
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <GitBranch className="w-3.5 h-3.5 text-indigo-500" />
+                            {zh ? '源码与镜像（可选）' : 'Source & Registry (optional)'}
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+                            {zh
+                              ? '已有镜像可直接跳过。源码先经构建再推镜像：集群内构建由集群推送，外部构建由 CI 或本地推送。'
+                              : 'Skip if deploying an existing image. In-cluster builds push from the cluster; external builds push from CI or locally.'}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-zinc-400">
-                          {zh ? '绑定后将在镜像构建推送与私有镜像拉取时自动复用仓库地址及凭据。' : 'Automatically reuse registry credentials for image builds and private pulls.'}
-                        </p>
-                        <select value={editRegistryId} onChange={(e) => setEditRegistryId(e.target.value)} className="kb-input">
-                          <option value="">{zh ? '暂不绑定' : 'None'}</option>
-                          {registries.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name} ({r.url})
-                            </option>
-                          ))}
-                        </select>
+
+                        {canExecute && (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="kb-label !mb-0 flex items-center gap-1.5">
+                                <GitBranch className="w-3.5 h-3.5 text-indigo-500" />
+                                {zh ? '1. 源码仓库（留空跳过或解绑）' : '1. Source repository (leave blank to skip or unbind)'}
+                              </label>
+                              <a href="#/pools/registries?section=source" className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0">
+                                {zh ? '管理仓库连接 →' : 'Manage repositories →'}
+                              </a>
+                            </div>
+                            {editSourceRepos.length > 0 && (
+                              <select
+                                aria-label={zh ? '从本团队已登记仓库选用' : 'Pick a team source repository'}
+                                value={editSourcePresetId}
+                                onChange={(e) => {
+                                  const id = e.target.value;
+                                  setEditSourcePresetId(id);
+                                  const preset = editSourceRepos.find((r) => r.id === id);
+                                  if (preset) {
+                                    const next = applySourceRepoPresetSelection(preset, {
+                                      sourceRef: editSourceRef,
+                                      sourceBranch: editSourceBranch,
+                                    });
+                                    setEditSourceRef(next.sourceRef);
+                                    setEditSourceBranch(next.sourceBranch);
+                                    setEditSourcePresetOrigin(next.origin);
+                                    setEditSourceRepoDirty(true);
+                                  } else {
+                                    const cleared = clearSourceRepoPresetSelection(
+                                      { sourceRef: editSourceRef, sourceBranch: editSourceBranch },
+                                      editSourcePresetOrigin
+                                    );
+                                    setEditSourcePresetOrigin(cleared.origin);
+                                    if (cleared.cleared) {
+                                      setEditSourceRef(cleared.sourceRef);
+                                      setEditSourceBranch(cleared.sourceBranch);
+                                      setEditSourceRepoDirty(true);
+                                    }
+                                  }
+                                }}
+                                className="kb-input text-xs"
+                              >
+                                <option value="">{zh ? '从本团队已登记仓库选用（可选）' : 'Pick a team repository (optional)'}</option>
+                                {editSourceRepos.map((sr) => (
+                                  <option key={sr.id} value={sr.id}>
+                                    {sr.name}{sr.branch ? ` (${sr.branch})` : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {editSourceRepoState === 'error' && (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                {zh ? '团队源码仓库列表暂不可用，可直接在下方手填 HTTPS 地址。' : 'Team source repositories unavailable; you can still enter an HTTPS URL below.'}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <input
+                                value={editSourceRef}
+                                onChange={(e) => { setEditSourcePresetId(''); setEditSourcePresetOrigin(null); setEditSourceRef(e.target.value); setEditSourceRepoDirty(true); }}
+                                className="kb-input kb-mono sm:col-span-2 text-xs"
+                                placeholder="https://github.com/org/repo.git"
+                              />
+                              <input
+                                value={editSourceBranch}
+                                onChange={(e) => { setEditSourceBranch(e.target.value); setEditSourceRepoDirty(true); }}
+                                disabled={!editSourceRef.trim()}
+                                className="kb-input kb-mono text-xs"
+                                placeholder={zh ? '分支（如 main）' : 'Branch (e.g. main)'}
+                              />
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                              {zh
+                                ? '仅绑定已有 HTTPS Git 链接（勿含凭据、查询参数或 # 片段），平台不托管也不预检仓库；供空间 Skill 与源码构建预填。'
+                                : 'Binds an existing HTTPS Git URL (no credentials, query, or # fragment); not hosted or pre-verified. Prefills space Skill and source builds.'}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="kb-label !mb-0 flex items-center gap-1.5">
+                              <Box className="w-3.5 h-3.5 text-indigo-500" />
+                              {canExecute ? (zh ? '2. 镜像仓库（可选）' : '2. Container registry (optional)') : t.spaces.fieldRegistry}
+                            </label>
+                            {canExecute && (
+                              <a href="#/pools/registries" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline shrink-0">
+                                {zh ? '管理仓库连接 →' : 'Manage repositories →'}
+                              </a>
+                            )}
+                          </div>
+                          {(() => {
+                            const regState = classifySpaceRegistryBinding(editRegistryId, registries);
+                            return (
+                              <>
+                                <select
+                                  value={editRegistryId}
+                                  onChange={(e) => {
+                                    setEditRegistryId(e.target.value);
+                                    setEditRegistryDirty(true);
+                                  }}
+                                  className="kb-input"
+                                >
+                                  <option value="">{zh ? '暂不绑定（跳过）' : 'None (skip)'}</option>
+                                  {regState === 'stale' && editRegistryId && (
+                                    <option value={editRegistryId} disabled>
+                                      {zh ? `当前绑定已失效或不可见 (${editRegistryId})` : `Unavailable binding (${editRegistryId})`}
+                                    </option>
+                                  )}
+                                  {registries.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                      {r.name} ({r.url}){r.isDefault ? (zh ? ' · 默认' : ' · Default') : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                                {regState === 'stale' && (
+                                  <p role="alert" className="text-[11px] text-amber-700 dark:text-amber-300">
+                                    {zh
+                                      ? '当前绑定的镜像仓库已失效或不可见，请重新选择有效仓库或改为「暂不绑定（跳过）」；不修改此项时仍可保存其他设置。'
+                                      : 'Bound registry is missing or unavailable. Pick a valid registry or select None (skip); unrelated settings can still be saved.'}
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            {zh ? '空间级绑定：作为本空间的镜像推送目标与私有镜像拉取凭据。' : 'Space-scoped binding: image push target and private pull credentials for this space.'}
+                          </p>
+                        </div>
                       </div>
 
                       <div className="mt-auto pt-3.5 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
@@ -4434,12 +4852,37 @@ export const SpacesView: React.FC<Props> = ({
               </div>
               <div>
                 <label className="kb-label">Git URL</label>
-                <input required value={buildForm.gitUrl} onChange={(e) => setBuildForm({ ...buildForm, gitUrl: e.target.value })} className="kb-input kb-mono" placeholder="https://github.com/org/repo.git" />
+                <input
+                  required
+                  value={buildForm.gitUrl}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    const boundUrl = activeSpace ? safeSourceRepoRef(activeSpace.sourceRef) : '';
+                    const boundBranch = boundUrl && activeSpace ? safeSourceRepoBranch(activeSpace.sourceBranch) : '';
+                    const nextRef = resolveBuildGitRefOnUrlChange({
+                      nextUrl,
+                      currentRef: buildForm.gitRef,
+                      boundUrl,
+                      boundBranch,
+                      branchManuallyEdited: buildBranchManual,
+                    });
+                    setBuildForm({ ...buildForm, gitUrl: nextUrl, gitRef: nextRef });
+                  }}
+                  className="kb-input kb-mono"
+                  placeholder="https://github.com/org/repo.git"
+                />
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="kb-label">{zh ? '分支或引用' : 'Branch / Ref'}</label>
-                  <input value={buildForm.gitRef} onChange={(e) => setBuildForm({ ...buildForm, gitRef: e.target.value })} className="kb-input kb-mono" />
+                  <input
+                    value={buildForm.gitRef}
+                    onChange={(e) => {
+                      setBuildBranchManual(true);
+                      setBuildForm({ ...buildForm, gitRef: e.target.value });
+                    }}
+                    className="kb-input kb-mono"
+                  />
                 </div>
                 <div>
                   <label className="kb-label">Dockerfile</label>
@@ -4450,6 +4893,23 @@ export const SpacesView: React.FC<Props> = ({
                 <label className="kb-label">{zh ? '目标镜像（已绑定镜像仓库时可选）' : 'Target Image (optional if Registry bound)'}</label>
                 <input value={buildForm.targetImage} onChange={(e) => setBuildForm({ ...buildForm, targetImage: e.target.value })} className="kb-input kb-mono" placeholder="registry.example.com/ai/order-api:v1" />
               </div>
+              {(() => {
+                const buildTarget = resolveBuildTargetSummary(activeSpace, registries, buildForm, zh);
+                return (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
+                      buildTarget.tone === 'warn'
+                        ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-white/[0.03] border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    <div className="font-medium text-slate-800 dark:text-zinc-100">
+                      {zh ? '构建推送说明' : 'Build push target'} · {buildTarget.pushActor}
+                    </div>
+                    <p className="mt-0.5 break-all">{buildTarget.detail}</p>
+                  </div>
+                );
+              })()}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowBuildModal(false)} className="kb-btn-secondary">{t.common.cancel}</button>
                 <button type="submit" disabled={saving} className="kb-btn-primary">{t.spaces.buildCreateBtn}</button>
@@ -4521,13 +4981,6 @@ export const SpacesView: React.FC<Props> = ({
       window.location.hash = '#/spaces';
     }
   };
-  const nowMs = Date.now();
-  const activeGrantCountBySpace = new Map<string, number>();
-  for (const tk of allTokens) {
-    if (grantActive(tk, nowMs) && tk.spaceId) {
-      activeGrantCountBySpace.set(tk.spaceId, (activeGrantCountBySpace.get(tk.spaceId) || 0) + 1);
-    }
-  }
 
   return (
     <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
@@ -4666,7 +5119,7 @@ export const SpacesView: React.FC<Props> = ({
             const href='#/spaces/'+sp.id;
             const boundTrack = prod ? allTracks.find((tr) => tr.prodSpaceId === sp.id) : undefined;
             const u = spaceUsageMap[sp.id];
-            const grants = activeGrantCountBySpace.get(sp.id) || 0;
+            const grantBadge = formatSpaceGrantBadge({ prod, state: spaceGrantState, count: spaceGrantCounts[sp.id] }, zh);
             const cpuUsedMilli = u ? (u.cpuActualMilli > 0 ? u.cpuActualMilli : u.cpuRequestMilli) : 0;
             const memUsedBytes = u ? (u.memActualBytes > 0 ? u.memActualBytes : u.memRequestBytes) : 0;
             const runtimeCell = formatSpaceRuntimeCell({ sleeping: sp.sleeping, usageState: spaceUsageState, usage: u }, zh);
@@ -4719,7 +5172,14 @@ export const SpacesView: React.FC<Props> = ({
                 <p className="truncate flex items-center gap-1">
                   <Icon size={11} className="shrink-0" />
                   <span>{status}</span>
-                  {!prod && grants > 0 && <span className="text-indigo-600 dark:text-indigo-400 kb-mono">· {grants} AI</span>}
+                  {grantBadge && (
+                    <span
+                      title={grantBadge.title}
+                      className={grantBadge.tone === 'error' ? 'text-amber-600 dark:text-amber-400 kb-mono' : 'text-indigo-600 dark:text-indigo-400 kb-mono'}
+                    >
+                      {grantBadge.label}
+                    </span>
+                  )}
                 </p>
               </div>
               <div
@@ -5023,27 +5483,122 @@ export const SpacesView: React.FC<Props> = ({
                 />
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] p-3.5 space-y-3">
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="kb-label !mb-0">{t.spaces.fieldRegistry}</label>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5 text-indigo-500" />
+                  {zh ? '源码与镜像（可选）' : 'Source & Registry (optional)'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+                  {zh
+                    ? '已有镜像可直接跳过。源码先经构建再推镜像：集群内构建由集群推送，外部构建由 CI 或本地推送。'
+                    : 'Skip if deploying an existing image. In-cluster builds push from the cluster; external builds push from CI or locally.'}
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="kb-label !mb-0">{zh ? '1. 源码仓库（已有 HTTPS Git 链接）' : '1. Source repository (existing HTTPS Git URL)'}</label>
                   {canExecute && (
-                    <a href="#/pools/registries" className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline">
-                      {zh ? '管理镜像仓库 →' : 'Manage registries →'}
+                    <a href="#/pools/registries?section=source" className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0">
+                      {zh ? '管理仓库连接 →' : 'Manage repositories →'}
                     </a>
                   )}
                 </div>
-                <select value={form.registryId} onChange={(e) => setForm({ ...form, registryId: e.target.value })} className="kb-input">
-                  <option value="">{zh?'暂不绑定':'Optional'}</option>
-                  {registries.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                {createSourceRepos.length > 0 && (
+                  <select
+                    aria-label={zh ? '从本团队已登记仓库选用' : 'Pick a team source repository'}
+                    value={createSourcePresetId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setCreateSourcePresetId(id);
+                      const preset = createSourceRepos.find((r) => r.id === id);
+                      if (preset) {
+                        const next = applySourceRepoPresetSelection(preset, {
+                          sourceRef: form.sourceRef,
+                          sourceBranch: form.sourceBranch,
+                        });
+                        setCreateSourcePresetOrigin(next.origin);
+                        setForm((prev) => ({ ...prev, sourceRef: next.sourceRef, sourceBranch: next.sourceBranch }));
+                      } else {
+                        const cleared = clearSourceRepoPresetSelection(
+                          { sourceRef: form.sourceRef, sourceBranch: form.sourceBranch },
+                          createSourcePresetOrigin
+                        );
+                        setCreateSourcePresetOrigin(cleared.origin);
+                        if (cleared.cleared) {
+                          setForm((prev) => ({ ...prev, sourceRef: cleared.sourceRef, sourceBranch: cleared.sourceBranch }));
+                        }
+                      }
+                    }}
+                    className="kb-input text-xs"
+                  >
+                    <option value="">{zh ? '从本团队已登记仓库选用（可选）' : 'Pick a team repository (optional)'}</option>
+                    {createSourceRepos.map((sr) => (
+                      <option key={sr.id} value={sr.id}>
+                        {sr.name}{sr.branch ? ` (${sr.branch})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {createSourceRepoState === 'error' && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    {zh ? '团队源码仓库列表暂不可用，可直接在下方手填 HTTPS 地址或留空跳过。' : 'Team source repositories unavailable; you can still enter an HTTPS URL below or skip.'}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    value={form.sourceRef}
+                    onChange={(e) => { setCreateSourcePresetId(''); setCreateSourcePresetOrigin(null); setForm({ ...form, sourceRef: e.target.value }); }}
+                    className="kb-input kb-mono sm:col-span-2"
+                    placeholder="https://github.com/org/repo.git"
+                  />
+                  <input
+                    value={form.sourceBranch}
+                    onChange={(e) => setForm({ ...form, sourceBranch: e.target.value })}
+                    disabled={!form.sourceRef.trim()}
+                    className="kb-input kb-mono"
+                    placeholder={zh ? '分支（如 main）' : 'Branch (e.g. main)'}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {zh
+                    ? '仅绑定项目链接（勿含凭据、查询参数或 # 片段），平台不托管也不预检仓库；供空间 Skill 与源码构建预填。'
+                    : 'Binds the project URL only (no credentials, query, or # fragment); not hosted or pre-verified. Prefills space Skill and source builds.'}
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="kb-label !mb-0">{zh ? '2. 镜像仓库（本空间推拉目标）' : '2. Container registry (space push/pull target)'}</label>
+                  {canExecute && (
+                    <a href="#/pools/registries" className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0">
+                      {zh ? '管理仓库连接 →' : 'Manage repositories →'}
+                    </a>
+                  )}
+                </div>
+                <select
+                  value={resolveDefaultRegistryForCreate(registries, { currentValue: form.registryId, manuallySelected: createRegistryManual })}
+                  onChange={(e) => {
+                    setCreateRegistryManual(true);
+                    setForm({ ...form, registryId: e.target.value });
+                  }}
+                  className="kb-input"
+                >
+                  <option value="">{zh ? '暂不绑定（跳过）' : 'None (skip)'}</option>
+                  {registries.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}{r.isDefault ? (zh ? ' · 默认' : ' · Default') : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="kb-label">{t.spaces.fieldTtlDays}</label>
                 <input type="number" value={form.ttlDays} onChange={(e) => setForm({ ...form, ttlDays: Number(e.target.value) })} className="kb-input kb-mono" />
               </div>
-              <div className="sm:col-span-2">
-                <label className="kb-label">{zh?'定时休眠（每天到点暂停省资源，次日可在空间页一键恢复）':'Auto-sleep schedule (HH:MM, optional)'}</label>
+              <div>
+                <label className="kb-label">{zh?'定时休眠（每天到点暂停省资源）':'Auto-sleep schedule (HH:MM, optional)'}</label>
                 <input placeholder={zh?'例如 22:00（留空不自动休眠）':'22:00 (optional)'} disabled={isProdEnvValue(form.environment)||clusters.some(c=>c.id===form.clusterId&&isProdEnvValue(c.env))} value={form.autoSleepSchedule} onChange={(e) => setForm({ ...form, autoSleepSchedule: e.target.value })} className="kb-input kb-mono" />
               </div>
             </div>

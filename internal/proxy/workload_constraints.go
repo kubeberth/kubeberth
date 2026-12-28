@@ -35,7 +35,7 @@ func checkWorkloadConstraints(g store.SpaceGuardrails, p ParsedK8sRequest, body 
 	default:
 		// Only known native resources without a Pod template can bypass inspection.
 		switch p.APIGroup + "/" + p.Resource {
-		case "/services", "/configmaps", "/secrets", "/persistentvolumeclaims", "/events", "events.k8s.io/events", "networking.k8s.io/ingresses", "networking.k8s.io/networkpolicies", "autoscaling/horizontalpodautoscalers", "policy/poddisruptionbudgets":
+		case "/services", "/configmaps", "/secrets", "/persistentvolumeclaims", "/events", "events.k8s.io/events", "networking.k8s.io/networkpolicies", "autoscaling/horizontalpodautoscalers", "policy/poddisruptionbudgets":
 			return ""
 		}
 		return fallback

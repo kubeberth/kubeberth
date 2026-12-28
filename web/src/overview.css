@@ -1012,3 +1012,63 @@
 .kb-operations:has(.kb-expand[aria-expanded='true']) > .kb-sheet {
   min-height: auto;
 }
+.kb-env-rows {
+  border-top: 1px solid var(--kb-line);
+  border-bottom: 1px solid var(--kb-line);
+  background: var(--kb-subtle);
+}
+.kb-new-user .kb-env-rows {
+  margin-bottom: 4px;
+}
+.kb-card .kb-env-rows {
+  border: 1px solid var(--kb-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.kb-env-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px var(--pad, 14px);
+  font-size: 12px;
+}
+.kb-card .kb-env-row {
+  padding: 8px 12px;
+}
+.kb-env-row + .kb-env-row {
+  border-top: 1px solid var(--kb-line);
+}
+.kb-env-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+  color: var(--kb-ink);
+}
+.kb-env-main svg {
+  color: var(--kb-secondary);
+  flex: none;
+}
+.kb-env-purpose {
+  color: var(--kb-secondary);
+}
+.kb-env-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-left: auto;
+}
+@media (max-width: 640px) {
+  .kb-env-row {
+    align-items: flex-start;
+  }
+  .kb-env-right {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+}

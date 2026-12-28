@@ -16,17 +16,60 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/kubeberth/kubeberth/internal/store"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"sigs.k8s.io/yaml"
+)
+
+const (
+	gatewayAPIGroup               = "gateway.networking.k8s.io"
+	traefikGatewayControllerToken = "traefik.io"
+	minTraefikGatewayAPIVersion   = "v1.7.0"
+)
+
+var requiredGatewayAPICRDs = []struct {
+	name     string
+	versions []string // any served version satisfies compatibility (e.g. referencegrants v1 or v1beta1)
+}{
+	{name: "gatewayclasses.gateway.networking.k8s.io", versions: []string{"v1"}},
+	{name: "gateways.gateway.networking.k8s.io", versions: []string{"v1"}},
+	{name: "httproutes.gateway.networking.k8s.io", versions: []string{"v1"}},
+	{name: "referencegrants.gateway.networking.k8s.io", versions: []string{"v1", "v1beta1"}},
+}
+
+const optionalTCPRouteCRDName = "tcproutes.gateway.networking.k8s.io"
+
+var (
+	crdGVR = schema.GroupVersionResource{
+		Group:    "apiextensions.k8s.io",
+		Version:  "v1",
+		Resource: "customresourcedefinitions",
+	}
+	deploymentGVR = schema.GroupVersionResource{
+		Group:    "apps",
+		Version:  "v1",
+		Resource: "deployments",
+	}
+	serviceGVR = schema.GroupVersionResource{
+		Group:    "",
+		Version:  "v1",
+		Resource: "services",
+	}
+	gatewayClassGVR = schema.GroupVersionResource{
+		Group:    gatewayAPIGroup,
+		Version:  "v1",
+		Resource: "gatewayclasses",
+	}
 )
 
 const DefaultIndexURL = "https://kubeberth.github.io/plugins/index.json"
@@ -247,9 +290,13 @@ func ParseTGZ(tgzBytes []byte) (*ParsedPackage, error) {
 		if len(parts) == 2 {
 			rel = parts[1]
 		}
-		content, err := io.ReadAll(io.LimitReader(tr, 4<<20))
+		const maxEntryBytes = 16 << 20
+		content, err := io.ReadAll(io.LimitReader(tr, maxEntryBytes+1))
 		if err != nil {
 			return nil, err
+		}
+		if len(content) > maxEntryBytes {
+			return nil, fmt.Errorf("plugin archive entry %s exceeds %d bytes limit", rel, maxEntryBytes)
 		}
 		switch {
 		case rel == "plugin.yaml" || clean == "plugin.yaml":
@@ -381,37 +428,64 @@ func FetchRemoteManifest(ctx context.Context, url string) (string, error) {
 	return string(b), nil
 }
 
-// ApplyYAMLManifests applies arbitrary multi-document Kubernetes YAML idempotently via dynamic client.
+// ApplyYAMLManifests applies arbitrary multi-document Kubernetes YAML safely via dynamic client.
+// Before performing any write it validates all CRD documents, checks existing CRD versions,
+// channels, and ownership, reuses compatible shared CRDs untouched, avoids duplicate Envoy
+// Gateway installs, and never forces ownership or disables safe-upgrades protections.
 func ApplyYAMLManifests(ctx context.Context, restCfg *rest.Config, rawYAML, defaultNamespace string) ([]string, error) {
 	dc, err := discovery.NewDiscoveryClientForConfig(restCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create discovery client: %w", err)
 	}
+	dyn, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create dynamic client: %w", err)
+	}
+	return applyYAMLManifestsWithClients(ctx, dc, dyn, rawYAML, defaultNamespace)
+}
+
+func applyYAMLManifestsWithClients(ctx context.Context, dc discovery.DiscoveryInterface, dyn dynamic.Interface, rawYAML, defaultNamespace string) ([]string, error) {
+	docs, err := parseManifestDocs(rawYAML)
+	if err != nil {
+		return nil, err
+	}
+	if len(docs) == 0 {
+		return []string{}, nil
+	}
+	// Reject Ingress/IngressClass platform-wide BEFORE preflight, discovery, or any cluster write.
+	for _, doc := range docs {
+		switch strings.ToLower(strings.TrimSpace(doc.GetKind())) {
+		case "ingress", "ingressclass":
+			return nil, fmt.Errorf("plugin manifest rejected: Kubernetes %s is disabled platform-wide; use Gateway API HTTPRoute/TCPRoute instead", doc.GetKind())
+		}
+	}
+
+	skipIndex, reusedNotes, err := preflightManifestDocs(ctx, dyn, docs, defaultNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if reusedNotes != nil && skipIndex == nil {
+		// Entire plugin install is already satisfied (e.g. existing Envoy Gateway controller).
+		return reusedNotes, nil
+	}
+
 	groupResources, err := restmapper.GetAPIGroupResources(dc)
 	if err != nil {
 		return nil, fmt.Errorf("discover api resources: %w", err)
 	}
 	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
-	dyn, err := dynamic.NewForConfig(restCfg)
-	if err != nil {
-		return nil, fmt.Errorf("create dynamic client: %w", err)
-	}
 
-	docs := splitDocs(rawYAML)
-	applied := make([]string, 0, len(docs))
+	applied := make([]string, 0, len(docs)+len(reusedNotes))
+	applied = append(applied, reusedNotes...)
 
-	for _, doc := range docs {
-		var u unstructured.Unstructured
-		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
-			continue
-		}
-		if len(u.Object) == 0 || u.GetKind() == "" || u.GetName() == "" {
+	for i, u := range docs {
+		if skipIndex[i] {
 			continue
 		}
 		gvk := u.GroupVersionKind()
 		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 		if err != nil {
-			// Re-discover once in case an earlier document in the same YAML installed a new CRD!
+			// Re-discover once in case an earlier document in the same YAML installed a new CRD.
 			if gr2, err2 := restmapper.GetAPIGroupResources(dc); err2 == nil {
 				mapper = restmapper.NewDiscoveryRESTMapper(gr2)
 				mapping, err = mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
@@ -436,35 +510,537 @@ func ApplyYAMLManifests(ctx context.Context, restCfg *rest.Config, rawYAML, defa
 			ri = dyn.Resource(mapping.Resource)
 		}
 
+		// Never patch/overwrite/force-own shared CRDs or admission policies; only create when absent.
+		if isCreateOnlyKind(u.GetKind()) {
+			obj := u
+			if _, cErr := ri.Create(ctx, &obj, metav1.CreateOptions{FieldManager: "kubeberth-plugin"}); cErr != nil {
+				return applied, fmt.Errorf("create %s/%s: %w", u.GetKind(), u.GetName(), cErr)
+			}
+			applied = append(applied, fmt.Sprintf("%s/%s", u.GetKind(), u.GetName()))
+			continue
+		}
+
+		// Preserve existing Namespaces and PVCs cleanly without overwriting.
+		if u.GetKind() == "Namespace" || u.GetKind() == "PersistentVolumeClaim" {
+			if _, gErr := ri.Get(ctx, u.GetName(), metav1.GetOptions{}); gErr == nil {
+				applied = append(applied, fmt.Sprintf("reused:%s/%s", u.GetKind(), u.GetName()))
+				continue
+			} else if !apierrors.IsNotFound(gErr) {
+				return applied, fmt.Errorf("inspect %s/%s: %w", u.GetKind(), u.GetName(), gErr)
+			}
+			obj := u
+			if _, cErr := ri.Create(ctx, &obj, metav1.CreateOptions{FieldManager: "kubeberth-plugin"}); cErr != nil {
+				return applied, fmt.Errorf("create %s/%s: %w", u.GetKind(), u.GetName(), cErr)
+			}
+			applied = append(applied, fmt.Sprintf("%s/%s", u.GetKind(), u.GetName()))
+			continue
+		}
+
 		jsonBytes, err := json.Marshal(u.Object)
 		if err != nil {
 			return applied, err
 		}
-		force := true
+		force := false
 		_, err = ri.Patch(ctx, u.GetName(), types.ApplyPatchType, jsonBytes, metav1.PatchOptions{
 			FieldManager: "kubeberth-plugin",
 			Force:        &force,
 		})
 		if err != nil {
-			// Fallback to Create/Update for immutable fields like PVC
 			if _, gErr := ri.Get(ctx, u.GetName(), metav1.GetOptions{}); apierrors.IsNotFound(gErr) {
-				if _, cErr := ri.Create(ctx, &u, metav1.CreateOptions{}); cErr != nil {
+				obj := u
+				if _, cErr := ri.Create(ctx, &obj, metav1.CreateOptions{FieldManager: "kubeberth-plugin"}); cErr != nil {
 					return applied, fmt.Errorf("create %s/%s: %w", u.GetKind(), u.GetName(), cErr)
 				}
-			} else if gErr == nil {
-				// For PVCs and Namespaces that already exist, keep existing cleanly
-				if u.GetKind() != "PersistentVolumeClaim" && u.GetKind() != "Namespace" {
-					if _, uErr := ri.Update(ctx, &u, metav1.UpdateOptions{}); uErr != nil {
-						return applied, fmt.Errorf("update %s/%s: %w", u.GetKind(), u.GetName(), uErr)
-					}
-				}
 			} else {
-				return applied, fmt.Errorf("apply %s/%s: %w", u.GetKind(), u.GetName(), err)
+				return applied, fmt.Errorf("apply %s/%s without forcing ownership: %w", u.GetKind(), u.GetName(), err)
 			}
 		}
 		applied = append(applied, fmt.Sprintf("%s/%s", u.GetKind(), u.GetName()))
 	}
 	return applied, nil
+}
+
+func hasNonCommentContent(doc string) bool {
+	for _, line := range strings.Split(doc, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseManifestDocs(rawYAML string) ([]unstructured.Unstructured, error) {
+	rawDocs := splitDocs(rawYAML)
+	out := make([]unstructured.Unstructured, 0, len(rawDocs))
+	for _, doc := range rawDocs {
+		if !hasNonCommentContent(doc) {
+			continue
+		}
+		var u unstructured.Unstructured
+		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
+			if strings.Contains(doc, "CustomResourceDefinition") {
+				return nil, fmt.Errorf("unsupported or malformed CRD manifest structure; no resources applied")
+			}
+			return nil, fmt.Errorf("invalid YAML manifest document; no resources applied: %w", err)
+		}
+		if len(u.Object) == 0 {
+			continue
+		}
+		if u.GetKind() == "List" && strings.Contains(doc, "CustomResourceDefinition") {
+			return nil, fmt.Errorf("unsupported CRD manifest structure (List wrapper); no resources applied")
+		}
+		if u.GetKind() == "" || u.GetName() == "" {
+			if strings.Contains(doc, "CustomResourceDefinition") {
+				return nil, fmt.Errorf("CRD manifest document missing kind or metadata.name; no resources applied")
+			}
+			return nil, fmt.Errorf("manifest document missing kind or metadata.name; no resources applied")
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+func hasTraefikGatewayClass(docs []unstructured.Unstructured) bool {
+	for _, u := range docs {
+		if u.GetKind() != "GatewayClass" {
+			continue
+		}
+		ctrl, _, _ := unstructured.NestedString(u.Object, "spec", "controllerName")
+		if strings.Contains(strings.ToLower(ctrl), traefikGatewayControllerToken) {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchRequiredGatewayAPICRDs(ctx context.Context, dyn dynamic.Interface) (map[string]unstructured.Unstructured, error) {
+	found := make(map[string]unstructured.Unstructured, len(requiredGatewayAPICRDs))
+	for _, req := range requiredGatewayAPICRDs {
+		obj, err := dyn.Resource(crdGVR).Get(ctx, req.name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, fmt.Errorf("cannot inspect required Gateway API CRD %s; refusing installation before any write: %w", req.name, err)
+		}
+		if obj != nil {
+			found[req.name] = *obj
+		}
+	}
+	return found, nil
+}
+
+func verifyTraefikGatewayAPIv17(existingCRDs map[string]unstructured.Unstructured) error {
+	minCompat, _ := semver.NewVersion(strings.TrimPrefix(minTraefikGatewayAPIVersion, "v"))
+	var missing []string
+	var badChannel []string
+	var tooOld []string
+	for _, req := range requiredGatewayAPICRDs {
+		crd, ok := existingCRDs[req.name]
+		if !ok {
+			missing = append(missing, req.name+"/"+strings.Join(req.versions, "|"))
+			continue
+		}
+		ann := crd.GetAnnotations()
+		bver := ann["gateway.networking.k8s.io/bundle-version"]
+		chanName := ann["gateway.networking.k8s.io/channel"]
+		owner := crdOwnerHint(crd)
+		if chanName != "" && chanName != "standard" && chanName != "experimental" {
+			badChannel = append(badChannel, fmt.Sprintf("%s(channel=%s,version=%s,owner=%s)", req.name, chanName, bver, owner))
+		}
+		served := crdServedVersions(crd.Object)
+		matched := false
+		for _, v := range req.versions {
+			if containsString(served, v) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			missing = append(missing, req.name+"/"+strings.Join(req.versions, "|"))
+		}
+		if bver == "" {
+			tooOld = append(tooOld, fmt.Sprintf("%s(version=unknown,owner=%s)", req.name, owner))
+		} else if minCompat != nil {
+			parsed, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(bver), "v"))
+			if err != nil || parsed.LessThan(minCompat) {
+				tooOld = append(tooOld, fmt.Sprintf("%s(version=%s,owner=%s)", req.name, bver, owner))
+			}
+		}
+	}
+	if len(badChannel) > 0 {
+		return fmt.Errorf("Traefik requires valid Gateway API %s+ standard shared CRDs, but found unrecognized channel: %s; refusing installation before any write. Install or repair Gateway API v1.7+ standard CRDs manually without disabling safe-upgrades", minTraefikGatewayAPIVersion, strings.Join(badChannel, " "))
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("Traefik does not bundle CRDs and requires Gateway API %s+ standard shared CRDs (missing: %s); refusing installation before any write. Ask the cluster administrator to install Gateway API v1.7+ standard CRDs first, then retry", minTraefikGatewayAPIVersion, strings.Join(missing, " "))
+	}
+	if len(tooOld) > 0 {
+		return fmt.Errorf("Traefik requires Gateway API %s+ standard shared CRDs, but existing CRDs are older or unversioned: %s; refusing installation before any write. Upgrade Gateway API CRDs to v1.7+ (or reuse a compatible controller) without forcing ownership or disabling safe-upgrades", minTraefikGatewayAPIVersion, strings.Join(tooOld, " "))
+	}
+	return nil
+}
+
+func isKubeBerthManagedObject(u unstructured.Unstructured) bool {
+	lbl := u.GetLabels()
+	if lbl["kubeberth.io/managed-by"] == "kubeberth-plugin" {
+		return true
+	}
+	for _, mf := range u.GetManagedFields() {
+		if mf.Manager == "kubeberth-plugin" {
+			return true
+		}
+	}
+	return false
+}
+
+func preflightManifestDocs(ctx context.Context, dyn dynamic.Interface, docs []unstructured.Unstructured, defaultNamespace string) (map[int]bool, []string, error) {
+	skip := make(map[int]bool)
+	var reused []string
+
+	hasCRD := false
+	hasEnvoyDeployment := false
+	hasGatewayClass := false
+	isTraefik := hasTraefikGatewayClass(docs)
+	for _, u := range docs {
+		switch u.GetKind() {
+		case "CustomResourceDefinition":
+			hasCRD = true
+		case "Deployment":
+			if u.GetName() == "envoy-gateway" && (u.GetNamespace() == "envoy-gateway-system" || u.GetNamespace() == "") {
+				hasEnvoyDeployment = true
+			}
+		case "GatewayClass":
+			hasGatewayClass = true
+		}
+	}
+
+	// 1. Check existing GatewayClass controller ownership (and foreign owner for Traefik) before any write.
+	if hasGatewayClass {
+		for i, u := range docs {
+			if u.GetKind() != "GatewayClass" {
+				continue
+			}
+			existing, err := dyn.Resource(gatewayClassGVR).Get(ctx, u.GetName(), metav1.GetOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, nil, fmt.Errorf("cannot inspect existing GatewayClass %s; refusing changes before any write: %w", u.GetName(), err)
+			}
+			if existing == nil {
+				continue
+			}
+			wantCtrl, _, _ := unstructured.NestedString(u.Object, "spec", "controllerName")
+			haveCtrl, _, _ := unstructured.NestedString(existing.Object, "spec", "controllerName")
+			if wantCtrl != "" && haveCtrl != wantCtrl {
+				return nil, nil, fmt.Errorf("existing GatewayClass %s uses controller %q (expected %q); refusing overwrite before any write", u.GetName(), haveCtrl, wantCtrl)
+			}
+			if isTraefik && !isKubeBerthManagedObject(*existing) {
+				owner := crdOwnerHint(*existing)
+				return nil, nil, fmt.Errorf("existing GatewayClass %s is owned by %s (not kubeberth-plugin); refusing to take ownership before any write", u.GetName(), owner)
+			}
+			skip[i] = true
+			reused = append(reused, fmt.Sprintf("reused:GatewayClass/%s", u.GetName()))
+		}
+	}
+
+	// 1b. Traefik bundles no CRDs: require Gateway API v1.7+ standard CRDs via targeted Gets (no full CRD List),
+	// and refuse to adopt existing same-name Deployment or Service.
+	if isTraefik && !hasCRD {
+		gwCRDs, err := fetchRequiredGatewayAPICRDs(ctx, dyn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := verifyTraefikGatewayAPIv17(gwCRDs); err != nil {
+			return nil, nil, err
+		}
+		reused = append(reused, "reused:GatewayAPI-v1.7+-standard")
+		for _, u := range docs {
+			if u.GetKind() != "Deployment" && u.GetKind() != "Service" {
+				continue
+			}
+			ns := u.GetNamespace()
+			if ns == "" {
+				ns = defaultNamespace
+				if ns == "" {
+					ns = "kubeberth-system"
+				}
+			}
+			gvr := deploymentGVR
+			if u.GetKind() == "Service" {
+				gvr = serviceGVR
+			}
+			existing, err := dyn.Resource(gvr).Namespace(ns).Get(ctx, u.GetName(), metav1.GetOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, nil, fmt.Errorf("cannot inspect existing %s %s/%s; refusing changes before any write: %w", u.GetKind(), ns, u.GetName(), err)
+			}
+			if existing != nil {
+				owner := crdOwnerHint(*existing)
+				if u.GetKind() == "Deployment" {
+					return nil, nil, fmt.Errorf("existing Deployment %s/%s detected (owner=%s, status=%s); refusing to adopt or overwrite before any write", ns, u.GetName(), owner, deploymentReadinessSummary(existing.Object))
+				}
+				return nil, nil, fmt.Errorf("existing Service %s/%s detected (owner=%s); refusing to adopt or overwrite before any write", ns, u.GetName(), owner)
+			}
+		}
+	}
+
+	// 2. Check existing CRDs (versions, channel, bundle-version, owner) before any writes.
+	if hasCRD {
+		existingList, err := dyn.Resource(crdGVR).List(ctx, metav1.ListOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, nil, fmt.Errorf("cannot inspect existing CRDs; refusing installation before any write: %w", err)
+		}
+		existingCRDs := map[string]unstructured.Unstructured{}
+		hasExistingGatewayAPI := false
+		if existingList != nil {
+			for _, item := range existingList.Items {
+				existingCRDs[item.GetName()] = item
+				if strings.HasSuffix(item.GetName(), "."+gatewayAPIGroup) {
+					hasExistingGatewayAPI = true
+				}
+			}
+		}
+
+		manifestHasGatewayAPI := false
+		for _, u := range docs {
+			if u.GetKind() == "CustomResourceDefinition" && crdGroup(u.Object) == gatewayAPIGroup {
+				manifestHasGatewayAPI = true
+				break
+			}
+		}
+
+		if manifestHasGatewayAPI && hasExistingGatewayAPI {
+			notes, err := verifyExistingGatewayAPICRDs(existingCRDs)
+			if err != nil {
+				return nil, nil, err
+			}
+			for i, u := range docs {
+				if isGatewayAPISharedResource(u) {
+					skip[i] = true
+				}
+			}
+			reused = append(reused, "reused:GatewayAPI-CRDs-and-policies")
+			reused = append(reused, notes...)
+		}
+
+		// Protect any existing ValidatingAdmissionPolicy / Binding independently so it is never overwritten.
+		for i, u := range docs {
+			if skip[i] || (u.GetKind() != "ValidatingAdmissionPolicy" && u.GetKind() != "ValidatingAdmissionPolicyBinding") {
+				continue
+			}
+			gvr := admissionPolicyGVR(u.GetKind())
+			existing, err := dyn.Resource(gvr).Get(ctx, u.GetName(), metav1.GetOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, nil, fmt.Errorf("cannot inspect existing %s %s; refusing changes before any write: %w", u.GetKind(), u.GetName(), err)
+			}
+			if existing != nil {
+				skip[i] = true
+				reused = append(reused, fmt.Sprintf("reused:%s/%s", u.GetKind(), u.GetName()))
+			}
+		}
+
+		for i, u := range docs {
+			if u.GetKind() != "CustomResourceDefinition" || skip[i] {
+				continue
+			}
+			existing, ok := existingCRDs[u.GetName()]
+			if !ok {
+				continue
+			}
+			wantVersions := crdServedVersions(u.Object)
+			haveVersions := crdServedVersions(existing.Object)
+			owner := crdOwnerHint(existing)
+			if len(haveVersions) == 0 {
+				return nil, nil, fmt.Errorf("existing CRD %s (owner=%s) has no readable served versions; refusing changes before any write", u.GetName(), owner)
+			}
+			var missing []string
+			for _, w := range wantVersions {
+				if !containsString(haveVersions, w) {
+					missing = append(missing, w)
+				}
+			}
+			if len(missing) > 0 {
+				return nil, nil, fmt.Errorf("existing CRD %s (owner=%s, served=%s) is missing required served versions %s; refusing overwrite before any write", u.GetName(), owner, strings.Join(haveVersions, ","), strings.Join(missing, ","))
+			}
+			skip[i] = true
+			reused = append(reused, fmt.Sprintf("reused:CustomResourceDefinition/%s", u.GetName()))
+		}
+	}
+
+	// 3. After full CRD and GatewayClass preflight, refuse to adopt or overwrite an existing Envoy Gateway Deployment.
+	if hasEnvoyDeployment {
+		existingEG, err := dyn.Resource(deploymentGVR).Namespace("envoy-gateway-system").Get(ctx, "envoy-gateway", metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, nil, fmt.Errorf("cannot inspect existing Envoy Gateway deployment; refusing changes: %w", err)
+		}
+		if existingEG != nil {
+			owner := crdOwnerHint(*existingEG)
+			readiness := deploymentReadinessSummary(existingEG.Object)
+			return nil, nil, fmt.Errorf("existing Envoy Gateway deployment envoy-gateway-system/envoy-gateway detected (owner=%s, status=%s); refusing to overwrite or claim managed ownership", owner, readiness)
+		}
+	}
+
+	return skip, reused, nil
+}
+
+func deploymentReadinessSummary(obj map[string]any) string {
+	readyReplicas, _, _ := unstructured.NestedInt64(obj, "status", "readyReplicas")
+	conds, _, _ := unstructured.NestedSlice(obj, "status", "conditions")
+	for _, raw := range conds {
+		cm, ok := raw.(map[string]any)
+		if !ok || cm["type"] != "Available" {
+			continue
+		}
+		if cm["status"] == "True" && readyReplicas > 0 {
+			return fmt.Sprintf("available(readyReplicas=%d)", readyReplicas)
+		}
+		return fmt.Sprintf("not-available(status=%v,readyReplicas=%d)", cm["status"], readyReplicas)
+	}
+	return fmt.Sprintf("unknown(readyReplicas=%d)", readyReplicas)
+}
+
+func isCreateOnlyKind(kind string) bool {
+	return kind == "CustomResourceDefinition" ||
+		kind == "ValidatingAdmissionPolicy" ||
+		kind == "ValidatingAdmissionPolicyBinding"
+}
+
+func isGatewayAPISharedResource(u unstructured.Unstructured) bool {
+	switch u.GetKind() {
+	case "CustomResourceDefinition":
+		return crdGroup(u.Object) == gatewayAPIGroup
+	case "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding":
+		return strings.HasSuffix(u.GetName(), "."+gatewayAPIGroup)
+	default:
+		return false
+	}
+}
+
+func admissionPolicyGVR(kind string) schema.GroupVersionResource {
+	res := "validatingadmissionpolicies"
+	if kind == "ValidatingAdmissionPolicyBinding" {
+		res = "validatingadmissionpolicybindings"
+	}
+	return schema.GroupVersionResource{
+		Group:    "admissionregistration.k8s.io",
+		Version:  "v1",
+		Resource: res,
+	}
+}
+
+func verifyExistingGatewayAPICRDs(existingCRDs map[string]unstructured.Unstructured) ([]string, error) {
+	maxCompat, _ := semver.NewVersion(strings.TrimPrefix(BuiltinEnvoyGatewayAPIVersion, "v"))
+	var missing []string
+	var badChannel []string
+	var incompatible []string
+	var info string
+	for _, req := range requiredGatewayAPICRDs {
+		crd, ok := existingCRDs[req.name]
+		if !ok {
+			missing = append(missing, req.name+"/"+strings.Join(req.versions, "|"))
+			continue
+		}
+		ann := crd.GetAnnotations()
+		bver := ann["gateway.networking.k8s.io/bundle-version"]
+		chanName := ann["gateway.networking.k8s.io/channel"]
+		owner := crdOwnerHint(crd)
+		if info == "" && (bver != "" || chanName != "") {
+			if bver == "" {
+				bver = "unknown"
+			}
+			if chanName == "" {
+				chanName = "unknown"
+			}
+			info = fmt.Sprintf("version=%s channel=%s owner=%s", bver, chanName, owner)
+		}
+		if bver != "" && maxCompat != nil {
+			if parsed, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(bver), "v")); err == nil {
+				if parsed.GreaterThan(maxCompat) {
+					incompatible = append(incompatible, fmt.Sprintf("%s(version=%s,channel=%s,owner=%s)", req.name, bver, chanName, owner))
+				}
+			}
+		}
+		if chanName != "" && chanName != "experimental" && chanName != "standard" {
+			badChannel = append(badChannel, fmt.Sprintf("%s(channel=%s,version=%s,owner=%s)", req.name, chanName, bver, owner))
+		}
+		served := crdServedVersions(crd.Object)
+		matched := false
+		for _, v := range req.versions {
+			if containsString(served, v) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			missing = append(missing, req.name+"/"+strings.Join(req.versions, "|"))
+		}
+	}
+	if len(incompatible) > 0 {
+		return nil, fmt.Errorf("existing Gateway API CRDs exceed Envoy Gateway %s official compatibility matrix (max %s): %s; refusing installation before any write. Reuse the existing or a compatible gateway; do not downgrade Gateway API CRDs or disable safe-upgrades", BuiltinEnvoyControllerVersion, BuiltinEnvoyGatewayAPIVersion, strings.Join(incompatible, " "))
+	}
+	if len(badChannel) > 0 {
+		return nil, fmt.Errorf("existing Gateway API CRDs have unrecognized channel: %s; refusing changes before any write. Do not disable safe-upgrades, downgrade Gateway API CRDs, or force ownership", strings.Join(badChannel, " "))
+	}
+	if len(missing) > 0 {
+		prefix := "existing Gateway API CRDs"
+		if info != "" {
+			prefix += " (" + info + ")"
+		}
+		return nil, fmt.Errorf("%s are missing required core served versions: %s; refusing changes before any write. Do not disable safe-upgrades, downgrade Gateway API CRDs, or force ownership", prefix, strings.Join(missing, " "))
+	}
+	var notes []string
+	tcpCRD, hasTCP := existingCRDs[optionalTCPRouteCRDName]
+	if !hasTCP || !containsString(crdServedVersions(tcpCRD.Object), "v1alpha2") {
+		notes = append(notes, "note:optional-tcproutes-v1alpha2-absent")
+	}
+	return notes, nil
+}
+
+func crdGroup(obj map[string]any) string {
+	g, _, _ := unstructured.NestedString(obj, "spec", "group")
+	return g
+}
+
+func crdServedVersions(obj map[string]any) []string {
+	versions, ok, _ := unstructured.NestedSlice(obj, "spec", "versions")
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, raw := range versions {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		served, _ := m["served"].(bool)
+		name, _ := m["name"].(string)
+		if served && name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func crdOwnerHint(u unstructured.Unstructured) string {
+	ann := u.GetAnnotations()
+	if rel := strings.TrimSpace(ann["meta.helm.sh/release-name"]); rel != "" {
+		return "helm:" + rel
+	}
+	lbl := u.GetLabels()
+	if mb := strings.TrimSpace(lbl["app.kubernetes.io/managed-by"]); mb != "" {
+		return mb
+	}
+	if mf := u.GetManagedFields(); len(mf) > 0 && strings.TrimSpace(mf[0].Manager) != "" {
+		return mf[0].Manager
+	}
+	return "unknown"
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 func splitDocs(raw string) []string {

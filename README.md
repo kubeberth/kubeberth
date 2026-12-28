@@ -1,6 +1,6 @@
 # KubeBerth
 
-当前公开测试版：[v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6)（尚无正式版，建议先在独立开发环境试用）。
+当前稳定版：[v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0)。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
@@ -18,9 +18,9 @@ KubeBerth 帮助研发与运维团队把 Cursor、Claude Code、Codex 等 AI Age
 
 > 支持**一人多团队、按团队独立角色**：同一账号可在 A 团队担任 `lead`、在 B 团队担任 `dev`，管理视角仅覆盖本人担任 `lead` 的团队，参与团队通过「我的工作空间」和各自团队的 AI Token 隔离使用。
 
-## 界面预览（beta.6 · 示例数据）
+## 界面预览（示例数据）
 
-以下截图为beta.6 界面与示例数据，展示成员入口与版本发布通道视图。
+以下截图为 `v0.1.0-beta.6` 时期示例数据界面，展示成员入口与版本发布通道视图。
 
 ### 成员首页：我的工作空间
 
@@ -56,21 +56,21 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 **已有团队邀请**的成员可直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，命令行 `kubeberth login` 会在本地生成 `kubeconfig`、技能说明和 MCP 配置。接入文件请保存在版本控制和 AI 通用可读目录之外。
 
-### 管理员在本机试用（v0.1.0-beta.6）
+### 管理员在本机安装（v0.1.0）
 
-下载公开测试版 [v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6) 并核对同一版本的 SHA256 校验值。国内下载、镜像源与离线方式先看[国内安装指南](https://kubeberth.github.io/guide/china-install)。
+下载稳定版 [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0) 并核对同一版本的 SHA256 校验值。当前**公开分发源为 GitHub Release**；CNB 在未核实前仅作为**待同步渠道**，不保证国内加速渠道或第三方代理可用，且**不提供自动升级**。受限网络请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)走可信 HTTPS 代理或离线目录安装。
 
 ```bash
-curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0-beta.6/install.sh -o install.sh &&
-(printf '%s  install.sh\n' 256a6a1539cf0ba0bc3209dffcf8636ba5b24f26b25ac9cd8f6919179a071c3b | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0/install.sh -o install.sh &&
+(printf '%s  install.sh\n' 99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0-beta.6 sh ./install.sh &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0 sh ./install.sh &&
 "$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-示例固定安装 `v0.1.0-beta.6`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
+示例固定安装 `v0.1.0`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
 
 先确认当前 `kubeconfig` 指向**开发集群**（macOS 推荐使用 OrbStack 一键启用内置 Kubernetes：`orbctl config set k8s.enable true && orbctl stop && orbctl start`，自带 `local-path` 默认存储类）。自动接入的宿主集群会被标记为 `dev`。
 
@@ -103,6 +103,13 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 - **恢复范围与数据安全**：配置恢复会重新应用快照中的工作负载、服务和 ConfigMap；空快照无法恢复。升级、版本回滚与快照恢复均不会删除或覆写已有 PVC 数据卷、密钥保险箱内容或外部数据库数据，相关数据与发布后新增对象需单独备份和治理。
 - **角色与权限边界**：普通成员（`dev` / `qa` / `pm`）使用 `/#/portal`，日常开发部署通过受控 AI 接入包与代理执行，不在控制台直接修改工作负载、触发源码构建、点击测试验收或审批发版；门户中可只读查看本团队已部署的测试与生产访问地址。
 - **管控范围**：KubeBerth 只治理经过平台的请求。管理员应隔离助手工作区中的独立集群凭据，另行配置集群权限与网络访问。任务标识用于关联同一空间、同一授权下的记录，无法单独证明是谁输入了提示。公网可达性与业务可用性需在目标环境独立验证。
+- **v0.1.0 功能边界与限制**：
+  - **仓库连接（无新增菜单 · 代码归团队、绑定归空间）**：复用 `#/pools/registries` 为 **平台设置 → 仓库连接**（含 **镜像仓库** / **源码仓库** `?section=source`）。管理员按团队登记无凭据 HTTPS Git 地址，**登记不等于授权、托管或自动拉取**。空间独立保存绑定（支持跳过、选用本团队登记项或手填；切换团队或取消选用会清空源自预填的内容，移除登记不影响已有空间）。
+  - **三条交付路径与严格边界**：① **已有镜像直接部署**；② **集群构建（试用）**（已有 HTTPS Git → 推送到绑定仓库，无托管 Git）；③ **外部构建**（本地/CI 推送）。控制台、OpenAPI 与 MCP（`start_source_build` 仅必填 `appName`）共用校验：已绑定仓库时，显式或自动生成的镜像目标**必须位于空间所选仓库与目录前缀下**（拒绝跨仓、跨目录与凭据）；省略 `gitUrl` 复用绑定仓库；省略 `gitRef` 且同仓库继承项目分支，**显式换仓库默认 `main`**（前端未手改分支时自动切换）。
+  - **解绑与删除保护**：切换匿名仓库、解绑或修改仓库地址会清空旧 `registrySecret` 关联（**不删除集群现有 Secret**）；同步新凭据失败返回 `502` 并保留原绑定；`registryId` 与 `registryUrl` 冲突返回 `400`。删除仍被引用的仓库、团队或卸载 `cleanupK8s=true` 的 Zot 返回 `409`；显式传入不存在的 `registryId` 返回 `404` 且零集群写入。
+  - **网关仅限内置 Traefik / Envoy 与适用边界**：仅在集群内运行的服务**无需网关**；需要对外 URL 必须准备 Gateway / `HTTPRoute`（已有网关可复用，切换默认需显式操作，历史 `Ingress` 仅只读查看）。内置组件清单与独立历史插件仓不同，**以主程序内置版为准**；**不建议安装历史 Envoy `0.1.0`**。内置 **Traefik `v3.8.3`**（插件包 `0.1.0`，需已有 Gateway API `v1.7` Standard，禁用 Dashboard/Ingress/CRD provider）；内置 **Envoy Gateway `v1.10.1`**（插件包 `0.1.2`，配套 Gateway API `v1.6.1` 含 `safe-upgrades` 准入策略，检测到 `v1.7+` 直接阻止写入）。**禁止降级 CRD 或撤销 `safe-upgrades`**。`init-cluster` 默认不自动安装 Envoy Gateway，需按需显式勾选。
+  - **Envoy 代理镜像核对要求**：**控制器离线可安装不等于 Envoy 代理镜像可拉取**。启用前须核对**所有节点**对 tag 与 digest 两种引用的可达性；缺失时先验证内容摘要一致再补登记。
+  - **源码构建（Kaniko · 试用）与内置镜像仓库（Zot · 试用）**：**正式环境推荐接入已有且可从每个集群节点拉取的镜像仓库**。内置 Zot 仅作为**受控内网、单租户试用选项**（当前仅 AMD64、默认未配置认证及 HTTPS，不能直接作为多租户或生产仓库使用）。Kaniko 源码构建同样标注为试用：**不保证私有 Git 登录、语言依赖下载或任意环境离线构建**；不保证国内加速渠道、网络可达性或自动升级。
 
 ## 深入指南、兼容与文档
 
@@ -117,7 +124,7 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 **Kubernetes governance and application delivery for AI agents**
 
-Current public beta: [v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6). There is no stable release yet; evaluate in a dedicated development environment first.
+Current stable release: [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0).
 
 KubeBerth gives engineering and operations teams a controlled way to use Cursor, Claude Code, or Codex with Kubernetes. Developers inspect boundaries via MCP and deploy to scoped dev spaces with authorized `kubectl` and local `port-forward`—without cluster-admin credentials. High-risk resources and production changes go through approvals, blind-referenced secrets, and audit trails, while releases move through immutable `dev → test → prod` tracks with safe rollback.
 
@@ -131,9 +138,9 @@ KubeBerth gives engineering and operations teams a controlled way to use Cursor,
 
 A single account can belong to multiple teams with independent per-team roles (for example `lead` in Team A and `dev` in Team B). Console management views are strictly scoped to teams where the user is `lead`, while member access stays isolated in `My Workspace` and per-team AI tokens.
 
-### Interface Preview (Beta 6 · Sample Data)
+### Interface Preview (Sample Data)
 
-The screenshots below show beta.6 with sample data, highlighting the member portal and release track views.
+The screenshots below show historical `v0.1.0-beta.6` UI with sample data, highlighting the member portal and release track views.
 
 #### Member Home: My Workspace
 
@@ -158,7 +165,7 @@ Team leads and platform admins manage immutable `dev → test → prod` promotio
 
 ### Safe Installation & Quick Evaluation
 
-KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the verified `v0.1.0-beta.6` install commands in [安全安装与快速体验](#安全安装与快速体验) above, or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation.
+KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the pinned `v0.1.0` install commands in [安全安装与快速体验](#安全安装与快速体验) above (`install.sh` SHA256: `99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733`), or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation. GitHub Releases is the primary distribution source; CNB is only a pending-sync mirror until verified, and China mirrors, proxy availability, and automatic upgrades are not guaranteed.
 
 ### Delivery & Security Boundaries
 
@@ -166,10 +173,17 @@ KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite
 - **Quota Preflight**: Space quotas and cluster `ResourceQuota` are checked separately for `limits` vs `requests`. Over-quota promotions or approvals return `409 Conflict`, and unreachable clusters fail closed rather than silently succeeding. Standalone unmanaged pods or custom CRD pods created outside standard controllers are not counted in static preflight, though runtime K8s quota rejections are still caught and surfaced as failed rollouts.
 - **Recovery Scope**: Snapshot recovery reapplies workloads, Services, and ConfigMaps without deleting or overwriting existing PVCs, Secret Vault values, or external database data. Back up persistent data independently before production use.
 - **Control Scope**: Only traffic routed through KubeBerth is governed; isolate independent cluster credentials in agent workspaces. Task IDs correlate actions within a grant and space and cannot prove who authored a prompt.
+- **v0.1.0 scope & boundaries**:
+  - **Repositories (no new menu · entries per team, bindings per space)**: Reuses `#/pools/registries` as **Platform Settings → Repositories** (**Image Registries** / **Source Repositories** `?section=source`). Admins register credential-free HTTPS Git URLs per team; **registering a URL does not grant access, host code, or auto-pull**. Each space stores its own binding (skip, pick a same-team entry, or type manually; switching teams or clearing selection clears preset-derived fields; deleting an entry never alters existing spaces).
+  - **Three delivery paths & strict build bounds**: (1) **Deploy an existing image directly**; (2) **In-cluster build (trial)** (existing HTTPS Git → bound registry; no hosted Git); (3) **External build** (local/CI push). Console, OpenAPI, and MCP (`start_source_build` requires only `appName`) share validation: when a registry is bound, explicit or generated image targets **must stay within the space's bound registry and directory prefix** (rejects cross-registry, cross-directory, and credentials). Omitting `gitUrl` reuses the bound repo; omitting `gitRef` inherits `sourceBranch` on the same repo, while **switching to a different repo defaults to `main`** (the UI auto-resets unless the branch was manually edited).
+  - **Unbind & deletion guards**: Switching to an anonymous registry, unbinding, or changing `registryUrl` clears the stored `registrySecret` reference (**does not delete existing cluster Secrets**). Pull-secret sync failure returns `502` and keeps the old binding; mismatched `registryId`/`registryUrl` returns `400`. Deleting referenced registries/teams or uninstalling referenced Zot (`cleanupK8s=true`) returns `409`; nonexistent `registryId` returns `404` with zero cluster writes.
+  - **Built-in gateways & historical `Ingress`**: Services running only inside the cluster **do not need a gateway**; external URLs require Gateway / `HTTPRoute` (existing gateways are reusable, switching default requires an explicit action, and legacy `Ingress` is read-only). Built-in component manifests differ from the legacy standalone plugin repository — **always use the built-in packages shipped with the main binary**; **do not install the legacy Envoy `0.1.0` package**. Built-in **Traefik `v3.8.3`** (package `0.1.0`) requires existing Gateway API `v1.7` Standard and disables Dashboard/Ingress/CRD provider. Built-in **Envoy Gateway `v1.10.1`** (package `0.1.2`) pairs with Gateway API `v1.6.1` including `safe-upgrades` admission policy and blocks `v1.7+` clusters before writing. **Never downgrade CRDs or revoke `safe-upgrades`.** `init-cluster` no longer installs Envoy Gateway by default (opt-in only).
+  - **Envoy proxy image checks**: **An offline-installable controller does not guarantee nodes can pull the Envoy proxy image.** Verify both **tag and digest** references on **every node** before enabling.
+  - **Source builds (Kaniko · trial) & built-in Zot (trial)**: **For production, connect an existing image registry reachable from every cluster node.** Built-in Zot is a **controlled internal, single-tenant trial option only** (AMD64-only, no authentication or HTTPS by default; not for multi-tenant or production use). Kaniko in-cluster source builds are marked as trial: **private Git authentication, language dependency downloads, and arbitrary offline builds are not guaranteed**. China mirror availability, external network access, and automatic upgrades are not guaranteed.
 
 ### Further Guides
 
-[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Compatibility](https://kubeberth.github.io/en/guide/compatibility) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0-beta.6](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0-beta.6)
+[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Compatibility](https://kubeberth.github.io/en/guide/compatibility) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0)
 
 Repo guides (Chinese): [Teams & Quota Governance](./docs/TEAMS_AND_QUOTA_GOVERNANCE.md) · [Ops & Releases Guide](./docs/OPS_AND_RELEASES_GUIDE.md) · [Scenario Walkthrough](./docs/SCENARIO_WALKTHROUGH.md) · [Plugin Development](./docs/PLUGIN_DEVELOPMENT.md)
 

@@ -700,9 +700,12 @@ func rbacRulesForPermissions(p store.Permissions) []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: coreResources, Verbs: verbs},
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "deployments/scale", "statefulsets", "statefulsets/scale", "daemonsets", "replicasets"}, Verbs: verbs},
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: verbs},
-		{APIGroups: []string{"networking.k8s.io", "autoscaling"}, Resources: []string{"ingresses", "networkpolicies", "horizontalpodautoscalers"}, Verbs: verbs},
-		// Allow read-only inspection of Gateway API routes so `kubectl apply` passes initial GET
-		// and hits KubeBerth's structured 403 self-healing guardrail on write (instead of raw RBAC error).
+		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: verbs},
+		{APIGroups: []string{"autoscaling"}, Resources: []string{"horizontalpodautoscalers"}, Verbs: verbs},
+		// Read-only inspection of Ingresses and Gateway API routes: AI/member roles must never create,
+		// update, patch, or delete Ingresses directly (all external exposure must be submitted as an
+		// access intent and mapped by platform policy). Pre-flight GET still reaches KubeBerth's 403.
+		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"ingresses"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes", "tcproutes", "tlsroutes", "gateways"}, Verbs: []string{"get", "list", "watch"}},
 	}
 	if p.AllowExec {

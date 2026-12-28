@@ -52,6 +52,7 @@ func DefaultApprovalPolicy() ApprovalPolicy {
 
 type ClusterPoolConfig struct {
 	GatewayPlugin          string         `json:"gatewayPlugin"`          // "" (disabled) | gateway-api | envoy-gateway | kong | istio | traefik
+	GatewayClassName       string         `json:"gatewayClassName,omitempty"`
 	GatewayName            string         `json:"gatewayName"`            // Gateway resource name for Gateway API
 	GatewayNamespace       string         `json:"gatewayNamespace"`       // Gateway namespace
 	GatewayHTTPPort        int            `json:"gatewayHttpPort"`        // Gateway HTTP listener port (default 80; e.g. 8081 on China clouds without port-80 ICP filing)
@@ -340,7 +341,8 @@ type Space struct {
 	AutoSleepSchedule string            `json:"autoSleepSchedule,omitempty"` // v0.4/v1.0: Daily auto-sleep HH:MM (e.g. "22:00")
 	SleepReplicas     map[string]int32  `json:"sleepReplicas,omitempty"`     // Saved replicas before sleeping
 	TTLExpiresAt      *time.Time        `json:"ttlExpiresAt,omitempty"`      // Optional space TTL expiration reminder
-	SourceRef         string            `json:"sourceRef,omitempty"`         // Optional Git repo URL
+	SourceRef         string            `json:"sourceRef,omitempty"`         // Optional Git HTTPS repo URL
+	SourceBranch      string            `json:"sourceBranch,omitempty"`      // Optional default Git branch/ref
 	Annotations       map[string]string `json:"annotations,omitempty"`
 	OwnerMemberID     string            `json:"ownerMemberId"`
 	OwnerUsername     string            `json:"ownerUsername,omitempty"`

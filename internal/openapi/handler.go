@@ -201,6 +201,7 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 		teamName = tc.Team.Name
 	}
 	kit := ResolveTeamAIKit(r.Context(), h.store, tc.Space.TeamID, teamName)
+	safeSourceRef, safeSourceBranch := store.SafeSourceRepoForDisplay(tc.Space.SourceRef, tc.Space.SourceBranch)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"space": map[string]any{
@@ -215,7 +216,8 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 			"ttlExpiresAt": tc.Space.TTLExpiresAt,
 			"quota":        tc.Space.Quota,
 			"registryUrl":  tc.Space.RegistryURL,
-			"sourceRef":    tc.Space.SourceRef,
+			"sourceRef":    safeSourceRef,
+			"sourceBranch": safeSourceBranch,
 		},
 		"cluster": map[string]any{
 			"id":                     tc.Cluster.ID,
@@ -373,6 +375,22 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var raw map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	if field := findForbiddenGatewaySelectionField(raw); field != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": fmt.Sprintf("field %q is not allowed: submit an access intent only (type: \"route\") without selecting a specific gateway or Ingress class; the platform maps routes to Gateway API HTTPRoute/TCPRoute according to cluster policy.", field),
+		})
+		return
+	}
+	rawBytes, err := json.Marshal(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
 	var body struct {
 		Type        string                  `json:"type"`
 		Protocol    string                  `json:"protocol"` // http | tcp (for route)
@@ -385,7 +403,7 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 		Subdomain   string                  `json:"subdomain"`
 		TargetQuota store.ResourceQuotaSpec `json:"targetQuota"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(rawBytes, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		return
 	}
@@ -466,6 +484,9 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 		if body.Reason == "" {
 			body.Reason = "Quota expansion requested by AI assistant"
 		}
+	case "ingress":
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "direct Ingress requests are prohibited; submit an access intent with type: \"route\" and let the platform map it to Gateway API HTTPRoute/TCPRoute by policy (do not select a specific gateway)"})
+		return
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "type must be one of: storage, route, nodeport, quota"})
 		return
@@ -599,6 +620,48 @@ func (h *Handler) handleCreateRequest(w http.ResponseWriter, r *http.Request) {
 		"pollUrl":    pollURL,
 		"message":    fmt.Sprintf("Red-tier request %s submitted for manual approval. Tell the user to contact %s (%s) to approve in KubeBerth Console, then poll GET %s.", reqObj.ID, approverName, approverContact, pollURL),
 	})
+}
+
+var forbiddenGatewaySelectionFields = map[string]struct{}{
+	"gatewayname":      {},
+	"gatewaynamespace": {},
+	"gatewayplugin":    {},
+	"gatewayclass":     {},
+	"gatewayclassname": {},
+	"ingressclass":     {},
+	"ingressclassname": {},
+	"routeprovider":    {},
+	"provider":         {},
+	"parentref":        {},
+	"parentrefs":       {},
+	"kind":             {},
+}
+
+func findForbiddenGatewaySelectionField(raw map[string]any) string {
+	for k, v := range raw {
+		if _, forbidden := forbiddenGatewaySelectionFields[strings.ToLower(strings.TrimSpace(k))]; !forbidden {
+			continue
+		}
+		if v == nil {
+			continue
+		}
+		switch val := v.(type) {
+		case string:
+			if strings.TrimSpace(val) == "" {
+				continue
+			}
+		case []any:
+			if len(val) == 0 {
+				continue
+			}
+		case map[string]any:
+			if len(val) == 0 {
+				continue
+			}
+		}
+		return k
+	}
+	return ""
 }
 
 func (h *Handler) classifyRisk(ctx context.Context, c *store.Cluster, sp *store.Space, r *store.ResourceRequest) (string, int) {
@@ -739,6 +802,7 @@ func (h *Handler) autoProvision(ctx context.Context, c *store.Cluster, sp *store
 			PublicHost:       k8s.ResolveClusterPublicHost(c, h.publicURL),
 			ServiceName:      reqObj.ServiceName,
 			ServicePort:      int32(reqObj.ServicePort),
+			GatewayClassName: c.PoolConfig.GatewayClassName,
 			GatewayName:      c.PoolConfig.GatewayName,
 			GatewayNamespace: c.PoolConfig.GatewayNamespace,
 			Labels:           labels,
@@ -823,36 +887,40 @@ func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.AppName = strings.TrimSpace(req.AppName)
-	req.GitURL = strings.TrimSpace(req.GitURL)
-	if req.AppName == "" || req.GitURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "appName and gitUrl are required"})
+	if req.AppName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "appName is required"})
 		return
 	}
 	req.AppName = k8s.SanitizeName(req.AppName)
-	if req.GitRef == "" {
-		req.GitRef = "main"
+	gitURL, gitRef, err := store.ResolveBuildSource(tc.Space, req.GitURL, req.GitRef)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	if req.DockerfilePath == "" {
 		req.DockerfilePath = "Dockerfile"
 	}
-	tag := strings.TrimSpace(req.ImageTag)
+	tag, err := store.ValidateBuildImageTag(req.ImageTag)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	if tag == "" {
 		tag = time.Now().Format("20060102-150405")
 	}
 
-	var reg *store.RegistryConfig
-	if tc.Space.RegistryID != "" {
-		reg, _ = h.store.GetRegistry(r.Context(), tc.Space.RegistryID)
-	}
-	regPrefix := strings.TrimRight(tc.Space.RegistryURL, "/")
-	if reg != nil {
-		regPrefix = strings.TrimRight(reg.URL, "/")
-		if reg.NamespacePrefix != "" {
-			regPrefix += "/" + strings.Trim(reg.NamespacePrefix, "/")
-		}
+	reg, regPrefix, err := store.ResolveBuildRegistryPrefix(r.Context(), h.store, tc.Space)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	if regPrefix == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no Container Registry bound to this Space; ask your admin to bind a Registry in Clusters & Plugins"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no Container Registry bound to this Space; ask your admin to bind a Registry in Space settings"})
+		return
+	}
+	targetImage, err := store.ValidateBuildTargetImage(fmt.Sprintf("%s/%s:%s", regPrefix, req.AppName, tag), regPrefix)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -865,11 +933,11 @@ func (h *Handler) handleCreateBuild(w http.ResponseWriter, r *http.Request) {
 		SpaceID:        tc.Space.ID,
 		Namespace:      tc.Space.Namespace,
 		AppName:        req.AppName,
-		GitURL:         req.GitURL,
-		GitRef:         req.GitRef,
+		GitURL:         gitURL,
+		GitRef:         gitRef,
 		ContextDir:     req.ContextDir,
 		DockerfilePath: req.DockerfilePath,
-		TargetImage:    fmt.Sprintf("%s/%s:%s", regPrefix, req.AppName, tag),
+		TargetImage:    targetImage,
 		TargetArch:     tc.Cluster.Arch,
 		JobName:        "kb-" + buildID,
 		Status:         "running",

@@ -43,7 +43,6 @@ var editableResourceSpecs = []EditableResourceSpec{
 	{Kind: "PodDisruptionBudget", APIVersion: "policy/v1", GVR: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}},
 	{Kind: "Pod", APIVersion: "v1", GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, ReadOnly: true},
 	{Kind: "Service", APIVersion: "v1", GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}},
-	{Kind: "Ingress", APIVersion: "networking.k8s.io/v1", GVR: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}},
 	{Kind: "HTTPRoute", APIVersion: "gateway.networking.k8s.io/v1", GVR: provider.GVRHTTPRoute},
 	{Kind: "TCPRoute", APIVersion: "gateway.networking.k8s.io/v1alpha2", GVR: provider.GVRTCPRoute},
 	{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1", GVR: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}},
@@ -54,12 +53,33 @@ var editableResourceSpecs = []EditableResourceSpec{
 	{Kind: "LimitRange", APIVersion: "v1", GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, ReadOnly: true},
 }
 
+var readOnlyLegacyIngressSpec = EditableResourceSpec{
+	Kind:       "Ingress",
+	APIVersion: "networking.k8s.io/v1",
+	GVR:        schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	ReadOnly:   true,
+}
+
+func isIngressObjectKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "ingress", "ingresses", "ingressclass", "ingressclasses", "ingresslist", "ingressclasslist":
+		return true
+	}
+	return false
+}
+
+// ErrIngressProhibitedMessage is returned when any caller attempts to create, update, delete, or restore Ingress/IngressClass.
+const ErrIngressProhibitedMessage = "Kubernetes Ingress and IngressClass management is disabled platform-wide; existing resources are read-only only. Submit a Gateway API route request (HTTPRoute/TCPRoute) instead."
+
 // LookupEditableResource resolves an allowlisted namespace-scoped Kubernetes resource kind.
-// Secrets and cluster/RBAC objects are explicitly rejected.
+// Secrets, Ingress/IngressClass, and cluster/RBAC objects are explicitly rejected.
 func LookupEditableResource(kind string) (EditableResourceSpec, error) {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	if k == "secret" || k == "secrets" {
 		return EditableResourceSpec{}, fmt.Errorf("%w: secrets must be managed through Secret Vault", ErrYAMLForbidden)
+	}
+	if isIngressObjectKind(k) {
+		return EditableResourceSpec{}, fmt.Errorf("%w: %s", ErrYAMLForbidden, ErrIngressProhibitedMessage)
 	}
 	for _, spec := range editableResourceSpecs {
 		if strings.ToLower(spec.Kind) == k || strings.ToLower(spec.GVR.Resource) == k {
@@ -253,9 +273,17 @@ func ParseAndValidateYAML(namespace, rawYAML string) (*ParsedYAMLObject, error) 
 
 // GetResourceYAML fetches one live allowlisted Kubernetes resource as clean editable YAML.
 func (m *Manager) GetResourceYAML(ctx context.Context, c *store.Cluster, namespace, kind, name string) (*ResourceYAMLDetail, error) {
-	spec, err := LookupEditableResource(kind)
-	if err != nil {
-		return nil, err
+	var spec EditableResourceSpec
+	var err error
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "ingress" || k == "ingresses" {
+		// Read-only inspection of existing legacy Ingress resources remains allowed.
+		spec = readOnlyLegacyIngressSpec
+	} else {
+		spec, err = LookupEditableResource(kind)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {

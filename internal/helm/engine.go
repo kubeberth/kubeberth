@@ -320,6 +320,43 @@ func (e *Engine) PreviewDiff(ctx context.Context, restCfg *rest.Config, namespac
 	return res, nil
 }
 
+func isProhibitedIngressKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "ingress", "ingresses", "ingressclass", "ingressclasses", "ingresslist", "ingressclasslist":
+		return true
+	}
+	return false
+}
+
+func findProhibitedIngressKindInManifest(manifest string) string {
+	lines := strings.Split(strings.ReplaceAll(manifest, "\r\n", "\n"), "\n")
+	var cur []string
+	check := func() string {
+		raw := strings.TrimSpace(strings.Join(cur, "\n"))
+		cur = nil
+		if raw == "" {
+			return ""
+		}
+		var hdr struct {
+			Kind string `json:"kind"`
+		}
+		if err := yaml.Unmarshal([]byte(raw), &hdr); err == nil && isProhibitedIngressKind(hdr.Kind) {
+			return hdr.Kind
+		}
+		return ""
+	}
+	for _, ln := range lines {
+		if strings.TrimSpace(ln) == "---" {
+			if k := check(); k != "" {
+				return k
+			}
+			continue
+		}
+		cur = append(cur, ln)
+	}
+	return check()
+}
+
 // InstallOrUpgrade executes a 100% standard Helm v3 install or upgrade.
 func (e *Engine) InstallOrUpgrade(ctx context.Context, restCfg *rest.Config, namespace, releaseName string, tgzBytes []byte, valuesYAML string) (*ReleaseInfo, error) {
 	ch, err := loader.LoadArchive(bytes.NewReader(tgzBytes))
@@ -329,6 +366,17 @@ func (e *Engine) InstallOrUpgrade(ctx context.Context, restCfg *rest.Config, nam
 	vals, err := parseValuesYAML(valuesYAML)
 	if err != nil {
 		return nil, fmt.Errorf("parse values yaml: %w", err)
+	}
+	mergedVals, err := chartutil.CoalesceValues(ch, vals)
+	if err != nil {
+		return nil, fmt.Errorf("merge values: %w", err)
+	}
+	rendered, err := renderChartLocally(ch, releaseName, namespace, mergedVals)
+	if err != nil {
+		return nil, fmt.Errorf("render helm templates: %w", err)
+	}
+	if badKind := findProhibitedIngressKindInManifest(rendered); badKind != "" {
+		return nil, fmt.Errorf("helm deploy rejected: %s is disabled platform-wide; migrate external access to Gateway API HTTPRoute/TCPRoute", badKind)
 	}
 	cfg, err := newActionConfig(restCfg, namespace)
 	if err != nil {

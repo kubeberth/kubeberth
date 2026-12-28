@@ -335,3 +335,140 @@ func TestRedactingReadCloserStreamingSplitChunks(t *testing.T) {
 		t.Fatalf("expected 3 redactions, got output: %s", out)
 	}
 }
+
+func TestProxyUnconditionallyBlocksIngressWrites(t *testing.T) {
+	ctx := context.Background()
+
+	var upstreamCalls []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestRBAC(w, r) {
+			return
+		}
+		upstreamCalls = append(upstreamCalls, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+		_, _ = w.Write([]byte(`{"kind":"IngressList","items":[]}`))
+	}))
+	defer upstream.Close()
+
+	repo := store.NewMemoryStore()
+	k8sMgr := k8s.NewManager()
+	_ = k8sMgr.RegisterRestConfig("c1", &rest.Config{Host: upstream.URL})
+	_ = repo.CreateCluster(ctx, &store.Cluster{ID: "c1", Name: "dev-k8s", Env: "dev", Status: "connected"})
+	// Deliberately disable ALL optional Space guardrails.
+	_ = repo.CreateSpace(ctx, &store.Space{
+		ID:               "sp1",
+		ClusterID:        "c1",
+		TeamID:           "default",
+		Name:             "order-app",
+		Namespace:        "dev-order",
+		Guardrails:       store.SpaceGuardrails{},
+		StrictGuardrails: false,
+	})
+	_ = repo.CreateMember(ctx, &store.Member{ID: "m1", Username: "alice", TeamID: "default"})
+
+	rawToken := "kbtok_ingress_policy"
+	_ = repo.CreateKubeconfigToken(ctx, &store.KubeconfigToken{
+		ID:        "tok-ing",
+		Name:      "alice-ai",
+		MemberID:  "m1",
+		Username:  "alice",
+		TeamID:    "default",
+		ClusterID: "c1",
+		SpaceID:   "sp1",
+		Namespace: "dev-order",
+		Permissions: store.Permissions{
+			Preset:           "edit",
+			AllowWrite:       true,
+			AllowDelete:      true,
+			AllowExec:        false,
+			AllowPortForward: true,
+			AllowSecrets:     false,
+		},
+		TokenHash:   ext.HashToken(rawToken),
+		TokenPrefix: "kbtok_ing...",
+	})
+
+	h := proxy.NewHandler(repo, k8sMgr, ext.NewRegistry(ext.NewLocalAuthProvider(repo)), "http://kb.example.com")
+	r := chi.NewRouter()
+	r.Handle("/k8s-proxy/{clusterID}/*", h)
+
+	blockedCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"create networking v1 ingress", http.MethodPost, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses", `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web"}}`},
+		{"create dryRun ingress", http.MethodPost, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses?dryRun=All", `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web"}}`},
+		{"update ingress", http.MethodPut, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses/web", `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web"}}`},
+		{"patch ingress", http.MethodPatch, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses/web", `{"metadata":{"annotations":{"a":"b"}}}`},
+		{"patch ingress status subresource", http.MethodPatch, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses/web/status", `{"status":{}}`},
+		{"delete ingress", http.MethodDelete, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses/web", ``},
+		{"batch deletecollection ingress", http.MethodDelete, "/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses", ``},
+		{"legacy extensions v1beta1 ingress", http.MethodPost, "/k8s-proxy/c1/apis/extensions/v1beta1/namespaces/dev-order/ingresses", `{"apiVersion":"extensions/v1beta1","kind":"Ingress","metadata":{"name":"old"}}`},
+		{"update ingressclass", http.MethodPut, "/k8s-proxy/c1/apis/networking.k8s.io/v1/ingressclasses/nginx", `{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass","metadata":{"name":"nginx"}}`},
+		{"wrapped kind Ingress in other path", http.MethodPost, "/k8s-proxy/c1/api/v1/namespaces/dev-order/configmaps", `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"smuggled"}}`},
+		{"batch List containing Ingress", http.MethodPost, "/k8s-proxy/c1/api/v1/namespaces/dev-order/configmaps", `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"in-list"}}]}`},
+	}
+
+	for _, tc := range blockedCases {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		req.Header.Set("Authorization", "Bearer "+rawToken)
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 even with guardrails off, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "http://kb.example.com/openapi/v1/requests") {
+			t.Fatalf("%s: expected OpenAPI access intent guidance, got %s", tc.name, rec.Body.String())
+		}
+	}
+	if len(upstreamCalls) != 0 {
+		t.Fatalf("expected zero upstream calls for blocked Ingress writes, got %v", upstreamCalls)
+	}
+
+	// Read-only inventory of Ingresses remains allowed.
+	for _, readPath := range []string{
+		"/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses",
+		"/k8s-proxy/c1/apis/networking.k8s.io/v1/namespaces/dev-order/ingresses/web",
+	} {
+		req := httptest.NewRequest(http.MethodGet, readPath, nil)
+		req.Header.Set("Authorization", "Bearer "+rawToken)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200 read-only inventory allowed, got %d: %s", readPath, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Normal workload writes remain unaffected.
+	depReq := httptest.NewRequest(http.MethodPost, "/k8s-proxy/c1/apis/apps/v1/namespaces/dev-order/deployments",
+		bytes.NewBufferString(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"}}`))
+	depReq.Header.Set("Authorization", "Bearer "+rawToken)
+	depReq.Header.Set("Content-Type", "application/json")
+	depRec := httptest.NewRecorder()
+	r.ServeHTTP(depRec, depReq)
+	if depRec.Code != http.StatusCreated {
+		t.Fatalf("expected Deployment create allowed (201), got %d: %s", depRec.Code, depRec.Body.String())
+	}
+
+	// Audit events must record all denied Ingress/IngressClass attempts (including cluster-scoped).
+	events, _ := repo.ListAuditEvents(ctx, store.AuditFilter{ClusterID: "c1", Limit: 50})
+	deniedCount := 0
+	for _, ev := range events {
+		if ev.Denied {
+			deniedCount++
+		}
+	}
+	if deniedCount < len(blockedCases) {
+		t.Fatalf("expected at least %d denied audit events, got %d", len(blockedCases), deniedCount)
+	}
+}

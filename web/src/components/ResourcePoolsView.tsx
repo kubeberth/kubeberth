@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Container,
+  Copy,
+  GitBranch,
   Globe,
   HardDrive,
   Plus,
@@ -14,10 +17,14 @@ import {
   Cluster,
   RegistryConfig,
   RouteLedgerItem,
+  SourceRepository,
   StaticPVInfo,
   StorageLedgerItem,
+  Team,
 } from '../api';
 import { useI18n } from '../i18n';
+import { getLocalRegistryNotice } from './upgradeGuidance';
+import { validateRegistryUrlInput, validateSourceRepoPresetInput } from './spaceDeliveryBinding';
 import { ResourceGovernance } from './ResourceGovernance';
 import { SpotlightCard } from './ui/Primitives';
 
@@ -28,6 +35,8 @@ interface Props {
   clusters: Cluster[];
   registries: RegistryConfig[];
   initialTab?: PoolTab;
+  initialRepoTab?: 'registries' | 'source';
+  teams?: Team[];
   initialSpaceId?: string;
   initialResource?: string;
   teamNames?: Record<string, string>;
@@ -63,6 +72,8 @@ export const ResourcePoolsView: React.FC<Props> = ({
   clusters,
   registries,
   initialTab = 'usage',
+  initialRepoTab = 'registries',
+  teams = [],
   initialSpaceId = '',
   initialResource = '',
   teamNames,
@@ -74,6 +85,79 @@ export const ResourcePoolsView: React.FC<Props> = ({
   const { t, lang } = useI18n();
   const zh = lang === 'zh';
   const [tab, setTab] = useState<PoolTab>(initialTab);
+  const [repoSubTab, setRepoSubTab] = useState<'registries' | 'source'>(initialRepoTab);
+  const [sourceRepos, setSourceRepos] = useState<SourceRepository[]>([]);
+  const [sourceRepoState, setSourceRepoState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [sourceRepoErr, setSourceRepoErr] = useState('');
+  const [sourceTeamFilter, setSourceTeamFilter] = useState('');
+  const [showAddSourceRepo, setShowAddSourceRepo] = useState(false);
+  const [sourceForm, setSourceForm] = useState({ name: '', teamId: '', url: '', branch: '' });
+  const [sourceFormErr, setSourceFormErr] = useState('');
+  const [savingSource, setSavingSource] = useState(false);
+  const [copiedRepoId, setCopiedRepoId] = useState('');
+  const sourceSeqRef = useRef(0);
+
+  useEffect(() => {
+    setRepoSubTab(initialRepoTab);
+  }, [initialRepoTab]);
+
+  const loadSourceRepos = async (teamIdFilter: string) => {
+    const seq = ++sourceSeqRef.current;
+    setSourceRepoState('loading');
+    setSourceRepoErr('');
+    try {
+      const res = await api.listSourceRepositories(teamIdFilter || undefined);
+      if (seq !== sourceSeqRef.current) return;
+      setSourceRepos(res.items || []);
+      setSourceRepoState('ready');
+    } catch (err: any) {
+      if (seq !== sourceSeqRef.current) return;
+      setSourceRepos([]);
+      setSourceRepoErr(err?.message || (zh ? '暂时无法读取源码仓库列表。' : 'Could not load source repositories.'));
+      setSourceRepoState('error');
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'registries' || repoSubTab !== 'source') return;
+    void loadSourceRepos(sourceTeamFilter);
+  }, [tab, repoSubTab, sourceTeamFilter]);
+
+  const handleAddSourceRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validationErr = validateSourceRepoPresetInput(sourceForm, zh);
+    if (validationErr) {
+      setSourceFormErr(validationErr);
+      return;
+    }
+    setSavingSource(true);
+    setSourceFormErr('');
+    try {
+      await api.createSourceRepository({
+        name: sourceForm.name.trim(),
+        teamId: sourceForm.teamId.trim(),
+        url: sourceForm.url.trim(),
+        branch: sourceForm.branch.trim() || undefined,
+      });
+      setShowAddSourceRepo(false);
+      setSourceForm({ name: '', teamId: sourceTeamFilter || teams[0]?.id || '', url: '', branch: '' });
+      await loadSourceRepos(sourceTeamFilter);
+    } catch (err: any) {
+      setSourceFormErr(err?.message || (zh ? '登记源码仓库失败。' : 'Failed to register source repository.'));
+    } finally {
+      setSavingSource(false);
+    }
+  };
+
+  const switchRepoSubTab = (next: 'registries' | 'source') => {
+    setRepoSubTab(next);
+    if (tab === 'registries') {
+      const targetHash = next === 'source' ? '#/pools/registries?section=source' : '#/pools/registries';
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
+    }
+  };
   const [spaceId, setSpaceId] = useState(initialSpaceId);
   const [resource, setResource] = useState(initialResource);
   const [managedOnly, setManagedOnly] = useState(true);
@@ -132,10 +216,15 @@ export const ResourcePoolsView: React.FC<Props> = ({
 
   const handleAddRegistry = async (e: React.FormEvent) => {
     e.preventDefault();
+    const urlErr = validateRegistryUrlInput(regForm.url, zh, { insecure: regForm.insecure });
+    if (urlErr) {
+      setErrMsg(urlErr);
+      return;
+    }
     setSaving(true);
     setErrMsg('');
     try {
-      await api.createRegistry(regForm);
+      await api.createRegistry({ ...regForm, url: regForm.url.trim() });
       setShowAddRegistry(false);
       setRegForm({
         name: '',
@@ -226,21 +315,36 @@ export const ResourcePoolsView: React.FC<Props> = ({
           </h1>
           <div className="flex flex-wrap items-center gap-2">
             {tab === 'registries' ? (
-              <>
-                {activeCluster && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))}
-                    className="kb-btn-secondary"
-                  >
-                    {zh ? '部署内置 Zot' : 'Install built-in Zot'}
+              repoSubTab === 'registries' ? (
+                <>
+                  {activeCluster && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))}
+                      className="kb-btn-secondary"
+                    >
+                      {zh ? '内置试用（Zot）' : 'Built-in trial (Zot)'}
+                    </button>
+                  )}
+                  <button onClick={() => { setErrMsg(''); setShowAddRegistry(true); }} className="kb-btn-primary">
+                    <Plus className="w-4 h-4" />
+                    {t.clusters.addRegistry}
                   </button>
-                )}
-                <button onClick={() => { setErrMsg(''); setShowAddRegistry(true); }} className="kb-btn-primary">
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSourceFormErr('');
+                    setSourceForm({ name: '', teamId: sourceTeamFilter || teams[0]?.id || '', url: '', branch: '' });
+                    setShowAddSourceRepo(true);
+                  }}
+                  className="kb-btn-primary"
+                >
                   <Plus className="w-4 h-4" />
-                  {t.clusters.addRegistry}
+                  {zh ? '登记源码仓库' : 'Add Source Repo'}
                 </button>
-              </>
+              )
             ) : showLedger && (
               <button onClick={() => setReload(n => n + 1)} disabled={loading || !poolClusterId} className="kb-btn-secondary">
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -540,13 +644,215 @@ export const ResourcePoolsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Container registries */}
+      {/* Repository Connections: Container Registries & Source Repositories */}
       {tab === 'registries' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="kb-section-tabs" role="tablist" aria-label={t.nav.registries}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={repoSubTab === 'registries'}
+                aria-pressed={repoSubTab === 'registries'}
+                onClick={() => switchRepoSubTab('registries')}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Container className="w-3.5 h-3.5 shrink-0" />
+                <span>{zh ? `镜像仓库 (${registries.length})` : `Container Registries (${registries.length})`}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={repoSubTab === 'source'}
+                aria-pressed={repoSubTab === 'source'}
+                onClick={() => switchRepoSubTab('source')}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {zh
+                    ? `源码仓库${sourceRepoState === 'ready' ? ` (${sourceRepos.length})` : ''}`
+                    : `Source Repositories${sourceRepoState === 'ready' ? ` (${sourceRepos.length})` : ''}`}
+                </span>
+              </button>
+            </div>
+            {repoSubTab === 'source' && teams.length > 0 && (
+              <div className="flex items-center gap-2 text-xs">
+                <select
+                  aria-label={zh ? '按团队筛选源码仓库' : 'Filter source repositories by team'}
+                  value={sourceTeamFilter}
+                  onChange={(e) => setSourceTeamFilter(e.target.value)}
+                  className="kb-input !py-1.5 !text-xs w-auto min-w-[140px]"
+                >
+                  <option value="">{zh ? '全部团队' : 'All teams'}</option>
+                  {teams.map((tm) => (
+                    <option key={tm.id} value={tm.id}>
+                      {teamNames?.[tm.id] || tm.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void loadSourceRepos(sourceTeamFilter)}
+                  disabled={sourceRepoState === 'loading'}
+                  className="kb-btn-secondary !py-1.5 !px-2.5 !text-xs"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${sourceRepoState === 'loading' ? 'animate-spin' : ''}`} />
+                  {t.common.refresh}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {repoSubTab === 'source' ? (
+            <div className="space-y-4">
+              <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span>
+                    {zh
+                      ? '登记后团队可直接选用。仅保存无凭据 HTTPS 链接与默认分支，不托管代码、不授予权限；移除登记不影响现有项目。'
+                      : 'Teams can pick registered repositories directly. Stores credential-free HTTPS URLs and default branches only; removing an entry does not affect existing projects.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('spaces')}
+                  className="kb-text-link text-xs shrink-0"
+                >
+                  {zh ? '前往项目空间 →' : 'Go to Project Spaces →'}
+                </button>
+              </div>
+
+              {sourceRepoState === 'error' ? (
+                <div role="alert" className="kb-card p-6 text-center space-y-3 border-amber-200 dark:border-amber-500/30">
+                  <div className="text-xs text-amber-800 dark:text-amber-200">{sourceRepoErr}</div>
+                  <button
+                    type="button"
+                    onClick={() => void loadSourceRepos(sourceTeamFilter)}
+                    className="kb-btn-secondary text-xs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {zh ? '重试加载' : 'Retry'}
+                  </button>
+                </div>
+              ) : sourceRepoState === 'loading' && sourceRepos.length === 0 ? (
+                <div className="kb-card p-8 text-center text-xs text-slate-400">{t.common.loading}</div>
+              ) : sourceRepos.length === 0 ? (
+                <div className="kb-card p-10 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
+                    <GitBranch className="w-6 h-6" />
+                  </div>
+                  <div className="text-base font-semibold text-slate-900 dark:text-white">
+                    {zh ? '尚未登记源码仓库' : 'No source repositories registered'}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto">
+                    {zh
+                      ? '登记后团队可直接选用，也可在创建或编辑项目时手填或跳过。'
+                      : 'Register team HTTPS Git URLs so members can pick them directly, or enter/skip manually.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceFormErr('');
+                      setSourceForm({ name: '', teamId: sourceTeamFilter || teams[0]?.id || '', url: '', branch: '' });
+                      setShowAddSourceRepo(true);
+                    }}
+                    className="kb-btn-primary"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {zh ? '登记源码仓库' : 'Add Source Repo'}
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {sourceRepos.map((sr) => (
+                    <SpotlightCard key={sr.id} className="p-4">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />
+                              <h3 className="font-semibold text-sm text-slate-900 dark:text-white truncate">{sr.name}</h3>
+                              <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                                {teamNames?.[sr.teamId] || sr.teamId}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 min-w-0">
+                              <span
+                                title={sr.url}
+                                className="text-xs kb-mono text-indigo-600 dark:text-indigo-400 truncate block min-w-0"
+                              >
+                                {sr.url}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={zh ? '复制仓库地址' : 'Copy repository URL'}
+                                title={copiedRepoId === sr.id ? t.common.copied : (zh ? '复制完整地址' : 'Copy full URL')}
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(sr.url).then(() => {
+                                    setCopiedRepoId(sr.id);
+                                    window.setTimeout(() => setCopiedRepoId((cur) => (cur === sr.id ? '' : cur)), 1600);
+                                  }).catch(() => {});
+                                }}
+                                className="p-0.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer shrink-0"
+                              >
+                                {copiedRepoId === sr.id ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={t.common.delete}
+                            onClick={async () => {
+                              const ok = confirm(
+                                zh
+                                  ? `移除源码仓库「${sr.name}」？移除登记不影响现有项目。`
+                                  : `Remove source repository "${sr.name}"? Removing this entry does not affect existing projects.`
+                              );
+                              if (!ok) return;
+                              try {
+                                await api.deleteSourceRepository(sr.id);
+                                await loadSourceRepos(sourceTeamFilter);
+                              } catch (err: any) {
+                                setSourceRepoErr(err?.message || (zh ? '移除失败' : 'Delete failed'));
+                                setSourceRepoState('error');
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 text-[10px] kb-mono">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                            {zh ? `默认分支: ${sr.branch || '未指定'}` : `branch: ${sr.branch || 'none'}`}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            HTTPS
+                          </span>
+                        </div>
+                      </div>
+                    </SpotlightCard>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
           {registries.length > 0 && (
-            <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex items-center gap-2.5">
-              <Container className="w-4 h-4 text-indigo-500 shrink-0" />
-              <span>{t.clusters.regDesc}</span>
+            <div className="kb-card p-3.5 text-xs text-slate-600 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Container className="w-4 h-4 text-indigo-500 shrink-0" />
+                <span>{t.clusters.regDesc}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('spaces')}
+                className="kb-text-link text-xs shrink-0"
+              >
+                {zh ? '前往项目空间绑定 →' : 'Bind in Project Spaces →'}
+              </button>
             </div>
           )}
 
@@ -559,9 +865,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
                 {zh ? '尚未接入镜像仓库' : 'No container registries connected'}
               </div>
               <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-lg mx-auto leading-relaxed">
-                {zh
-                  ? '接入镜像仓库后，项目空间会自动注入拉取凭据（imagePullSecret），供集群内 Kaniko 源码构建推仓与工作负载拉取镜像使用。'
-                  : 'Connected registries automatically provision imagePullSecrets into bound project spaces for Kaniko builds and workloads.'}
+                {t.clusters.regDesc}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
                 {['Harbor', zh ? '阿里云 ACR' : 'Aliyun ACR', 'Docker Hub / GHCR', zh ? '集群内置 Zot' : 'Built-in Zot'].map((tag) => (
@@ -581,10 +885,22 @@ export const ResourcePoolsView: React.FC<Props> = ({
                     onClick={() => onNavigate('clusters/components?cluster=' + encodeURIComponent(activeCluster.id))}
                     className="kb-btn-secondary"
                   >
-                    {zh ? '一键部署集群内置仓库（Zot）' : 'Install built-in Zot registry'}
+                    {zh ? '内置试用（Zot）' : 'Built-in trial (Zot)'}
                   </button>
                 )}
               </div>
+              {(() => {
+                const zotNotice = getLocalRegistryNotice(activeCluster?.arch, zh);
+                return (
+                  <div className="max-w-lg mx-auto rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/80 dark:bg-zinc-950/60 p-3 text-left text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300 space-y-1">
+                    <p>{zotNotice.summary}</p>
+                    <p>{zotNotice.constraints}</p>
+                    <p className={zotNotice.installBlocked ? 'font-medium text-rose-700 dark:text-rose-300' : 'text-slate-500 dark:text-zinc-400'}>
+                      {zotNotice.archNote}
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -642,6 +958,87 @@ export const ResourcePoolsView: React.FC<Props> = ({
               ))}
             </div>
           )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Add Source Repository Preset Modal */}
+      {showAddSourceRepo && (
+        <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form onSubmit={handleAddSourceRepo} className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-white/15 w-full max-w-lg p-5 space-y-3.5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                {zh ? '登记团队源码仓库' : 'Register Team Source Repository'}
+              </h3>
+              <button aria-label={t.common.close} type="button" onClick={() => setShowAddSourceRepo(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              {zh
+                ? '登记后团队可直接选用。仅保存无凭据 HTTPS 链接与默认分支，不托管代码、不授予权限；移除登记不影响现有项目。'
+                : 'Teams can pick registered repositories directly. Stores credential-free HTTPS URLs and default branches only; removing an entry does not affect existing projects.'}
+            </p>
+            {sourceFormErr && (
+              <div role="alert" className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-xl p-2.5">
+                {sourceFormErr}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="kb-label">{zh ? '仓库名称' : 'Repository Name'}</label>
+                <input
+                  required
+                  value={sourceForm.name}
+                  onChange={(e) => setSourceForm({ ...sourceForm, name: e.target.value })}
+                  className="kb-input"
+                  placeholder={zh ? '例如：订单服务后端' : 'e.g. orders-api'}
+                />
+              </div>
+              <div>
+                <label className="kb-label">{zh ? '所属团队' : 'Team'}</label>
+                <select
+                  required
+                  value={sourceForm.teamId}
+                  onChange={(e) => setSourceForm({ ...sourceForm, teamId: e.target.value })}
+                  className="kb-input"
+                >
+                  <option value="">{zh ? '选择团队' : 'Select team'}</option>
+                  {teams.map((tm) => (
+                    <option key={tm.id} value={tm.id}>
+                      {teamNames?.[tm.id] || tm.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="kb-label">{zh ? 'HTTPS Git 地址（勿含凭据）' : 'HTTPS Git URL (no credentials)'}</label>
+                <input
+                  required
+                  value={sourceForm.url}
+                  onChange={(e) => setSourceForm({ ...sourceForm, url: e.target.value })}
+                  className="kb-input kb-mono"
+                  placeholder="https://github.com/org/repo.git"
+                />
+              </div>
+              <div>
+                <label className="kb-label">{zh ? '默认分支（选填）' : 'Default Branch (optional)'}</label>
+                <input
+                  value={sourceForm.branch}
+                  onChange={(e) => setSourceForm({ ...sourceForm, branch: e.target.value })}
+                  className="kb-input kb-mono"
+                  placeholder="main"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowAddSourceRepo(false)} className="kb-btn-secondary">{t.common.cancel}</button>
+              <button type="submit" disabled={savingSource} className="kb-btn-primary">{t.common.create}</button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -695,7 +1092,7 @@ export const ResourcePoolsView: React.FC<Props> = ({
             <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={regForm.isDefault} onChange={(e) => setRegForm({ ...regForm, isDefault: e.target.checked })} />
-                {zh ? '设为新空间的默认镜像仓库' : 'Set as default registry'}
+                {zh ? '设为新建空间默认预选（可手动改选或跳过）' : 'Preselect for new spaces (can override or skip)'}
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={regForm.insecure} onChange={(e) => setRegForm({ ...regForm, insecure: e.target.checked })} />

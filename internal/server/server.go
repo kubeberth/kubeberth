@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -243,6 +244,11 @@ func (s *Server) setupRoutes() {
 			authed.Get("/registries", s.handleListRegistries)
 			authed.Post("/registries", s.handleCreateRegistry)
 			authed.Delete("/registries/{id}", s.handleDeleteRegistry)
+
+			// Reusable Source Repositories Catalog (optional prefill, zero Git hosting/auth)
+			authed.Get("/source-repositories", s.handleListSourceRepositories)
+			authed.Post("/source-repositories", s.handleCreateSourceRepository)
+			authed.Delete("/source-repositories/{id}", s.handleDeleteSourceRepository)
 
 			// Project Spaces (项目空间)
 			authed.Get("/spaces", s.handleListSpaces)
@@ -587,6 +593,21 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "default" {
 		writeErr(w, http.StatusBadRequest, "default team cannot be deleted")
+		return
+	}
+	releaseLock, err := store.LockResourceOperations(r.Context(), s.store, sourceRepositoriesLockScope)
+	if err != nil {
+		writeOperationLockErr(w, err)
+		return
+	}
+	defer releaseLock()
+	presetCount, err := s.teamSourceRepositoryCount(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to check team source repositories")
+		return
+	}
+	if presetCount > 0 {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("cannot delete team: still referenced by %d source repository preset(s); remove those presets first", presetCount))
 		return
 	}
 	if err := s.store.DeleteTeam(r.Context(), id); err != nil {
@@ -1210,6 +1231,11 @@ func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request) {
 // --- Clusters ---
 
 func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
+	}
 	items, err := s.store.ListClusters(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1217,6 +1243,56 @@ func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
 	}
 	if items == nil {
 		items = []*store.Cluster{}
+	}
+	if isTeamLead(me) {
+		type leadPoolConfig struct {
+			GatewayPlugin          string `json:"gatewayPlugin"`
+			RouteProvider          string `json:"routeProvider"`
+			GatewayHTTPPort        int    `json:"gatewayHttpPort"`
+			BaseDomain             string `json:"baseDomain"`
+			DefaultContainerCPU    string `json:"defaultContainerCpu"`
+			DefaultContainerMemory string `json:"defaultContainerMemory"`
+		}
+		type leadClusterView struct {
+			ID                  string         `json:"id"`
+			Name                string         `json:"name"`
+			Env                 string         `json:"env"`
+			Description         string         `json:"description"`
+			K8sVersion          string         `json:"k8sVersion"`
+			Arch                string         `json:"arch"`
+			DefaultStorageClass string         `json:"defaultStorageClass"`
+			HasMetricsServer    bool           `json:"hasMetricsServer"`
+			PoolConfig          leadPoolConfig `json:"poolConfig"`
+			Status              string         `json:"status"`
+			CreatedAt           time.Time      `json:"createdAt"`
+			UpdatedAt           time.Time      `json:"updatedAt"`
+		}
+		views := make([]leadClusterView, 0, len(items))
+		for _, c := range items {
+			views = append(views, leadClusterView{
+				ID:                  c.ID,
+				Name:                c.Name,
+				Env:                 c.Env,
+				Description:         c.Description,
+				K8sVersion:          c.K8sVersion,
+				Arch:                c.Arch,
+				DefaultStorageClass: c.DefaultStorageClass,
+				HasMetricsServer:    c.HasMetricsServer,
+				PoolConfig: leadPoolConfig{
+					GatewayPlugin:          c.PoolConfig.GatewayPlugin,
+					RouteProvider:          c.PoolConfig.RouteProvider,
+					GatewayHTTPPort:        c.PoolConfig.GatewayHTTPPort,
+					BaseDomain:             c.PoolConfig.BaseDomain,
+					DefaultContainerCPU:    c.PoolConfig.DefaultContainerCPU,
+					DefaultContainerMemory: c.PoolConfig.DefaultContainerMemory,
+				},
+				Status:    c.Status,
+				CreatedAt: c.CreatedAt,
+				UpdatedAt: c.UpdatedAt,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": views})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -1298,6 +1374,10 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshCluster(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
@@ -1350,6 +1430,10 @@ func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListClusterNamespaces(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
@@ -1507,7 +1591,7 @@ func (s *Server) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reasons = []string{"unknown"}
 		}
-		views = append(views, spaceView{sp, reasons})
+		views = append(views, spaceView{sanitizeSpaceForAPI(sp), reasons})
 	}
 	if canSQLPage {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1545,6 +1629,7 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		Environment       string                  `json:"environment"`
 		AutoSleepSchedule string                  `json:"autoSleepSchedule"`
 		SourceRef         string                  `json:"sourceRef"`
+		SourceBranch      string                  `json:"sourceBranch"`
 		Annotations       map[string]string       `json:"annotations"`
 		CreateNamespace   *bool                   `json:"createNamespace"`
 	}
@@ -1603,19 +1688,45 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().UTC().Add(time.Duration(req.TTLDays) * 24 * time.Hour)
 		ttlExp = &t
 	}
+	req.RegistryID = strings.TrimSpace(req.RegistryID)
 	regURL := strings.TrimSpace(req.RegistryURL)
 	regUser := req.RegistryUsername
 	regPass := req.RegistryPassword
+
+	sourceRef, err := store.ValidateSourceRef(req.SourceRef)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sourceBranch, err := store.ValidateSourceBranch(req.SourceBranch)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sourceRef == "" && sourceBranch != "" {
+		writeErr(w, http.StatusBadRequest, "sourceBranch requires sourceRef")
+		return
+	}
+
 	if req.RegistryID != "" {
-		if regObj, err := s.store.GetRegistry(r.Context(), req.RegistryID); err == nil {
-			regURL = strings.TrimRight(regObj.URL, "/")
-			if regObj.NamespacePrefix != "" {
-				regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
-			}
-			if regUser == "" {
-				regUser = regObj.Username
-				regPass = regObj.Password
-			}
+		releaseRegLock, err := s.lockRegistries(r.Context())
+		if err != nil {
+			writeOperationLockErr(w, err)
+			return
+		}
+		defer releaseRegLock()
+		regObj, status, msg := s.requireExistingRegistry(r.Context(), req.RegistryID)
+		if status != 0 {
+			writeErr(w, status, msg)
+			return
+		}
+		regURL = strings.TrimRight(regObj.URL, "/")
+		if regObj.NamespacePrefix != "" {
+			regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
+		}
+		if regUser == "" {
+			regUser = regObj.Username
+			regPass = regObj.Password
 		}
 	}
 
@@ -1636,7 +1747,8 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 		Environment:       strings.ToLower(strings.TrimSpace(req.Environment)),
 		AutoSleepSchedule: strings.TrimSpace(req.AutoSleepSchedule),
 		TTLExpiresAt:      ttlExp,
-		SourceRef:         strings.TrimSpace(req.SourceRef),
+		SourceRef:         sourceRef,
+		SourceBranch:      sourceBranch,
 		Annotations:       req.Annotations,
 		OwnerMemberID:     me.UserID,
 		OwnerUsername:     me.Username,
@@ -1685,7 +1797,7 @@ func (s *Server) handleCreateSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, sp)
+	writeJSON(w, http.StatusCreated, sanitizeSpaceForAPI(sp))
 }
 
 func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
@@ -1712,6 +1824,7 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		Environment       *string                  `json:"environment"`
 		AutoSleepSchedule *string                  `json:"autoSleepSchedule"`
 		SourceRef         *string                  `json:"sourceRef"`
+		SourceBranch      *string                  `json:"sourceBranch"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -1730,33 +1843,60 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 	if req.TeamID != "" {
 		sp.TeamID = req.TeamID
 	}
+	nextReqRegistryURL := strings.TrimSpace(req.RegistryURL)
 	if req.RegistryID != nil {
-		sp.RegistryID = *req.RegistryID
-		if *req.RegistryID != "" {
-			if regObj, err := s.store.GetRegistry(r.Context(), *req.RegistryID); err == nil {
-				u := strings.TrimRight(regObj.URL, "/")
-				if regObj.NamespacePrefix != "" {
-					u += "/" + strings.Trim(regObj.NamespacePrefix, "/")
-				}
-				sp.RegistryURL = u
-				if regObj.Username != "" && regObj.Password != "" {
-					if c, err := s.store.GetCluster(r.Context(), sp.ClusterID); err == nil {
-						sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), c, sp.Namespace, u, regObj.Username, regObj.Password)
-						if err != nil {
-							writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync registry pull secret failed: %v", err))
-							return
-						}
-						sp.RegistrySecret = sn
-					}
-				}
+		nextRegistryID := strings.TrimSpace(*req.RegistryID)
+		if nextRegistryID != "" {
+			releaseRegLock, err := s.lockRegistries(r.Context())
+			if err != nil {
+				writeOperationLockErr(w, err)
+				return
 			}
-		} else if strings.TrimSpace(req.RegistryURL) == "" {
-			sp.RegistryURL = ""
+			defer releaseRegLock()
+			regObj, status, msg := s.requireExistingRegistry(r.Context(), nextRegistryID)
+			if status != 0 {
+				writeErr(w, status, msg)
+				return
+			}
+			u := strings.TrimRight(regObj.URL, "/")
+			if regObj.NamespacePrefix != "" {
+				u += "/" + strings.Trim(regObj.NamespacePrefix, "/")
+			}
+			if nextReqRegistryURL != "" && strings.TrimRight(nextReqRegistryURL, "/") != strings.TrimRight(u, "/") {
+				writeErr(w, http.StatusBadRequest, "registryUrl does not match the selected registryId; omit registryUrl or clear registryId")
+				return
+			}
+			nextSecret := ""
+			if regObj.Username != "" && regObj.Password != "" {
+				c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
+				if err != nil {
+					writeErr(w, http.StatusBadGateway, "space cluster unavailable")
+					return
+				}
+				sn, err := s.k8sMgr.EnsureRegistryPullSecret(r.Context(), c, sp.Namespace, u, regObj.Username, regObj.Password)
+				if err != nil {
+					writeErr(w, http.StatusBadGateway, fmt.Sprintf("sync registry pull secret failed: %v", err))
+					return
+				}
+				nextSecret = sn
+			}
+			sp.RegistryID = nextRegistryID
+			sp.RegistryURL = u
+			sp.RegistrySecret = nextSecret
+		} else {
+			sp.RegistryID = ""
+			sp.RegistrySecret = ""
+			if nextReqRegistryURL != "" {
+				sp.RegistryURL = nextReqRegistryURL
+			} else {
+				sp.RegistryURL = ""
+			}
+		}
+	} else if nextReqRegistryURL != "" {
+		if strings.TrimRight(nextReqRegistryURL, "/") != strings.TrimRight(sp.RegistryURL, "/") {
 			sp.RegistrySecret = ""
 		}
-	}
-	if req.RegistryURL != "" {
-		sp.RegistryURL = strings.TrimSpace(req.RegistryURL)
+		sp.RegistryURL = nextReqRegistryURL
 	}
 	if req.TTLDays != nil {
 		if *req.TTLDays > 0 {
@@ -1799,8 +1939,30 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.SourceRef != nil {
-		sp.SourceRef = strings.TrimSpace(*req.SourceRef)
+	if req.SourceRef != nil || req.SourceBranch != nil {
+		if req.SourceRef != nil {
+			cleanRef, err := store.ValidateSourceRef(*req.SourceRef)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			sp.SourceRef = cleanRef
+			if cleanRef == "" && req.SourceBranch == nil {
+				sp.SourceBranch = ""
+			}
+		}
+		if req.SourceBranch != nil {
+			cleanBranch, err := store.ValidateSourceBranch(*req.SourceBranch)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			sp.SourceBranch = cleanBranch
+		}
+		if sp.SourceRef == "" && sp.SourceBranch != "" {
+			writeErr(w, http.StatusBadRequest, "sourceBranch requires sourceRef")
+			return
+		}
 	}
 	if req.AutoSleepSchedule != nil {
 		sched := strings.TrimSpace(*req.AutoSleepSchedule)
@@ -1835,7 +1997,23 @@ func (s *Server) handleUpdateSpace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sp)
+	writeJSON(w, http.StatusOK, sanitizeSpaceForAPI(sp))
+}
+
+// sanitizeSpaceForAPI returns a shallow copy of sp whose sourceRef/sourceBranch
+// are cleared if they fail non-sensitive validation, without mutating stored data.
+func sanitizeSpaceForAPI(sp *store.Space) *store.Space {
+	if sp == nil {
+		return nil
+	}
+	safeRef, safeBranch := store.SafeSourceRepoForDisplay(sp.SourceRef, sp.SourceBranch)
+	if safeRef == sp.SourceRef && safeBranch == sp.SourceBranch {
+		return sp
+	}
+	cp := *sp
+	cp.SourceRef = safeRef
+	cp.SourceBranch = safeBranch
+	return &cp
 }
 
 func (s *Server) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
@@ -1907,6 +2085,8 @@ func (s *Server) handleSpaceTopology(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
+	summaryMode := r.URL.Query().Get("summary") == "1" || strings.EqualFold(r.URL.Query().Get("summary"), "true")
+	clusterID := strings.TrimSpace(r.URL.Query().Get("clusterId"))
 	lp := parseListPage(r, maxOptionalPageLimit)
 	memberID := r.URL.Query().Get("memberId")
 	spaceID := r.URL.Query().Get("spaceId")
@@ -1916,7 +2096,7 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	)
 	if !isAdminOrOps(me) {
 		memberID = me.UserID
-		if lp.active && lp.query == "" {
+		if !summaryMode && lp.active && lp.query == "" {
 			pageItems, total, pageErr := s.store.ListKubeconfigTokensPage(r.Context(), memberID, spaceID, lp.limit, lp.offset)
 			if pageErr != nil {
 				writeErr(w, http.StatusInternalServerError, pageErr.Error())
@@ -1935,11 +2115,15 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	} else if isTeamLead(me) {
 		managed := me.ManagedTeamIDs()
 		if len(managed) == 0 {
+			if summaryMode {
+				writeJSON(w, http.StatusOK, buildTokenSummary(nil, clusterID, time.Now().UTC()))
+				return
+			}
 			writeListResponse(w, []*store.KubeconfigToken{}, lp)
 			return
 		}
 		items, err = s.store.ListKubeconfigTokensByTeamIDs(r.Context(), managed, memberID, spaceID)
-	} else if lp.active && lp.query == "" {
+	} else if !summaryMode && lp.active && lp.query == "" {
 		pageItems, total, pageErr := s.store.ListKubeconfigTokensPage(r.Context(), memberID, spaceID, lp.limit, lp.offset)
 		if pageErr != nil {
 			writeErr(w, http.StatusInternalServerError, pageErr.Error())
@@ -1969,6 +2153,10 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		items = scoped
 	}
+	if summaryMode {
+		writeJSON(w, http.StatusOK, buildTokenSummary(items, clusterID, time.Now().UTC()))
+		return
+	}
 	if lp.query != "" {
 		matched := make([]*store.KubeconfigToken, 0, len(items))
 		for _, tk := range items {
@@ -1982,6 +2170,107 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 		items = []*store.KubeconfigToken{}
 	}
 	writeListResponse(w, items, lp)
+}
+
+type tokenSpaceSummary struct {
+	SpaceID      string `json:"spaceId"`
+	TeamID       string `json:"teamId,omitempty"`
+	ClusterID    string `json:"clusterId,omitempty"`
+	Total        int    `json:"total"`
+	Active       int    `json:"active"`
+	ExpiringSoon int    `json:"expiringSoon"`
+}
+
+type tokenExpiringSample struct {
+	SpaceID   string `json:"spaceId,omitempty"`
+	TeamID    string `json:"teamId,omitempty"`
+	Name      string `json:"name,omitempty"`
+	SpaceName string `json:"spaceName,omitempty"`
+	Username  string `json:"username,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+type tokenSummaryResponse struct {
+	Summary         bool                  `json:"summary"`
+	Total           int                   `json:"total"`
+	Active          int                   `json:"active"`
+	ExpiringSoon    int                   `json:"expiringSoon"`
+	ExpiringDays    int                   `json:"expiringDays"`
+	Spaces          []tokenSpaceSummary   `json:"spaces"`
+	ExpiringSamples []tokenExpiringSample `json:"expiringSamples"`
+	ExpiringTeamIDs []string              `json:"expiringTeamIds"`
+	GeneratedAt     time.Time             `json:"generatedAt"`
+}
+
+func buildTokenSummary(items []*store.KubeconfigToken, clusterID string, now time.Time) tokenSummaryResponse {
+	const expiringDays = 7
+	const maxSamples = 10
+	soonCutoff := now.Add(expiringDays * 24 * time.Hour)
+	bySpace := make(map[string]*tokenSpaceSummary)
+	spaceOrder := make([]string, 0)
+	expiringTeamSet := make(map[string]struct{})
+	samples := make([]tokenExpiringSample, 0, maxSamples)
+
+	resp := tokenSummaryResponse{
+		Summary:         true,
+		ExpiringDays:    expiringDays,
+		Spaces:          make([]tokenSpaceSummary, 0),
+		ExpiringSamples: make([]tokenExpiringSample, 0),
+		ExpiringTeamIDs: make([]string, 0),
+		GeneratedAt:     now,
+	}
+	for _, tk := range items {
+		if tk == nil {
+			continue
+		}
+		if clusterID != "" && tk.ClusterID != clusterID {
+			continue
+		}
+		resp.Total++
+		key := tk.SpaceID
+		row, ok := bySpace[key]
+		if !ok {
+			row = &tokenSpaceSummary{
+				SpaceID:   tk.SpaceID,
+				TeamID:    tk.TeamID,
+				ClusterID: tk.ClusterID,
+			}
+			bySpace[key] = row
+			spaceOrder = append(spaceOrder, key)
+		}
+		row.Total++
+		if !tk.Revoked && !tk.ExpiredAt(now) {
+			resp.Active++
+			row.Active++
+			if tk.ExpiresAt != nil && !tk.ExpiresAt.After(soonCutoff) {
+				resp.ExpiringSoon++
+				row.ExpiringSoon++
+				if tk.TeamID != "" {
+					expiringTeamSet[tk.TeamID] = struct{}{}
+				}
+				if len(samples) < maxSamples {
+					samples = append(samples, tokenExpiringSample{
+						SpaceID:   tk.SpaceID,
+						TeamID:    tk.TeamID,
+						Name:      tk.Name,
+						SpaceName: tk.SpaceName,
+						Username:  tk.Username,
+						ExpiresAt: tk.ExpiresAt.UTC().Format(time.RFC3339),
+					})
+				}
+			}
+		}
+	}
+	sort.Strings(spaceOrder)
+	for _, key := range spaceOrder {
+		resp.Spaces = append(resp.Spaces, *bySpace[key])
+	}
+	resp.ExpiringSamples = samples
+	for tid := range expiringTeamSet {
+		resp.ExpiringTeamIDs = append(resp.ExpiringTeamIDs, tid)
+	}
+	sort.Strings(resp.ExpiringTeamIDs)
+	return resp
 }
 
 func (s *Server) handleIssueToken(w http.ResponseWriter, r *http.Request) {
@@ -2265,6 +2554,11 @@ func (s *Server) resolveFuzzyAuditUsernames(ctx context.Context, teamID, rawQuer
 // --- Plugins (KBPlugin CRDs) ---
 
 func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
+	}
 	items, err := s.store.ListPlugins(r.Context(), r.URL.Query().Get("type"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -2272,6 +2566,43 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 	if items == nil {
 		items = []*store.Plugin{}
+	}
+	if isTeamLead(me) {
+		type leadPluginView struct {
+			ID           string               `json:"id"`
+			Name         string               `json:"name"`
+			DisplayName  string               `json:"displayName"`
+			Type         string               `json:"type"`
+			DisplayTier  string               `json:"displayTier,omitempty"`
+			GatewayKind  string               `json:"gatewayKind,omitempty"`
+			Description  string               `json:"description"`
+			UISlots      []string             `json:"uiSlots,omitempty"`
+			Capabilities []string             `json:"capabilities,omitempty"`
+			AITools      []store.PluginAITool `json:"aiTools,omitempty"`
+			Enabled      bool                 `json:"enabled"`
+			CreatedAt    time.Time            `json:"createdAt"`
+			UpdatedAt    time.Time            `json:"updatedAt"`
+		}
+		views := make([]leadPluginView, 0, len(items))
+		for _, p := range items {
+			views = append(views, leadPluginView{
+				ID:           p.ID,
+				Name:         p.Name,
+				DisplayName:  p.DisplayName,
+				Type:         p.Type,
+				DisplayTier:  p.DisplayTier,
+				GatewayKind:  p.GatewayKind,
+				Description:  p.Description,
+				UISlots:      p.UISlots,
+				Capabilities: p.Capabilities,
+				AITools:      p.AITools,
+				Enabled:      p.Enabled,
+				CreatedAt:    p.CreatedAt,
+				UpdatedAt:    p.UpdatedAt,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": views})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -2413,7 +2744,22 @@ func (s *Server) handleDeletePlugin(w http.ResponseWriter, r *http.Request) {
 	var cleaned []string
 	if pl != nil && r.URL.Query().Get("cleanupK8s") == "true" {
 		deletePVC := r.URL.Query().Get("deletePvc") == "true"
-		cleaned = s.cleanupPluginK8sResources(r.Context(), pl, deletePVC)
+		if pl.Name == "local-registry" {
+			releaseRegLock, err := s.lockRegistries(r.Context())
+			if err != nil {
+				writeOperationLockErr(w, err)
+				return
+			}
+			defer releaseRegLock()
+			plan, status, msg := s.planLocalRegistryCleanup(r.Context(), pl)
+			if status != 0 {
+				writeErr(w, status, msg)
+				return
+			}
+			cleaned = s.cleanupPluginK8sResources(r.Context(), pl, deletePVC, plan.ownedDeleteIDs)
+		} else {
+			cleaned = s.cleanupPluginK8sResources(r.Context(), pl, deletePVC, nil)
+		}
 	}
 	if err := s.store.DeletePlugin(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "plugin not found")

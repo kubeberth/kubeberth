@@ -94,3 +94,32 @@ func TestInitClusterGeneratedService(t *testing.T) {
 		}
 	}
 }
+
+func TestInitClusterDefaultSkipsGatewaySteps(t *testing.T) {
+	output, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = writer
+	done := make(chan string, 1)
+	go func() { data, _ := io.ReadAll(output); done <- string(data) }()
+	cmd := newInitClusterCmd()
+	cmd.SetArgs([]string{"--dry-run", "--install-systemd"})
+	err = cmd.Execute()
+	writer.Close()
+	os.Stdout = previous
+	text := <-done
+	output.Close()
+	if err != nil {
+		t.Fatalf("init-cluster default dry-run failed: %v", err)
+	}
+	for _, forbidden := range []string{"Check/reuse Gateway API CRDs", "Install Envoy Gateway controller", "Register Envoy GatewayClass"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("default init-cluster must not include gateway step %q:\n%s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "kubeberth.service") {
+		t.Fatalf("expected systemd console step in default init-cluster plan:\n%s", text)
+	}
+}

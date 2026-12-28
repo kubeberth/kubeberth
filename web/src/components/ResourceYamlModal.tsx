@@ -88,7 +88,34 @@ function buildHPAYAML(ns: string, f: HPAFormState): string {
   return lines.join('\n') + '\n';
 }
 
-const CREATE_TEMPLATES: { kind: string; zhLabel: string; enLabel: string }[] = [
+export function isUnsupportedIngressKind(kind?: string): boolean {
+  const k = (kind || '').trim().toLowerCase();
+  return k === 'ingress' || k === 'ingressclass';
+}
+
+/**
+ * Detects top-level `kind: Ingress` or `kind: IngressClass` in single- or multi-document YAML.
+ * Ignores comments and indented fields such as NetworkPolicy `policyTypes: - Ingress` / `ingress:`.
+ */
+export function detectUnsupportedIngressInYaml(yamlText: string): 'Ingress' | 'IngressClass' | null {
+  if (!yamlText) return null;
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const m = /^kind\s*:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))/.exec(rawLine);
+    if (!m) continue;
+    const rawKind = (m[1] || m[2] || m[3] || '').trim().toLowerCase();
+    if (rawKind === 'ingressclass') return 'IngressClass';
+    if (rawKind === 'ingress') return 'Ingress';
+  }
+  return null;
+}
+
+export function unsupportedIngressErrorMessage(kind: 'Ingress' | 'IngressClass', zh: boolean): string {
+  return zh
+    ? `平台不支持 ${kind} 资源，禁止通过 YAML 创建或编辑。请前往「网络与访问」或通过平台访问申请使用 Gateway API（HTTPRoute）配置对外路由。`
+    : `${kind} is not supported and cannot be created or edited via YAML. Use Network & Access or platform route requests with Gateway API (HTTPRoute) instead.`;
+}
+
+export const CREATE_TEMPLATES: { kind: string; zhLabel: string; enLabel: string }[] = [
   { kind: 'Deployment', zhLabel: 'Deployment · 应用', enLabel: 'Deployment' },
   { kind: 'StatefulSet', zhLabel: 'StatefulSet · 有状态', enLabel: 'StatefulSet' },
   { kind: 'HorizontalPodAutoscaler', zhLabel: 'HPA · 弹性伸缩', enLabel: 'HPA' },
@@ -96,7 +123,6 @@ const CREATE_TEMPLATES: { kind: string; zhLabel: string; enLabel: string }[] = [
   { kind: 'CronJob', zhLabel: 'CronJob · 定时任务', enLabel: 'CronJob' },
   { kind: 'Job', zhLabel: 'Job · 一次性任务', enLabel: 'Job' },
   { kind: 'Service', zhLabel: 'Service · 内部服务', enLabel: 'Service' },
-  { kind: 'Ingress', zhLabel: 'Ingress · 域名路由', enLabel: 'Ingress' },
   { kind: 'NetworkPolicy', zhLabel: 'NetworkPolicy · 网络策略', enLabel: 'NetworkPolicy' },
   { kind: 'ConfigMap', zhLabel: 'ConfigMap · 配置项', enLabel: 'ConfigMap' },
   { kind: 'ServiceAccount', zhLabel: 'ServiceAccount · 服务账号', enLabel: 'ServiceAccount' },
@@ -316,25 +342,6 @@ spec:
               image: busybox:1.36
               command: ["sh", "-c", "echo done"]
 `;
-    case 'Ingress':
-      return `apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: my-app
-  namespace: ${ns}
-spec:
-  rules:
-    - host: my-app.example.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: my-app
-                port:
-                  number: 80
-`;
     case 'ServiceAccount':
       return `apiVersion: v1
 kind: ServiceAccount
@@ -363,7 +370,7 @@ export const ResourceYamlModal: React.FC<Props> = ({
   const { lang, t } = useI18n();
   const zh = lang === 'zh';
   const firstTarget = workloadTargets[0];
-  const initTpl = defaultTemplate || 'ConfigMap';
+  const initTpl = defaultTemplate && !isUnsupportedIngressKind(defaultTemplate) ? defaultTemplate : 'ConfigMap';
 
   const [loading, setLoading] = useState(mode === 'edit');
   const [saving, setSaving] = useState(false);
@@ -463,13 +470,19 @@ export const ResourceYamlModal: React.FC<Props> = ({
   }, [mode, activeKind, detail, cmCreateName, space.namespace, kvDirty, kvRows, hpaDirty, hpaForm, yamlText]);
 
   const hasChanges = mode === 'create' ? effectiveYaml.trim().length > 0 : effectiveYaml.trim() !== originalYaml.trim();
-  const isReadOnly = mode === 'edit' && Boolean(detail?.readOnly);
+  const isLegacyUnsupportedIngress = mode === 'edit' && isUnsupportedIngressKind(detail?.kind || initialKind);
+  const pastedUnsupportedIngress = useMemo(() => detectUnsupportedIngressInYaml(effectiveYaml), [effectiveYaml]);
+  const unsupportedIngressError = pastedUnsupportedIngress
+    ? unsupportedIngressErrorMessage(pastedUnsupportedIngress, zh)
+    : '';
+  const isReadOnly = (mode === 'edit' && Boolean(detail?.readOnly)) || isLegacyUnsupportedIngress;
   const isSystemProtected =
+    isLegacyUnsupportedIngress ||
     (detail?.kind === 'ConfigMap' && detail?.name === 'kube-root-ca.crt') ||
     (detail?.kind === 'ServiceAccount' && detail?.name === 'default') ||
     (isReadOnly && detail?.kind !== 'Pod');
   const canDelete = mode === 'edit' && Boolean(detail) && !isSystemProtected && (production || !space.frozen);
-  const canSubmit = !loading && !saving && !isReadOnly && hasChanges && (production || !space.frozen);
+  const canSubmit = !loading && !saving && !isReadOnly && !pastedUnsupportedIngress && hasChanges && (production || !space.frozen);
 
   const diffLines = useMemo(
     () => computeLineDiff(mode === 'create' ? '' : originalYaml, effectiveYaml),
@@ -488,6 +501,15 @@ export const ResourceYamlModal: React.FC<Props> = ({
   };
 
   const handleSubmit = async () => {
+    if (isLegacyUnsupportedIngress) {
+      setError(unsupportedIngressErrorMessage((detail?.kind || initialKind) === 'IngressClass' ? 'IngressClass' : 'Ingress', zh));
+      return;
+    }
+    const blockedIngress = detectUnsupportedIngressInYaml(effectiveYaml);
+    if (blockedIngress) {
+      setError(unsupportedIngressErrorMessage(blockedIngress, zh));
+      return;
+    }
     if (!canSubmit) return;
     setError('');
     const finalYaml = effectiveYaml;
@@ -521,7 +543,7 @@ export const ResourceYamlModal: React.FC<Props> = ({
   };
 
   const handleDelete = async () => {
-    if (!detail || !canDelete) return;
+    if (!detail || !canDelete || isLegacyUnsupportedIngress) return;
     setError('');
     if (production) {
       onRequestProdChange({
@@ -664,9 +686,19 @@ export const ResourceYamlModal: React.FC<Props> = ({
                 : 'Managed by space quota governance (read-only). Adjust limits in Space Governance → Guardrails & Quota so team budgets stay enforced.'}
             </div>
           )}
-          {error && (
+          {isLegacyUnsupportedIngress && (
+            <div role="alert" className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                {zh
+                  ? '该存量 Ingress / IngressClass 对象不受平台支持，已锁定为只读（不可编辑或删除）。请通过「网络与访问」或平台访问申请迁移至 Gateway API（HTTPRoute）。'
+                  : 'This legacy Ingress / IngressClass object is unsupported and locked read-only (edit and delete disabled). Migrate to Gateway API (HTTPRoute) via Network & Access or platform route requests.'}
+              </span>
+            </div>
+          )}
+          {(error || (!isLegacyUnsupportedIngress && unsupportedIngressError)) && (
             <div role="alert" className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
-              {error}
+              {error || unsupportedIngressError}
             </div>
           )}
 

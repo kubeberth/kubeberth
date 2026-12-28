@@ -13,6 +13,16 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
+// Bundled Envoy Gateway package metadata. The embedded 0.1.2 tarball packages
+// Envoy Gateway controller v1.10.1 and matched Gateway API v1.6.1 CRDs (including
+// safe-upgrades admission policy/binding). Official compatibility covers up to
+// Gateway API v1.6.1; clusters running v1.7+ are blocked before any write.
+const (
+	BuiltinEnvoyGatewayPackageVersion = "0.1.2"
+	BuiltinEnvoyControllerVersion     = "v1.10.1"
+	BuiltinEnvoyGatewayAPIVersion     = "v1.6.1"
+)
+
 //go:embed builtin/*.tgz
 var builtinFS embed.FS
 

@@ -26,18 +26,19 @@ import {
   api,
   AuditEvent,
   Cluster,
-  KubeconfigToken,
   ProductionWorkload,
   ReleaseTrack,
   ResourceRequest,
   Space,
   Team,
+  TokenSummary,
   UsageMetrics,
   UsageSummary,
 } from '../api';
 import { useI18n } from '../i18n';
 import { isProduction, changeLabel } from './ProductionReview';
-import { FirstDeployment, MemberChecklist } from './FirstDeployment';
+import { FirstDeployment, MemberChecklist, OnboardContinuationCard } from './FirstDeployment';
+import { GatewayHealthState, gatewayStateLabel, toLegacyGatewayChecks } from './onboardState';
 import { resourceLabels, shortLabel, verbLabels } from './auditLabels';
 import {
   auditOutcome,
@@ -49,8 +50,6 @@ import {
   formatAudit24hWindow,
   formatCpuMilli,
   formatMemBytes,
-  grantActive,
-  isTokenExpiringSoon,
   pendingForScope,
   Reminder,
   shortTime,
@@ -70,6 +69,7 @@ interface Props {
   memberNames?: Record<string, string>;
   admin: boolean;
   currentTeamId?: string;
+  currentUserKey?: string;
   loading?: boolean;
   dataError: boolean;
   onGuide: () => void;
@@ -437,7 +437,7 @@ function ClustersHealthTable({
   clusters: Cluster[];
   spaces: Space[];
   usage?: UsageSummary | null;
-  gateways: Record<string, 'missing' | 'unavailable' | 'ok'>;
+  gateways: Record<string, GatewayHealthState>;
   zh: boolean;
 }) {
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -449,17 +449,14 @@ function ClustersHealthTable({
     const c = clusters[0];
     const connected = c.status === 'connected';
     const gwPlugin = c.poolConfig?.gatewayPlugin;
-    const gwCheck = gateways[c.id];
-    const gwWarn = gwCheck === 'missing' || gwCheck === 'unavailable';
+    const gwCheck: GatewayHealthState =
+      !gwPlugin || gwPlugin === 'none' ? 'unconfigured' : gateways[c.id] || 'unknown';
+    const gwWarn = gwCheck === 'crd-only' || gwCheck === 'not-ready' || gwCheck === 'unknown';
     if (connected && !gwWarn) {
       const cSpaces = spaces.filter((s) => s.clusterId === c.id);
       const gwGood = gwCheck === 'ok';
-      const gwLabel =
-        !gwPlugin || gwPlugin === 'none'
-          ? text('网关未配置', 'Gateway not configured')
-          : gwGood
-            ? `${gwPlugin} · ${text('就绪', 'Ready')}`
-            : gwPlugin;
+      const gwInfo = gatewayStateLabel(gwCheck, zh);
+      const gwLabel = gwCheck === 'unconfigured' ? gwInfo.label : `${gwPlugin} · ${gwInfo.label}`;
       return (
         <section className="kb-card px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 flex-wrap min-w-0">
@@ -575,20 +572,13 @@ function ClustersHealthTable({
               const cSpaces = spaces.filter((s) => s.clusterId === c.id);
               const cu = usageByCluster.get(c.id);
               const gwPlugin = c.poolConfig?.gatewayPlugin;
-              const gwCheck = gateways[c.id];
+              const gwCheck: GatewayHealthState =
+                !gwPlugin || gwPlugin === 'none' ? 'unconfigured' : gateways[c.id] || 'unknown';
               const connected = c.status === 'connected';
-              const gwLabel =
-                !gwPlugin || gwPlugin === 'none'
-                  ? text('未配置', 'Not configured')
-                  : gwCheck === 'ok'
-                    ? `${gwPlugin} · ${text('就绪', 'Ready')}`
-                    : gwCheck === 'missing'
-                      ? `${gwPlugin} · ${text('缺少实例', 'Missing')}`
-                      : gwCheck === 'unavailable'
-                        ? `${gwPlugin} · ${text('待核对', 'Check')}`
-                        : `${gwPlugin}`;
+              const gwInfo = gatewayStateLabel(gwCheck, zh);
+              const gwLabel = gwCheck === 'unconfigured' ? gwInfo.label : `${gwPlugin} · ${gwInfo.label}`;
               const gwGood = gwCheck === 'ok';
-              const gwWarn = gwCheck === 'missing' || gwCheck === 'unavailable';
+              const gwWarn = gwCheck === 'crd-only' || gwCheck === 'not-ready' || gwCheck === 'unknown';
               return (
                 <tr key={c.id} className="h-[44px] hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
                   <td className="py-2 pl-4 pr-3 whitespace-nowrap font-semibold text-slate-900 dark:text-white">
@@ -799,7 +789,7 @@ function SpacesAndBudgetSection({
   spaces,
   teams,
   tracks,
-  tokens,
+  tokenSummary,
   usage,
   live,
   aiKitSummaries,
@@ -812,7 +802,7 @@ function SpacesAndBudgetSection({
   spaces: Space[];
   teams: Team[];
   tracks: ReleaseTrack[];
-  tokens?: KubeconfigToken[] | null;
+  tokenSummary?: TokenSummary | null;
   usage?: UsageSummary | null;
   live: Record<string, ProductionWorkload[] | null | undefined>;
   aiKitSummaries?: Record<string, AIKitSummary> | null;
@@ -823,18 +813,16 @@ function SpacesAndBudgetSection({
   const [viewMode, setViewMode] = useState<'spaces' | 'teams'>(admin ? 'teams' : 'spaces');
   const [filter, setFilter] = useState<'all' | 'dev' | 'prod'>('all');
   const text = (cn: string, en: string) => (zh ? cn : en);
-  const now = Date.now();
-
   const activeBySpace = new Map<string, number>();
   const activeByTeam = new Map<string, number>();
   const spaceTeamMap = new Map(spaces.map((s) => [s.id, s.teamId]));
   const teamsById = new Map(teams.map((tm) => [tm.id, teamDisplayName(tm.name, tm.id, zh)]));
   const usageByTeam = new Map((usage?.teams || []).map((t) => [t.teamId, t.usage]));
-  for (const tk of tokens || []) {
-    if (grantActive(tk, now) && tk.spaceId) {
-      activeBySpace.set(tk.spaceId, (activeBySpace.get(tk.spaceId) || 0) + 1);
-      const tid = spaceTeamMap.get(tk.spaceId);
-      if (tid) activeByTeam.set(tid, (activeByTeam.get(tid) || 0) + 1);
+  for (const row of tokenSummary?.spaces || []) {
+    if (row.active > 0 && row.spaceId) {
+      activeBySpace.set(row.spaceId, (activeBySpace.get(row.spaceId) || 0) + row.active);
+      const tid = spaceTeamMap.get(row.spaceId);
+      if (tid) activeByTeam.set(tid, (activeByTeam.get(tid) || 0) + row.active);
     }
   }
 
@@ -1080,9 +1068,9 @@ function SpacesAndBudgetSection({
                       <span>{renderSpaceHealth(sp)}</span>
                       <span>·</span>
                       <span>
-                        {tokens === undefined
+                        {tokenSummary === undefined
                           ? '…'
-                          : tokens === null
+                          : tokenSummary === null
                             ? text('授权未获取', 'Grants N/A')
                             : text(`AI 授权 ${grantCount}`, `${grantCount} AI`)}
                       </span>
@@ -1195,9 +1183,9 @@ function SpacesAndBudgetSection({
                         {formatUsagePair(spUsage, Boolean(usage?.hasLiveMetrics), zh)}
                       </td>
                       <td className="py-2 px-3 whitespace-nowrap">
-                        {tokens === undefined ? (
+                        {tokenSummary === undefined ? (
                           <span className="text-slate-400 dark:text-zinc-500 kb-mono">…</span>
-                        ) : tokens === null ? (
+                        ) : tokenSummary === null ? (
                           <span className="text-amber-600 dark:text-amber-400 text-[11px]">{text('读取失败', 'Unavailable')}</span>
                         ) : onGoIssuePack && !prod ? (
                           <button
@@ -1315,7 +1303,7 @@ function SpacesAndBudgetSection({
                         )}
                         <span>·</span>
                         <a href={`#/teams/aikit?team=${encodeURIComponent(tm.id)}`} className="text-indigo-600 dark:text-indigo-400 hover:underline">
-                          {tokens === undefined ? '…' : tokens === null ? kitSummary.label : `${tmGrants} AI · ${kitSummary.label}`}
+                          {tokenSummary === undefined ? '…' : tokenSummary === null ? kitSummary.label : `${tmGrants} AI · ${kitSummary.label}`}
                         </a>
                       </div>
                     </div>
@@ -1388,9 +1376,9 @@ function SpacesAndBudgetSection({
                           </td>
                           <td className="py-2 px-3 whitespace-nowrap kb-mono text-slate-600 dark:text-zinc-300">
                             <span>
-                              {tokens === undefined
+                              {tokenSummary === undefined
                                 ? '…'
-                                : tokens === null
+                                : tokenSummary === null
                                   ? text('授权读取失败', 'Grants N/A')
                                   : `${tmGrants} ${text('份', 'grants')}`}
                             </span>
@@ -1837,6 +1825,7 @@ export function OverviewView({
   memberNames,
   admin,
   currentTeamId,
+  currentUserKey,
   loading = false,
   onGuide,
   onGoIssuePack,
@@ -1864,32 +1853,44 @@ export function OverviewView({
 
   const tracks = tracksForScope(data.tracks || [], scoped, Boolean(selectedClusterId));
   const pending = pendingForScope(pendingRequests, selectedClusterId);
-  const issues = buildReminders(production, tracks, data.live, selected, data.gateways, zh, admin, data.serviceReports);
+  const issues = buildReminders(
+    production,
+    tracks,
+    data.live,
+    selected,
+    toLegacyGatewayChecks(data.gateways),
+    zh,
+    admin,
+    data.serviceReports
+  );
 
   const scopedSpaceIds = new Set(scoped.map((s) => s.id));
-  const now = Date.now();
-  const scopedAllTokens =
-    data.tokens == null
+  const scopedTokenRows =
+    data.tokenSummary == null
       ? null
-      : data.tokens.filter((tk) => !selectedClusterId || scopedSpaceIds.has(tk.spaceId));
-  const scopedActiveTokens =
-    scopedAllTokens === null
-      ? null
-      : scopedAllTokens.filter((tk) => grantActive(tk, now));
-  const activeTokenCount = scopedActiveTokens === null ? null : scopedActiveTokens.length;
-  const expiringSoonTokens = (scopedActiveTokens || []).filter((tk) => isTokenExpiringSoon(tk, now, 7));
+      : (data.tokenSummary.spaces || []).filter((row) => !selectedClusterId || scopedSpaceIds.has(row.spaceId));
+  const totalTokenCount =
+    scopedTokenRows === null ? null : scopedTokenRows.reduce((sum, row) => sum + (row.total || 0), 0);
+  const activeTokenCount =
+    scopedTokenRows === null ? null : scopedTokenRows.reduce((sum, row) => sum + (row.active || 0), 0);
+  const expiringSoonCount =
+    scopedTokenRows === null ? 0 : scopedTokenRows.reduce((sum, row) => sum + (row.expiringSoon || 0), 0);
+  const expiringSamples =
+    data.tokenSummary == null
+      ? []
+      : (data.tokenSummary.expiringSamples || []).filter((tk) => !selectedClusterId || (tk.spaceId && scopedSpaceIds.has(tk.spaceId)));
 
   // Add expiring-token & high-budget team warnings cleanly into the unified action list
   const extraReminders: Reminder[] = [];
-  if (expiringSoonTokens.length > 0) {
+  if (expiringSoonCount > 0) {
     extraReminders.push({
       key: 'tokens-expiring-soon',
       tone: 'attention',
       heading: text(
-        `${expiringSoonTokens.length} 个 AI 接入凭据将在 7 天内过期`,
-        `${expiringSoonTokens.length} AI access grant(s) expire within 7 days`
+        `${expiringSoonCount} 个 AI 接入凭据将在 7 天内过期`,
+        `${expiringSoonCount} AI access grant(s) expire within 7 days`
       ),
-      context: expiringSoonTokens
+      context: expiringSamples
         .slice(0, 2)
         .map((tk) => tk.name || tk.spaceName || tk.username)
         .filter(Boolean)
@@ -1972,8 +1973,9 @@ export function OverviewView({
     if (tid) requestTeamLookup.set(r.id, tid);
   }
   const expiringTokenTeamIds = new Set(
-    expiringSoonTokens
-      .map((tk) => (tk.spaceId ? spaceTeamLookup.get(tk.spaceId) : undefined))
+    (scopedTokenRows || [])
+      .filter((row) => (row.expiringSoon || 0) > 0)
+      .map((row) => (row.spaceId ? spaceTeamLookup.get(row.spaceId) : row.teamId))
       .filter((tid): tid is string => Boolean(tid))
   );
 
@@ -2027,7 +2029,7 @@ export function OverviewView({
   // Cluster summary (admin)
   const connectedClusters = selected.filter((c) => c.status === 'connected').length;
   const gwValues = Object.values(data.gateways);
-  const gwDegraded = gwValues.filter((v) => v === 'missing' || v === 'unavailable').length;
+  const gwDegraded = gwValues.filter((v) => v === 'crd-only' || v === 'not-ready' || v === 'unknown').length;
   const gwReadyCount = gwValues.filter((v) => v === 'ok').length;
   const firstK8sVer = selected.find((c) => c.k8sVersion)?.k8sVersion || '';
 
@@ -2071,7 +2073,7 @@ export function OverviewView({
     data.audit === null ||
     data.audit24hDenied === null ||
     data.usage === null ||
-    data.tokens === null;
+    data.tokenSummary === null;
   const initialChecking = data.busy && !data.updated;
 
   const adminTodoSummary =
@@ -2135,6 +2137,10 @@ export function OverviewView({
               zh={zh}
               admin={admin}
               teams={teams}
+              spaces={scoped}
+              tokenSummary={data.tokenSummary}
+              registries={data.registries}
+              gatewayStates={data.gateways}
               onGuide={onGuide}
               templates={data.templates}
             />
@@ -2242,11 +2248,11 @@ export function OverviewView({
               <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 truncate">
                 {audit24hWindow.state === 'error' || audit24hWindow.state === 'empty'
                   ? audit24hWindow.subtitle
-                  : data.tokens === undefined
+                  : data.tokenSummary === undefined
                     ? `${audit24hWindow.subtitle} · …`
-                    : data.tokens === null
+                    : data.tokenSummary === null
                       ? text('AI 授权读取失败', 'AI grants unavailable')
-                      : scopedAllTokens && scopedAllTokens.length === 0
+                      : totalTokenCount === 0
                         ? text('尚未签发 AI 授权', 'No AI grants issued')
                         : text(`${activeTokenCount} 份生效 AI 授权`, `${activeTokenCount} active AI grants`)}
               </div>
@@ -2324,6 +2330,20 @@ export function OverviewView({
             focusSignal={actionFocusSignal}
           />
 
+          <OnboardContinuationCard
+            zh={zh}
+            admin={true}
+            clusters={selected}
+            teams={teams}
+            spaces={scoped}
+            tokenSummary={data.tokenSummary}
+            registries={data.registries}
+            gatewayStates={data.gateways}
+            userScope={currentUserKey || ''}
+            selectedClusterId={selectedClusterId || 'all'}
+            isExistingEnv={scoped.length > 1 || tracks.length > 0 || (activeTokenCount !== null && activeTokenCount > 0)}
+          />
+
           <ReleaseTracksSection tracks={tracks} canApproveProd={true} zh={zh} />
 
           <SpacesAndBudgetSection
@@ -2332,7 +2352,7 @@ export function OverviewView({
             spaces={scoped}
             teams={teams}
             tracks={tracks}
-            tokens={data.tokens}
+            tokenSummary={data.tokenSummary}
             usage={data.usage}
             live={data.live}
             aiKitSummaries={aiKitSummaries}
@@ -2405,14 +2425,18 @@ export function OverviewView({
             const leadTeamSpaces = myTeam ? scoped.filter((s) => s.teamId === myTeam.id) : scoped;
             const leadKitSummary = formatAIKitSummary(aiKitSummaries, myTeam?.id, zh);
             const leadSpaceIds = new Set(leadTeamSpaces.map((s) => s.id));
-            const leadAllTokens =
-              scopedAllTokens === null
+            const leadTotalTokenCount =
+              scopedTokenRows === null
                 ? null
-                : scopedAllTokens.filter((tk) => tk.spaceId && leadSpaceIds.has(tk.spaceId));
-            const leadTeamTokens =
-              scopedActiveTokens === null
+                : scopedTokenRows
+                    .filter((row) => row.spaceId && leadSpaceIds.has(row.spaceId))
+                    .reduce((sum, row) => sum + (row.total || 0), 0);
+            const leadActiveTokenCount =
+              scopedTokenRows === null
                 ? null
-                : scopedActiveTokens.filter((tk) => tk.spaceId && leadSpaceIds.has(tk.spaceId));
+                : scopedTokenRows
+                    .filter((row) => row.spaceId && leadSpaceIds.has(row.spaceId))
+                    .reduce((sum, row) => sum + (row.active || 0), 0);
             const leadTracks = tracks.filter(
               (tr) => !myTeam || tr.teamId === myTeam.id || leadSpaceIds.has(tr.devSpaceId) || (tr.prodSpaceId && leadSpaceIds.has(tr.prodSpaceId))
             );
@@ -2609,17 +2633,17 @@ export function OverviewView({
                       <Sparkles size={14} className="text-indigo-500 shrink-0" />
                     </div>
                     <div className="mt-1.5 flex items-baseline gap-1.5">
-                      {data.tokens === undefined ? (
+                      {data.tokenSummary === undefined ? (
                         <span className="text-xl font-bold text-slate-400 kb-mono">…</span>
-                      ) : data.tokens === null ? (
+                      ) : data.tokenSummary === null ? (
                         <span className="text-sm font-semibold text-amber-600 dark:text-amber-400">
                           {text('读取失败', 'Unavailable')}
                         </span>
                       ) : (
                         <>
-                          <span className="text-xl font-bold text-slate-900 dark:text-white kb-mono">{leadTeamTokens?.length ?? 0}</span>
+                          <span className="text-xl font-bold text-slate-900 dark:text-white kb-mono">{leadActiveTokenCount ?? 0}</span>
                           <span className="text-xs text-slate-500 dark:text-zinc-400">
-                            {leadAllTokens && leadAllTokens.length === 0 ? text('尚未签发', 'none issued') : text('份生效', 'active')}
+                            {leadTotalTokenCount === 0 ? text('尚未签发', 'none issued') : text('份生效', 'active')}
                           </span>
                         </>
                       )}
@@ -2656,7 +2680,7 @@ export function OverviewView({
                   spaces={leadTeamSpaces}
                   teams={myTeam ? [myTeam] : teams}
                   tracks={leadTracks}
-                  tokens={data.tokens}
+                  tokenSummary={data.tokenSummary}
                   usage={data.usage}
                   live={data.live}
                   memberNames={memberNames}

@@ -278,7 +278,7 @@ func (s *Server) handleStartClusterBootstrap(w http.ResponseWriter, r *http.Requ
 	if req.ChinaMirror != nil {
 		chinaMirror = *req.ChinaMirror
 	}
-	withEnvoy := true
+	withEnvoy := false
 	if req.WithEnvoyGateway != nil {
 		withEnvoy = *req.WithEnvoyGateway
 	}
@@ -435,22 +435,21 @@ func (s *Server) runClusterBootstrapJob(job *BootstrapJob, sshHost string, sshPo
 		return
 	}
 
-	// Step 3: Install Gateway API v1.2.1 Experimental CRDs
-	job.setStep("Step 3/5: Checking existing Gateway API CRDs before installation")
-	gwScript, _ := clusterBootstrapManifestScripts(sources)
-	if _, err := runCmd(gwScript); err != nil {
-		finish("failed", fmt.Sprintf("Gateway API CRDs install failed: %v", err))
-		return
-	}
-
-	// Step 4: Install Envoy Gateway controller & GatewayClass eg
+	// Step 3 & 4: Only inspect/install Gateway API CRDs & Envoy Gateway when explicitly requested.
 	if withEnvoy {
-		job.setStep("Step 4/5: Installing Envoy Gateway v1.2.6 & registering GatewayClass eg")
-		_, egScript := clusterBootstrapManifestScripts(sources)
+		job.setStep("Step 3/5: Checking existing Gateway API CRDs before installation")
+		gwScript, egScript := clusterBootstrapManifestScripts(sources)
+		if _, err := runCmd(gwScript); err != nil {
+			finish("failed", fmt.Sprintf("Gateway API CRDs install failed: %v", err))
+			return
+		}
+		job.setStep("Step 4/5: Installing Envoy Gateway v1.10.1 & registering GatewayClass eg")
 		if _, err := runCmd(egScript); err != nil {
 			finish("failed", fmt.Sprintf("Envoy Gateway install failed: %v", err))
 			return
 		}
+	} else {
+		job.setStep("Step 3-4/5: Skipping optional Gateway API / Envoy Gateway installation (not selected)")
 	}
 
 	// Step 5: Read kubeconfig and auto-connect cluster into KubeBerth
@@ -664,13 +663,26 @@ func (s *Server) handleCreateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "autoSleepSchedule must be in HH:MM 24-hour format (e.g. 22:00)")
 		return
 	}
+	registryID := strings.TrimSpace(req.RegistryID)
+	if registryID != "" {
+		releaseRegLock, err := s.lockRegistries(r.Context())
+		if err != nil {
+			writeOperationLockErr(w, err)
+			return
+		}
+		defer releaseRegLock()
+		if _, status, msg := s.requireExistingRegistry(r.Context(), registryID); status != 0 {
+			writeErr(w, status, msg)
+			return
+		}
+	}
 	tpl := &store.SpaceTemplate{
 		ID:                 "tpl-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
 		Name:               req.Name,
 		Description:        strings.TrimSpace(req.Description),
 		ClusterID:          req.ClusterID,
 		TeamID:             strings.TrimSpace(req.TeamID),
-		RegistryID:         strings.TrimSpace(req.RegistryID),
+		RegistryID:         registryID,
 		Quota:              req.Quota,
 		Guardrails:         guardrails,
 		TTLDays:            req.TTLDays,
@@ -774,11 +786,25 @@ func (s *Server) handleUpdateSpaceTemplate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	registryID := strings.TrimSpace(req.RegistryID)
+	if registryID != "" {
+		releaseRegLock, err := s.lockRegistries(r.Context())
+		if err != nil {
+			writeOperationLockErr(w, err)
+			return
+		}
+		defer releaseRegLock()
+		if _, status, msg := s.requireExistingRegistry(r.Context(), registryID); status != 0 {
+			writeErr(w, status, msg)
+			return
+		}
+	}
+
 	tpl.Name = req.Name
 	tpl.Description = strings.TrimSpace(req.Description)
 	tpl.ClusterID = strings.TrimSpace(req.ClusterID)
 	tpl.TeamID = nextTeamID
-	tpl.RegistryID = strings.TrimSpace(req.RegistryID)
+	tpl.RegistryID = registryID
 	tpl.Quota = req.Quota
 	tpl.Guardrails = guardrails
 	tpl.TTLDays = req.TTLDays
@@ -1938,15 +1964,25 @@ func (s *Server) handlePortalVendSpace(w http.ResponseWriter, r *http.Request) {
 		ttlExp = &t
 	}
 
+	tplRegistryID := strings.TrimSpace(tpl.RegistryID)
 	regURL := ""
 	var regObj *store.RegistryConfig
-	if tpl.RegistryID != "" {
-		if rObj, err := s.store.GetRegistry(r.Context(), tpl.RegistryID); err == nil {
-			regObj = rObj
-			regURL = strings.TrimRight(regObj.URL, "/")
-			if regObj.NamespacePrefix != "" {
-				regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
-			}
+	if tplRegistryID != "" {
+		releaseRegLock, err := s.lockRegistries(r.Context())
+		if err != nil {
+			writeOperationLockErr(w, err)
+			return
+		}
+		defer releaseRegLock()
+		rObj, status, msg := s.requireExistingRegistry(r.Context(), tplRegistryID)
+		if status != 0 {
+			writeErr(w, status, msg)
+			return
+		}
+		regObj = rObj
+		regURL = strings.TrimRight(regObj.URL, "/")
+		if regObj.NamespacePrefix != "" {
+			regURL += "/" + strings.Trim(regObj.NamespacePrefix, "/")
 		}
 	}
 

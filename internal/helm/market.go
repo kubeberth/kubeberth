@@ -343,6 +343,9 @@ func (s *marketSummary) inspectFile(content string) error {
 			return errors.New("invalid rendered Kubernetes resource")
 		}
 		kind, key := obj.GetKind(), obj.GetKind()+"/"+obj.GetName()
+		if isProhibitedIngressKind(kind) {
+			return errors.New("Kubernetes Ingress and IngressClass management is disabled platform-wide; use Gateway API HTTPRoute/TCPRoute instead")
+		}
 		if marketClusterKind(kind) || strings.HasSuffix(kind, "List") {
 			return errors.New("cluster-scoped resources and lists are unsupported in space charts")
 		}

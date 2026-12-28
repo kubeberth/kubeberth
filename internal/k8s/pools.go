@@ -13,23 +13,30 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 )
 
 type GatewayAdapterStatus struct {
-	ID             string   `json:"id"` // gateway-api | envoy-gateway | kong | istio | traefik
-	Name           string   `json:"name"`
-	Category       string   `json:"category"` // gateway-api
-	SupportsHTTP   bool     `json:"supportsHttp"`
-	SupportsTCP    bool     `json:"supportsTcp"`
-	HTTPRouteReady bool     `json:"httpRouteReady"` // gateway.networking.k8s.io/v1 HTTPRoute CRD present
-	TCPRouteReady  bool     `json:"tcpRouteReady"`  // gateway.networking.k8s.io/v1alpha2 TCPRoute CRD present
-	Detected       bool     `json:"detected"`
-	Active         bool     `json:"active"`
-	DetectedDetail string   `json:"detectedDetail,omitempty"`
-	GatewayClasses []string `json:"gatewayClasses,omitempty"`
-	Gateways       []string `json:"gateways,omitempty"`
+	ID              string   `json:"id"` // gateway-api | envoy-gateway | kong | istio | traefik
+	Name            string   `json:"name"`
+	Category        string   `json:"category"` // gateway-api
+	SupportsHTTP    bool     `json:"supportsHttp"`
+	SupportsTCP     bool     `json:"supportsTcp"`
+	HTTPRouteReady  bool     `json:"httpRouteReady"` // gateway.networking.k8s.io/v1 HTTPRoute CRD present
+	TCPRouteReady   bool     `json:"tcpRouteReady"`  // gateway.networking.k8s.io/v1alpha2 TCPRoute CRD present
+	Detected        bool     `json:"detected"`
+	APIDetected     bool     `json:"apiDetected"`
+	ControllerReady bool     `json:"controllerReady"`
+	EntrypointReady bool     `json:"entrypointReady"`
+	Active          bool     `json:"active"`
+	DetectedDetail  string   `json:"detectedDetail,omitempty"`
+	GatewayClasses  []string `json:"gatewayClasses,omitempty"`
+	AcceptedClasses []string `json:"acceptedClasses,omitempty"`
+	Gateways        []string `json:"gateways,omitempty"`
+	ReadyGateways   []string `json:"readyGateways,omitempty"`
 }
 
 type StaticPVInfo struct {
@@ -424,75 +431,194 @@ func (m *Manager) ListClusterRouteLedger(ctx context.Context, c *store.Cluster, 
 }
 
 // DetectClusterGateways strictly probes Kubernetes Gateway API CRDs (separately checking
-// HTTPRoute v1 GA vs TCPRoute v1alpha2 Experimental), GatewayClasses, and Gateways.
+// HTTPRoute v1 GA vs TCPRoute v1alpha2 Experimental), GatewayClasses, and Gateways,
+// clearly distinguishing API presence from an Accepted controller and usable Gateway entrypoints.
 func (m *Manager) DetectClusterGateways(ctx context.Context, c *store.Cluster) ([]GatewayAdapterStatus, []string, []string, error) {
 	cc, err := m.GetClient(c)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	var dyn dynamic.Interface
+	if cc.RestConfig != nil {
+		if d, err := dynamic.NewForConfig(cc.RestConfig); err == nil {
+			dyn = d
+		}
+	}
+	return detectGatewaysWithClients(ctx, cc.Clientset.Discovery(), dyn, c.PoolConfig.GatewayPlugin)
+}
 
+var gvrCustomResourceDefinitions = schema.GroupVersionResource{
+	Group:    "apiextensions.k8s.io",
+	Version:  "v1",
+	Resource: "customresourcedefinitions",
+}
+
+// DetectGatewayAPIVersion reads the installed Gateway API CRD bundle-version annotation
+// with a single bounded read-only LIST call. Returns "" if absent, unreadable, mixed, or
+// invalid — never infers version from HTTPRoute apiVersion and never contacts external networks.
+func (m *Manager) DetectGatewayAPIVersion(ctx context.Context, c *store.Cluster) string {
+	cc, err := m.GetClient(c)
+	if err != nil || cc == nil || cc.RestConfig == nil {
+		return ""
+	}
+	dyn, err := dynamic.NewForConfig(cc.RestConfig)
+	if err != nil {
+		return ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return detectGatewayAPIVersionWithDynamic(probeCtx, dyn)
+}
+
+func detectGatewayAPIVersionWithDynamic(ctx context.Context, dyn dynamic.Interface) string {
+	if dyn == nil {
+		return ""
+	}
+	list, err := dyn.Resource(gvrCustomResourceDefinitions).List(ctx, metav1.ListOptions{})
+	if err != nil || list == nil {
+		return ""
+	}
+	var seen string
+	for _, crd := range list.Items {
+		group, _, _ := extractNestedString(crd.Object, "spec", "group")
+		if group != "gateway.networking.k8s.io" {
+			continue
+		}
+		ann := crd.GetAnnotations()
+		ver := strings.TrimSpace(ann["gateway.networking.k8s.io/bundle-version"])
+		if ver == "" {
+			// Mixed/missing annotation: do not guess.
+			return ""
+		}
+		if seen == "" {
+			seen = ver
+		} else if seen != ver {
+			// Mixed bundle versions across Gateway API CRDs: report unconfirmed.
+			return ""
+		}
+	}
+	return seen
+}
+
+func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInterface, dyn dynamic.Interface, active string) ([]GatewayAdapterStatus, []string, []string, error) {
 	var hasHTTPRoute, hasTCPRoute, hasEnvoyCRD, hasKongCRD, hasIstioCRD, hasTraefikCRD bool
 
-	if resList, err := cc.Clientset.Discovery().ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1"); err == nil {
-		for _, r := range resList.APIResources {
-			if r.Name == "httproutes" {
-				hasHTTPRoute = true
+	if disc != nil {
+		if resList, err := disc.ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1"); err == nil && resList != nil {
+			for _, r := range resList.APIResources {
+				if r.Name == "httproutes" {
+					hasHTTPRoute = true
+				}
 			}
 		}
-	}
-	if resList, err := cc.Clientset.Discovery().ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1alpha2"); err == nil {
-		for _, r := range resList.APIResources {
-			if r.Name == "tcproutes" {
-				hasTCPRoute = true
+		if resList, err := disc.ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1alpha2"); err == nil && resList != nil {
+			for _, r := range resList.APIResources {
+				if r.Name == "tcproutes" {
+					hasTCPRoute = true
+				}
 			}
 		}
-	}
-	if groups, err := cc.Clientset.Discovery().ServerGroups(); err == nil {
-		for _, g := range groups.Groups {
-			switch g.Name {
-			case "gateway.envoyproxy.io":
-				hasEnvoyCRD = true
-			case "configuration.konghq.com":
-				hasKongCRD = true
-			case "networking.istio.io":
-				hasIstioCRD = true
-			case "traefik.io", "traefik.containo.us":
-				hasTraefikCRD = true
+		if groups, err := disc.ServerGroups(); err == nil && groups != nil {
+			for _, g := range groups.Groups {
+				switch g.Name {
+				case "gateway.envoyproxy.io":
+					hasEnvoyCRD = true
+				case "configuration.konghq.com":
+					hasKongCRD = true
+				case "networking.istio.io":
+					hasIstioCRD = true
+				case "traefik.io", "traefik.containo.us":
+					hasTraefikCRD = true
+				}
 			}
 		}
 	}
 
 	var allClasses, allGateways []string
-	var acceptedClasses []string
+	var acceptedClasses, readyGateways []string
 	var envoyClasses, kongClasses, istioClasses, traefikClasses []string
-	if hasHTTPRoute {
-		if dyn, err := dynamic.NewForConfig(cc.RestConfig); err == nil {
-			if gcs, err := dyn.Resource(provider.GVRGatewayClass).List(ctx, metav1.ListOptions{}); err == nil {
-				for _, gc := range gcs.Items {
-					name := gc.GetName()
-					allClasses = append(allClasses, name)
-					if isGatewayClassAccepted(gc.Object) {
-						acceptedClasses = append(acceptedClasses, name)
+	var envoyAccepted, kongAccepted, istioAccepted, traefikAccepted []string
+	var envoyGateways, kongGateways, istioGateways, traefikGateways []string
+	var envoyReadyGWs, kongReadyGWs, istioReadyGWs, traefikReadyGWs []string
+
+	classProvider := map[string]string{}
+	acceptedClassSet := map[string]bool{}
+	var genericControllers []string
+	if hasHTTPRoute && dyn != nil {
+		if gcs, err := dyn.Resource(provider.GVRGatewayClass).List(ctx, metav1.ListOptions{}); err == nil && gcs != nil {
+			for _, gc := range gcs.Items {
+				name := gc.GetName()
+				allClasses = append(allClasses, name)
+				accepted := isGatewayClassAccepted(gc.Object)
+				if accepted {
+					acceptedClasses = append(acceptedClasses, name)
+					acceptedClassSet[name] = true
+				}
+				ctrlName, _, _ := extractNestedString(gc.Object, "spec", "controllerName")
+				lowCtrl := strings.ToLower(strings.TrimSpace(ctrlName))
+				switch {
+				case strings.Contains(lowCtrl, "gateway.envoyproxy.io"):
+					classProvider[name] = "envoy-gateway"
+					envoyClasses = append(envoyClasses, name)
+					if accepted {
+						envoyAccepted = append(envoyAccepted, name)
 					}
-					ctrlName, _, _ := extractNestedString(gc.Object, "spec", "controllerName")
-					low := strings.ToLower(name + " " + ctrlName)
-					if strings.Contains(low, "envoy") {
-						envoyClasses = append(envoyClasses, name)
+				case strings.Contains(lowCtrl, "konghq.com"):
+					classProvider[name] = "kong"
+					kongClasses = append(kongClasses, name)
+					if accepted {
+						kongAccepted = append(kongAccepted, name)
 					}
-					if strings.Contains(low, "kong") {
-						kongClasses = append(kongClasses, name)
+				case strings.Contains(lowCtrl, "istio.io"):
+					classProvider[name] = "istio"
+					istioClasses = append(istioClasses, name)
+					if accepted {
+						istioAccepted = append(istioAccepted, name)
 					}
-					if strings.Contains(low, "istio") {
-						istioClasses = append(istioClasses, name)
+				case strings.Contains(lowCtrl, "traefik.io"):
+					classProvider[name] = "traefik"
+					traefikClasses = append(traefikClasses, name)
+					if accepted {
+						traefikAccepted = append(traefikAccepted, name)
 					}
-					if strings.Contains(low, "traefik") || strings.Contains(low, "apisix") {
-						traefikClasses = append(traefikClasses, name)
+				default:
+					// Unrecognized controllers (including APISIX) stay on the generic standard Gateway API adapter.
+					if lowCtrl != "" {
+						genericControllers = append(genericControllers, name+"("+ctrlName+")")
 					}
 				}
 			}
-			if gws, err := dyn.Resource(provider.GVRGateway).Namespace("").List(ctx, metav1.ListOptions{}); err == nil {
-				for _, gw := range gws.Items {
-					allGateways = append(allGateways, gw.GetNamespace()+"/"+gw.GetName())
+		}
+		if gws, err := dyn.Resource(provider.GVRGateway).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{}); err == nil && gws != nil {
+			for _, gw := range gws.Items {
+				ref := gw.GetNamespace() + "/" + gw.GetName()
+				allGateways = append(allGateways, ref)
+				ready := isGatewayEntrypointReady(gw.Object, acceptedClassSet)
+				if ready {
+					readyGateways = append(readyGateways, ref)
+				}
+				clsName, _, _ := extractNestedString(gw.Object, "spec", "gatewayClassName")
+				switch classProvider[clsName] {
+				case "envoy-gateway":
+					envoyGateways = append(envoyGateways, ref)
+					if ready {
+						envoyReadyGWs = append(envoyReadyGWs, ref)
+					}
+				case "kong":
+					kongGateways = append(kongGateways, ref)
+					if ready {
+						kongReadyGWs = append(kongReadyGWs, ref)
+					}
+				case "istio":
+					istioGateways = append(istioGateways, ref)
+					if ready {
+						istioReadyGWs = append(istioReadyGWs, ref)
+					}
+				case "traefik":
+					traefikGateways = append(traefikGateways, ref)
+					if ready {
+						traefikReadyGWs = append(traefikReadyGWs, ref)
+					}
 				}
 			}
 		}
@@ -503,84 +629,233 @@ func (m *Manager) DetectClusterGateways(ctx context.Context, c *store.Cluster) (
 	istioDetected := hasHTTPRoute && (hasIstioCRD || len(istioClasses) > 0)
 	traefikDetected := hasHTTPRoute && (hasTraefikCRD || len(traefikClasses) > 0)
 
-	stdDetail := gatewayCRDDetail(hasHTTPRoute, hasTCPRoute, allClasses)
-	if hasHTTPRoute && len(acceptedClasses) == 0 {
-		if stdDetail != "" {
-			stdDetail += " · "
+	stdBase := gatewayCRDDetail(hasHTTPRoute, hasTCPRoute, allClasses)
+	if len(genericControllers) > 0 {
+		if stdBase != "" {
+			stdBase += " · "
 		}
-		stdDetail += "CRDs installed (no Accepted GatewayClass controller running yet)"
+		stdBase += "Generic Gateway API classes: " + strings.Join(genericControllers, ", ")
 	}
+	stdDetail := gatewayAdapterDetail(stdBase, hasHTTPRoute, len(acceptedClasses) > 0, len(readyGateways) > 0)
 
-	active := c.PoolConfig.GatewayPlugin
 	adapters := []GatewayAdapterStatus{
 		{
-			ID:             "gateway-api",
-			Name:           "Kubernetes Gateway API (Standard)",
-			Category:       "gateway-api",
-			SupportsHTTP:   true,
-			SupportsTCP:    true,
-			HTTPRouteReady: hasHTTPRoute,
-			TCPRouteReady:  hasTCPRoute,
-			Detected:       hasHTTPRoute,
-			Active:         active == "gateway-api",
-			GatewayClasses: allClasses,
-			Gateways:       allGateways,
-			DetectedDetail: stdDetail,
+			ID:              "gateway-api",
+			Name:            "Kubernetes Gateway API (Standard)",
+			Category:        "gateway-api",
+			SupportsHTTP:    true,
+			SupportsTCP:     true,
+			HTTPRouteReady:  hasHTTPRoute,
+			TCPRouteReady:   hasTCPRoute,
+			Detected:        hasHTTPRoute,
+			APIDetected:     hasHTTPRoute,
+			ControllerReady: hasHTTPRoute && len(acceptedClasses) > 0,
+			EntrypointReady: hasHTTPRoute && len(readyGateways) > 0,
+			Active:          active == "gateway-api",
+			GatewayClasses:  allClasses,
+			AcceptedClasses: acceptedClasses,
+			Gateways:        allGateways,
+			ReadyGateways:   readyGateways,
+			DetectedDetail:  stdDetail,
 		},
 		{
-			ID:             "envoy-gateway",
-			Name:           "Envoy Gateway",
-			Category:       "gateway-api",
-			SupportsHTTP:   true,
-			SupportsTCP:    true,
-			HTTPRouteReady: envoyDetected,
-			TCPRouteReady:  envoyDetected && hasTCPRoute,
-			Detected:       envoyDetected,
-			Active:         active == "envoy-gateway",
-			GatewayClasses: envoyClasses,
-			DetectedDetail: boolStr(envoyDetected, "Envoy GatewayClass / CRD detected"),
+			ID:              "envoy-gateway",
+			Name:            "Envoy Gateway",
+			Category:        "gateway-api",
+			SupportsHTTP:    true,
+			SupportsTCP:     true,
+			HTTPRouteReady:  hasHTTPRoute,
+			TCPRouteReady:   hasTCPRoute,
+			Detected:        envoyDetected,
+			APIDetected:     envoyDetected,
+			ControllerReady: envoyDetected && len(envoyAccepted) > 0,
+			EntrypointReady: envoyDetected && len(envoyReadyGWs) > 0,
+			Active:          active == "envoy-gateway",
+			GatewayClasses:  envoyClasses,
+			AcceptedClasses: envoyAccepted,
+			Gateways:        envoyGateways,
+			ReadyGateways:   envoyReadyGWs,
+			DetectedDetail:  gatewayAdapterDetail(boolStr(envoyDetected, "Envoy GatewayClass / CRD detected"), envoyDetected, len(envoyAccepted) > 0, len(envoyReadyGWs) > 0),
 		},
 		{
-			ID:             "kong",
-			Name:           "Kong Gateway (Gateway API)",
-			Category:       "gateway-api",
-			SupportsHTTP:   true,
-			SupportsTCP:    true,
-			HTTPRouteReady: kongDetected,
-			TCPRouteReady:  kongDetected && hasTCPRoute,
-			Detected:       kongDetected,
-			Active:         active == "kong",
-			GatewayClasses: kongClasses,
-			DetectedDetail: boolStr(kongDetected, "Kong GatewayClass / CRD detected"),
+			ID:              "kong",
+			Name:            "Kong Gateway (Gateway API)",
+			Category:        "gateway-api",
+			SupportsHTTP:    true,
+			SupportsTCP:     true,
+			HTTPRouteReady:  hasHTTPRoute,
+			TCPRouteReady:   hasTCPRoute,
+			Detected:        kongDetected,
+			APIDetected:     kongDetected,
+			ControllerReady: kongDetected && len(kongAccepted) > 0,
+			EntrypointReady: kongDetected && len(kongReadyGWs) > 0,
+			Active:          active == "kong",
+			GatewayClasses:  kongClasses,
+			AcceptedClasses: kongAccepted,
+			Gateways:        kongGateways,
+			ReadyGateways:   kongReadyGWs,
+			DetectedDetail:  gatewayAdapterDetail(boolStr(kongDetected, "Kong GatewayClass / CRD detected"), kongDetected, len(kongAccepted) > 0, len(kongReadyGWs) > 0),
 		},
 		{
-			ID:             "istio",
-			Name:           "Istio Gateway (Gateway API)",
-			Category:       "gateway-api",
-			SupportsHTTP:   true,
-			SupportsTCP:    true,
-			HTTPRouteReady: istioDetected,
-			TCPRouteReady:  istioDetected && hasTCPRoute,
-			Detected:       istioDetected,
-			Active:         active == "istio",
-			GatewayClasses: istioClasses,
-			DetectedDetail: boolStr(istioDetected, "Istio GatewayClass / CRD detected"),
+			ID:              "istio",
+			Name:            "Istio Gateway (Gateway API)",
+			Category:        "gateway-api",
+			SupportsHTTP:    true,
+			SupportsTCP:     true,
+			HTTPRouteReady:  hasHTTPRoute,
+			TCPRouteReady:   hasTCPRoute,
+			Detected:        istioDetected,
+			APIDetected:     istioDetected,
+			ControllerReady: istioDetected && len(istioAccepted) > 0,
+			EntrypointReady: istioDetected && len(istioReadyGWs) > 0,
+			Active:          active == "istio",
+			GatewayClasses:  istioClasses,
+			AcceptedClasses: istioAccepted,
+			Gateways:        istioGateways,
+			ReadyGateways:   istioReadyGWs,
+			DetectedDetail:  gatewayAdapterDetail(boolStr(istioDetected, "Istio GatewayClass / CRD detected"), istioDetected, len(istioAccepted) > 0, len(istioReadyGWs) > 0),
 		},
 		{
-			ID:             "traefik",
-			Name:           "Traefik / APISIX (Gateway API)",
-			Category:       "gateway-api",
-			SupportsHTTP:   true,
-			SupportsTCP:    true,
-			HTTPRouteReady: traefikDetected,
-			TCPRouteReady:  traefikDetected && hasTCPRoute,
-			Detected:       traefikDetected,
-			Active:         active == "traefik",
-			GatewayClasses: traefikClasses,
-			DetectedDetail: boolStr(traefikDetected, "Traefik/APISIX GatewayClass detected"),
+			ID:              "traefik",
+			Name:            "Traefik (Gateway API)",
+			Category:        "gateway-api",
+			SupportsHTTP:    true,
+			SupportsTCP:     true,
+			HTTPRouteReady:  hasHTTPRoute,
+			TCPRouteReady:   hasTCPRoute,
+			Detected:        traefikDetected,
+			APIDetected:     traefikDetected,
+			ControllerReady: traefikDetected && len(traefikAccepted) > 0,
+			EntrypointReady: traefikDetected && len(traefikReadyGWs) > 0,
+			Active:          active == "traefik",
+			GatewayClasses:  traefikClasses,
+			AcceptedClasses: traefikAccepted,
+			Gateways:        traefikGateways,
+			ReadyGateways:   traefikReadyGWs,
+			DetectedDetail:  gatewayAdapterDetail(boolStr(traefikDetected, "Traefik GatewayClass / CRD detected"), traefikDetected, len(traefikAccepted) > 0, len(traefikReadyGWs) > 0),
 		},
 	}
 	return adapters, allClasses, allGateways, nil
+}
+
+func objectGeneration(obj map[string]any) int64 {
+	metaMap, ok := obj["metadata"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	return anyToInt64(metaMap["generation"])
+}
+
+func anyToInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
+func conditionTrueAtGeneration(conds []any, condType string, gen int64) bool {
+	for _, c := range conds {
+		cm, ok := c.(map[string]any)
+		if !ok || cm["type"] != condType {
+			continue
+		}
+		if cm["status"] != "True" {
+			return false
+		}
+		if gen > 0 {
+			obs := anyToInt64(cm["observedGeneration"])
+			if obs != gen {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isGatewayEntrypointReady(obj map[string]any, acceptedClasses map[string]bool) bool {
+	clsName, _, _ := extractNestedString(obj, "spec", "gatewayClassName")
+	if clsName == "" || !acceptedClasses[clsName] {
+		return false
+	}
+	statusMap, ok := obj["status"].(map[string]any)
+	if !ok {
+		return false
+	}
+	conds, ok := statusMap["conditions"].([]any)
+	if !ok {
+		return false
+	}
+	gen := objectGeneration(obj)
+	if !conditionTrueAtGeneration(conds, "Accepted", gen) || !conditionTrueAtGeneration(conds, "Programmed", gen) {
+		return false
+	}
+
+	// Collect HTTP/HTTPS listener names from spec.listeners.
+	specMap, _ := obj["spec"].(map[string]any)
+	specListeners, _ := specMap["listeners"].([]any)
+	httpListeners := map[string]bool{}
+	for _, l := range specListeners {
+		lm, ok := l.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := lm["name"].(string)
+		proto, _ := lm["protocol"].(string)
+		up := strings.ToUpper(strings.TrimSpace(proto))
+		if name != "" && (up == "HTTP" || up == "HTTPS") {
+			httpListeners[name] = true
+		}
+	}
+	if len(httpListeners) == 0 {
+		return false
+	}
+
+	// Require at least one matching HTTP(S) listener to be Accepted=True & Programmed=True at latest generation.
+	statusListeners, _ := statusMap["listeners"].([]any)
+	if len(statusListeners) == 0 {
+		return false
+	}
+	for _, sl := range statusListeners {
+		slm, ok := sl.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := slm["name"].(string)
+		if !httpListeners[name] {
+			continue
+		}
+		lconds, _ := slm["conditions"].([]any)
+		if conditionTrueAtGeneration(lconds, "Accepted", gen) && conditionTrueAtGeneration(lconds, "Programmed", gen) {
+			return true
+		}
+	}
+	return false
+}
+
+func gatewayAdapterDetail(base string, apiDetected, controllerReady, entrypointReady bool) string {
+	if !apiDetected {
+		return base
+	}
+	var suffix string
+	switch {
+	case entrypointReady:
+		suffix = "Gateway Accepted+Programmed with HTTP(S) listener (data-plane reachability not probed)"
+	case controllerReady:
+		suffix = "controller Accepted (no Accepted+Programmed HTTP(S) Gateway listener yet)"
+	default:
+		suffix = "API detected (no Accepted GatewayClass controller running yet)"
+	}
+	if base == "" {
+		return suffix
+	}
+	return base + " · " + suffix
 }
 
 func isGatewayClassAccepted(obj map[string]any) bool {
@@ -592,16 +867,7 @@ func isGatewayClassAccepted(obj map[string]any) bool {
 	if !ok {
 		return false
 	}
-	for _, c := range conds {
-		cm, ok := c.(map[string]any)
-		if !ok {
-			continue
-		}
-		if cm["type"] == "Accepted" && cm["status"] == "True" {
-			return true
-		}
-	}
-	return false
+	return conditionTrueAtGeneration(conds, "Accepted", objectGeneration(obj))
 }
 
 func gatewayCRDDetail(httpOK, tcpOK bool, classes []string) string {

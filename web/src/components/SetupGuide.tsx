@@ -36,11 +36,11 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
   }, []);
   const steps: GuideStep[] = [
     {
-      title: text('确认开发集群已连接', 'Check the development cluster'),
+      title: text('连接集群', 'Connect a cluster'),
       hint: admin
         ? text(
-            '在「集群管理」确认开发集群已连接。首次验证应用可直接用本地端口转发，无需先配置公网域名或网关。',
-            'Confirm a development cluster is connected in Clusters. You can verify your first app via local port-forward before setting up a public gateway.'
+            '在「集群管理」确认开发集群已连接。首次验证应用可直接用本地端口转发，无需先配置公网网关。',
+            'Confirm a development cluster is connected in Clusters. You can verify your first app via local port-forward first.'
           )
         : text(
             '请先由平台管理员连接开发集群，并为你的团队分配可用资源预算。',
@@ -49,26 +49,39 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
       actions: admin ? [{ label: text('去检查集群', 'Check clusters'), route: 'clusters' }] : undefined,
     },
     {
-      title: text('配置团队下的 Skill 与 MCP', 'Configure team Skills & MCP'),
-      hint: text(
-        '在「团队与权限 → 团队管理」设置审批联系人与资源预算，点击团队行的「AI 能力包」绑定本团队 Skill 与不含密钥的 MCP 配置。',
-        "In Teams & Access → Teams, set the approver contact and budget, then click the team's AI Kit badge to bind team Skills and secret-free MCP templates."
-      ),
-      actions: [{ label: text('去配置团队与 AI 能力包', 'Configure team & AI Kit'), route: 'teams' }],
+      title: text('准备研发环境', 'Prepare dev environment'),
+      hint: admin
+        ? text(
+            '需要对外域名、私有镜像或源码构建时再补配；这三项均可跳过，可先使用已有镜像。',
+            'Configure later when you need external domains, private images, or source builds. All three items can be skipped.'
+          )
+        : text(
+            '需要对外域名或私有镜像时请联系管理员；源码构建可在空间绑定已有 HTTPS Git。',
+            'Ask an admin for external domains or private images. Bind existing HTTPS Git in your space for source builds.'
+          ),
+      actions: admin
+        ? [
+            { label: text('网关与组件', 'Gateways & components'), route: 'clusters/components' },
+            { label: text('镜像仓库', 'Registries'), route: 'pools/registries' },
+          ]
+        : undefined,
     },
     {
-      title: text('创建项目空间', 'Create a project space'),
+      title: text('团队和项目空间', 'Team & project space'),
       hint: text(
-        '在「项目空间」点击「新建项目空间」创建开发或测试空间（1 个空间对应 1 个 K8s Namespace），设定配额上限并启用默认安全护栏。',
-        'In Spaces, click New Space to create a dev or test space (one Kubernetes namespace per space) with resource quotas and safety guardrails.'
+        '在「团队与权限」确认审批联系人与预算，在「项目空间」创建隔离开发空间并按需绑定已有 HTTPS Git。',
+        'Confirm your team approver and budget in Teams & Access, then create an isolated space in Spaces and optionally bind existing HTTPS Git.'
       ),
-      actions: [{ label: text('去创建项目空间', 'Create a space'), route: 'spaces' }],
+      actions: [
+        { label: text('团队与 AI 能力包', 'Team & AI Kit'), route: 'teams' },
+        { label: text('去创建项目空间', 'Create a space'), route: 'spaces' },
+      ],
     },
     {
-      title: text('发邀请或签发接入包，进入门户', 'Invite teammates & open My Workspace'),
+      title: text('邀请成员领包', 'Invite members & access packs'),
       hint: text(
-        '在「团队与权限 → 成员管理」生成绑定项目空间的邀请链接（或在「AI 接入授权」手动签发）；也可进入「我的工作空间」查看已分配空间与实名接入包。',
-        'In Teams & Access → Members, create a space-bound invite link (or issue a grant under AI Access Grants); open My Workspace to view assigned spaces and access packs.'
+        '生成绑定项目空间的邀请链接（或手动签发授权）；成员在「我的工作空间」领取含团队 Skill、MCP 与受限 kubeconfig 的实名接入包。',
+        'Create a space-bound invite link (or issue a grant); members collect their scoped kubeconfig, MCP config, and team Skills in My Workspace.'
       ),
       actions: [
         { label: text('生成邀请链接', 'Create invite link'), route: 'teams/invites' },
@@ -76,23 +89,15 @@ export function SetupGuide({ admin, onClose, onNavigate }: Props) {
       ],
     },
     {
-      title: text('接入本地 AI 工具，先自查边界', 'Connect your AI tool & check scope'),
-      hint: text(
-        '将接入包私下安装到 Cursor、Claude Code 或 Codex 本地配置（切勿把凭据发到聊天或代码库），先让 AI 自查目标空间与护栏限制。',
-        'Install the pack privately in Cursor, Claude Code, or Codex (never paste credentials into chat or Git), then ask the agent to verify its space scope and guardrails.'
-      ),
-      actions: [{ label: text('查看 AI 工具接入说明', 'AI client setup guide'), doc: 'ai-workflow' }],
-    },
-    {
-      title: text('受控部署应用，查拓扑、发布与审计', 'Deploy, inspect topology & trace audit'),
+      title: text('首次部署并验证访问', 'First deploy & verify access'),
       hint: admin
         ? text(
-            '让 AI 在开发空间部署应用，到「项目空间」看实时拓扑，在「操作审计」核查写入与 403 拦截记录；验收通过后再走「版本发布」审批上线。',
-            'Deploy in the dev space, inspect live topology in Spaces, trace writes and 403 blocks in Audit Log, then promote through Releases.'
+            '通过 AI 工具或已有镜像部署首个应用，在「项目空间」核对拓扑与运行状态并验证实际访问（未验证不算完成）。',
+            'Deploy your first app with an AI tool or existing image, then inspect topology and verify actual access in Spaces before treating it as complete.'
           )
         : text(
-            '让 AI 在开发空间部署应用，到「项目空间」看实时拓扑与空间操作记录，在「审批中心」处理申请；验收通过后再走「版本发布」申请上线。',
-            'Deploy in the dev space, inspect live topology and space activity in Spaces, review requests in Approvals, then request promotion in Releases.'
+            '通过 AI 工具部署应用，在「项目空间」核对状态与操作记录并验证访问结果。',
+            'Deploy in your dev space, inspect status and activity in Spaces, and verify actual access.'
           ),
       actions: [{ label: text('查看首次部署示例', 'Run the example'), doc: 'first-deployment#deploy' }],
     },

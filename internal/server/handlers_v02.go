@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,8 +67,8 @@ func (s *Server) sweepExpiredLeases(ctx context.Context) {
 // --- Gateway API Bootstrap ---
 
 func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -109,6 +112,9 @@ func (s *Server) handleBootstrapGateway(w http.ResponseWriter, r *http.Request) 
 	if req.GatewayPlugin != "" {
 		c.PoolConfig.GatewayPlugin = req.GatewayPlugin
 		c.PoolConfig.RouteProvider = req.GatewayPlugin
+	}
+	if cls := strings.TrimSpace(req.GatewayClassName); cls != "" {
+		c.PoolConfig.GatewayClassName = cls
 	}
 	c.PoolConfig.GatewayName = gwName
 	c.PoolConfig.GatewayNamespace = gwNS
@@ -455,17 +461,54 @@ func (s *Server) handleWakeSpace(w http.ResponseWriter, r *http.Request) {
 // --- Container Registries ---
 
 func (s *Server) handleListRegistries(w http.ResponseWriter, r *http.Request) {
+	me := identityFromCtx(r.Context())
+	if !isAdminOrOps(me) {
+		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+		return
+	}
 	items, err := s.store.ListRegistries(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []*store.RegistryConfig{}
+	}
+	if isTeamLead(me) {
+		type leadRegistryView struct {
+			ID              string    `json:"id"`
+			Name            string    `json:"name"`
+			Provider        string    `json:"provider"`
+			URL             string    `json:"url"`
+			NamespacePrefix string    `json:"namespacePrefix,omitempty"`
+			IsDefault       bool      `json:"isDefault"`
+			Description     string    `json:"description,omitempty"`
+			CreatedAt       time.Time `json:"createdAt"`
+			UpdatedAt       time.Time `json:"updatedAt"`
+		}
+		views := make([]leadRegistryView, 0, len(items))
+		for _, reg := range items {
+			views = append(views, leadRegistryView{
+				ID:              reg.ID,
+				Name:            reg.Name,
+				Provider:        reg.Provider,
+				URL:             reg.URL,
+				NamespacePrefix: reg.NamespacePrefix,
+				IsDefault:       reg.IsDefault,
+				Description:     reg.Description,
+				CreatedAt:       reg.CreatedAt,
+				UpdatedAt:       reg.UpdatedAt,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": views})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) handleCreateRegistry(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	var req struct {
@@ -484,9 +527,135 @@ func (s *Server) handleCreateRegistry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
+	rawURL := req.URL
+	rawPrefix := req.NamespacePrefix
 	req.URL = strings.TrimSpace(req.URL)
+	req.NamespacePrefix = strings.TrimSpace(req.NamespacePrefix)
 	if req.Name == "" || req.URL == "" {
 		writeErr(w, http.StatusBadRequest, "name and url are required")
+		return
+	}
+	hasCtrl := func(s string) bool {
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return true
+			}
+		}
+		return false
+	}
+	hasBadPathSegment := func(raw string) bool {
+		if strings.ContainsAny(raw, `\?#`) {
+			return true
+		}
+		unesc, err := url.PathUnescape(raw)
+		if err != nil || hasCtrl(unesc) || strings.ContainsAny(unesc, `\?#@`) {
+			return true
+		}
+		for _, check := range []string{raw, unesc} {
+			for _, seg := range strings.Split(check, "/") {
+				if seg == "." || seg == ".." {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	validHost := func(h string) bool {
+		if h == "" || len(h) > 253 || strings.ContainsAny(h, " \t\r\n/@\\%") {
+			return false
+		}
+		if net.ParseIP(h) != nil {
+			return true
+		}
+		if strings.Contains(h, ":") {
+			return false
+		}
+		if strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.Contains(h, "..") {
+			return false
+		}
+		for _, label := range strings.Split(h, ".") {
+			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+				return false
+			}
+			for i := 0; i < len(label); i++ {
+				c := label[i]
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	validateURL := func(raw, trimmed string) bool {
+		if hasCtrl(raw) || trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\\?#@") {
+			return false
+		}
+		parseTarget := trimmed
+		if strings.Contains(trimmed, "://") {
+			scheme := strings.ToLower(strings.SplitN(trimmed, "://", 2)[0])
+			if scheme != "http" && scheme != "https" {
+				return false
+			}
+		} else {
+			parseTarget = "https://" + trimmed
+		}
+		u, err := url.Parse(parseTarget)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Host == "" {
+			return false
+		}
+		if strings.HasSuffix(u.Host, ":") {
+			return false
+		}
+		if !validHost(u.Hostname()) {
+			return false
+		}
+		if p := u.Port(); p != "" {
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 1 || n > 65535 {
+				return false
+			}
+		}
+		if u.Path != "" && hasBadPathSegment(u.EscapedPath()) {
+			return false
+		}
+		return true
+	}
+	validatePrefix := func(raw, trimmed string) bool {
+		if hasCtrl(raw) {
+			return false
+		}
+		if trimmed == "" {
+			return true
+		}
+		if strings.Contains(trimmed, "://") || strings.ContainsAny(trimmed, " \t\r\n\\?#@:") {
+			return false
+		}
+		if hasBadPathSegment(trimmed) {
+			return false
+		}
+		core := strings.Trim(trimmed, "/")
+		if core == "" {
+			return false
+		}
+		for _, seg := range strings.Split(core, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return false
+			}
+			for i := 0; i < len(seg); i++ {
+				c := seg[i]
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !validateURL(rawURL, req.URL) {
+		writeErr(w, http.StatusBadRequest, "invalid registry url")
+		return
+	}
+	if !validatePrefix(rawPrefix, req.NamespacePrefix) {
+		writeErr(w, http.StatusBadRequest, "invalid registry namespacePrefix")
 		return
 	}
 	if req.Provider == "" {
@@ -497,7 +666,7 @@ func (s *Server) handleCreateRegistry(w http.ResponseWriter, r *http.Request) {
 		Name:            req.Name,
 		Provider:        req.Provider,
 		URL:             req.URL,
-		NamespacePrefix: strings.TrimSpace(req.NamespacePrefix),
+		NamespacePrefix: req.NamespacePrefix,
 		Username:        strings.TrimSpace(req.Username),
 		Password:        req.Password,
 		Insecure:        req.Insecure,
@@ -512,11 +681,31 @@ func (s *Server) handleCreateRegistry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteRegistry(w http.ResponseWriter, r *http.Request) {
-	if !isAdminOrOps(identityFromCtx(r.Context())) {
-		writeErr(w, http.StatusForbidden, "admin permission required")
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
-	if err := s.store.DeleteRegistry(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	releaseRegLock, err := s.lockRegistries(r.Context())
+	if err != nil {
+		writeOperationLockErr(w, err)
+		return
+	}
+	defer releaseRegLock()
+	if _, status, msg := s.requireExistingRegistry(r.Context(), id); status != 0 {
+		writeErr(w, status, msg)
+		return
+	}
+	spaces, templates, err := s.registryUsageCounts(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to check registry references")
+		return
+	}
+	if spaces > 0 || templates > 0 {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("cannot delete registry: still referenced by %d space(s) and %d space template(s); unbind or reassign them first", spaces, templates))
+		return
+	}
+	if err := s.store.DeleteRegistry(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "registry not found")
 		return
 	}
@@ -562,6 +751,9 @@ func (s *Server) handleCreateSpaceBuild(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "space not found")
 		return
 	}
+	if !s.requireNormalSpace(w, r, sp) {
+		return
+	}
 	c, err := s.store.GetCluster(r.Context(), sp.ClusterID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "cluster not found")
@@ -580,35 +772,37 @@ func (s *Server) handleCreateSpaceBuild(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	req.AppName = k8s.SanitizeName(req.AppName)
-	req.GitURL = strings.TrimSpace(req.GitURL)
-	if req.AppName == "" || req.GitURL == "" {
-		writeErr(w, http.StatusBadRequest, "appName and gitUrl are required")
+	if req.AppName == "" {
+		writeErr(w, http.StatusBadRequest, "appName is required")
 		return
 	}
-	if req.GitRef == "" {
-		req.GitRef = "main"
+	gitURL, gitRef, err := store.ResolveBuildSource(sp, req.GitURL, req.GitRef)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if req.DockerfilePath == "" {
 		req.DockerfilePath = "Dockerfile"
 	}
-	var reg *store.RegistryConfig
-	if sp.RegistryID != "" {
-		reg, _ = s.store.GetRegistry(r.Context(), sp.RegistryID)
+	reg, regPrefix, err := store.ResolveBuildRegistryPrefix(r.Context(), s.store, sp)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	targetImg := strings.TrimSpace(req.TargetImage)
+	rawTarget := req.TargetImage
 	if targetImg == "" {
-		prefix := strings.TrimRight(sp.RegistryURL, "/")
-		if reg != nil {
-			prefix = strings.TrimRight(reg.URL, "/")
-			if reg.NamespacePrefix != "" {
-				prefix += "/" + strings.Trim(reg.NamespacePrefix, "/")
-			}
-		}
-		if prefix == "" {
-			writeErr(w, http.StatusBadRequest, "targetImage is required or bind a Container Registry to this Space")
+		if regPrefix == "" {
+			writeErr(w, http.StatusBadRequest, "targetImage is required or bind a Container Registry in Space settings")
 			return
 		}
-		targetImg = fmt.Sprintf("%s/%s:%s", prefix, req.AppName, time.Now().Format("20060102-150405"))
+		rawTarget = fmt.Sprintf("%s/%s:%s", regPrefix, req.AppName, time.Now().Format("20060102-150405"))
+	}
+	var valErr error
+	targetImg, valErr = store.ValidateBuildTargetImage(rawTarget, regPrefix)
+	if valErr != nil {
+		writeErr(w, http.StatusBadRequest, valErr.Error())
+		return
 	}
 
 	buildID := "bld-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
@@ -618,8 +812,8 @@ func (s *Server) handleCreateSpaceBuild(w http.ResponseWriter, r *http.Request) 
 		SpaceID:        sp.ID,
 		Namespace:      sp.Namespace,
 		AppName:        req.AppName,
-		GitURL:         req.GitURL,
-		GitRef:         req.GitRef,
+		GitURL:         gitURL,
+		GitRef:         gitRef,
 		ContextDir:     req.ContextDir,
 		DockerfilePath: req.DockerfilePath,
 		TargetImage:    targetImg,

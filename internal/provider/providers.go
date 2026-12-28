@@ -96,44 +96,71 @@ func NewGatewayAPIRouteProvider(name, defaultGatewayClass string) *GatewayAPIRou
 func (p *GatewayAPIRouteProvider) Name() string      { return p.providerName }
 func (p *GatewayAPIRouteProvider) SupportsTCP() bool { return true }
 
+const (
+	BuiltinTraefikGatewayClass      = "kubeberth-traefik"
+	BuiltinTraefikHTTPListenerPort  = int32(8000)
+	defaultGatewayNamespace         = "kubeberth-system"
+	defaultGatewayName              = "kubeberth-gateway"
+)
+
 // EnsureGateway guarantees the cluster Gateway exists with cross-namespace allowedRoutes (from: All),
-// configures its HTTP listener port (default 80, customizable e.g. 8081 for non-80 clouds),
+// configures its HTTP listener port (default 80, or 8000 for built-in kubeberth-traefik; customizable e.g. 8081),
 // and when tcpPort > 0 ensures a matching TCP listener (`tcp-<port>`) is present on spec.listeners.
 func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clientset, gwNS, gwName, gwClass string, tcpPort int32, httpPortOpt ...int32) error {
+	var requestedHTTPPort int32
+	if len(httpPortOpt) > 0 && httpPortOpt[0] > 0 {
+		requestedHTTPPort = httpPortOpt[0]
+	}
+	_, _, err := ensureGatewayResolved(ctx, cfg, cs, gwNS, gwName, strings.TrimSpace(gwClass), "", tcpPort, requestedHTTPPort, true)
+	return err
+}
+
+func ensureGatewayResolved(
+	ctx context.Context,
+	cfg *rest.Config,
+	cs *kubernetes.Clientset,
+	gwNS, gwName, explicitClass, defaultClass string,
+	tcpPort, requestedHTTPPort int32,
+	syncHTTPListener bool,
+) (effectiveClass string, effectiveHTTPPort int32, err error) {
 	if gwNS == "" {
-		gwNS = "kubeberth-system"
+		gwNS = defaultGatewayNamespace
 	}
 	if gwName == "" {
-		gwName = "kubeberth-gateway"
-	}
-	httpPort := int32(80)
-	if len(httpPortOpt) > 0 && httpPortOpt[0] > 0 {
-		httpPort = httpPortOpt[0]
+		gwName = defaultGatewayName
 	}
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
-		return fmt.Errorf("create dynamic client: %w", err)
+		return "", 0, fmt.Errorf("create dynamic client: %w", err)
 	}
 
-	// Ensure Gateway namespace exists
+	// Ensure Gateway namespace exists (best-effort when creating/ensuring).
 	if _, err := cs.CoreV1().Namespaces().Get(ctx, gwNS, metav1.GetOptions{}); apierrors.IsNotFound(err) {
 		_, _ = cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{Name: gwNS, Labels: map[string]string{"kubeberth.io/managed-by": "kubeberth"}},
 		}, metav1.CreateOptions{})
 	}
 
-	// Resolve GatewayClass if not specified: pick first existing GatewayClass in cluster or fallback default
-	if gwClass == "" {
-		if gcs, err := dyn.Resource(GVRGatewayClass).List(ctx, metav1.ListOptions{}); err == nil && len(gcs.Items) > 0 {
-			gwClass = gcs.Items[0].GetName()
-		}
-	}
-	if gwClass == "" {
-		gwClass = "kubeberth"
-	}
-
+	// Always inspect an existing named Gateway BEFORE listing GatewayClasses so we never
+	// make unnecessary list calls, arbitrarily pick a class, or overwrite an external Gateway.
 	existing, err := dyn.Resource(GVRGateway).Namespace(gwNS).Get(ctx, gwName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		resolvedClass := strings.TrimSpace(explicitClass)
+		if resolvedClass == "" {
+			resolvedClass = strings.TrimSpace(defaultClass)
+		}
+		if resolvedClass == "" {
+			resolvedClass, err = resolveSingleGatewayClass(ctx, dyn)
+			if err != nil {
+				return "", 0, err
+			}
+		}
+		httpPort := requestedHTTPPort
+		if resolvedClass == BuiltinTraefikGatewayClass && (httpPort <= 0 || httpPort == 80) {
+			httpPort = BuiltinTraefikHTTPListenerPort
+		} else if httpPort <= 0 {
+			httpPort = 80
+		}
 		listeners := []any{
 			map[string]any{
 				"name":     "http",
@@ -157,56 +184,74 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 					"labels":    map[string]any{"kubeberth.io/managed-by": "kubeberth"},
 				},
 				"spec": map[string]any{
-					"gatewayClassName": gwClass,
+					"gatewayClassName": resolvedClass,
 					"listeners":        listeners,
 				},
 			},
 		}
 		_, err = dyn.Resource(GVRGateway).Namespace(gwNS).Create(ctx, gwObj, metav1.CreateOptions{})
 		if err != nil {
-			return fmt.Errorf("create Gateway %s/%s (ensure Gateway API v1 CRDs are installed): %w", gwNS, gwName, err)
+			return "", 0, fmt.Errorf("create Gateway %s/%s (ensure Gateway API v1 CRDs are installed): %w", gwNS, gwName, err)
 		}
-		return nil
+		return resolvedClass, httpPort, nil
 	}
 	if err != nil {
-		return fmt.Errorf("get Gateway %s/%s (ensure Gateway API v1 CRDs are installed): %w", gwNS, gwName, err)
+		return "", 0, fmt.Errorf("get Gateway %s/%s (ensure Gateway API v1 CRDs are installed): %w", gwNS, gwName, err)
 	}
 
-	// Sync HTTP listener port if explicitly customized and ensure requested TCP listener exists.
 	spec, _ := existing.Object["spec"].(map[string]any)
 	if spec == nil {
 		spec = map[string]any{}
 		existing.Object["spec"] = spec
 	}
+	existingClass, _ := spec["gatewayClassName"].(string)
+	existingClass = strings.TrimSpace(existingClass)
+	if explicitClass != "" && existingClass != "" && existingClass != explicitClass {
+		return "", 0, fmt.Errorf("existing Gateway %s/%s uses gatewayClassName %q, which does not match requested %q; refusing to modify existing Gateway", gwNS, gwName, existingClass, explicitClass)
+	}
+	effectiveClass = existingClass
+	if effectiveClass == "" {
+		effectiveClass = explicitClass
+	}
+
 	listeners, _ := spec["listeners"].([]any)
+	existingHTTPPort, httpFound := findHTTPListenerPort(listeners)
+	effectiveHTTPPort = existingHTTPPort
+
+	// Never mutate listeners on an externally managed Gateway.
+	if !isKubeBerthManaged(existing) {
+		return effectiveClass, effectiveHTTPPort, nil
+	}
+
 	changed := false
-	if len(httpPortOpt) > 0 && httpPortOpt[0] > 0 {
-		httpFound := false
-		for _, item := range listeners {
-			if m, ok := item.(map[string]any); ok && m["name"] == "http" {
-				httpFound = true
-				var curPort int64
-				switch pv := m["port"].(type) {
-				case int64:
-					curPort = pv
-				case float64:
-					curPort = int64(pv)
-				}
-				if curPort != int64(httpPort) {
-					m["port"] = int64(httpPort)
-					changed = true
+	if syncHTTPListener && requestedHTTPPort > 0 {
+		targetPort := requestedHTTPPort
+		// Preserve built-in kubeberth-traefik's internal 8000 listener when legacy configs pass default 80.
+		if effectiveClass == BuiltinTraefikGatewayClass && existingHTTPPort == BuiltinTraefikHTTPListenerPort && requestedHTTPPort == 80 {
+			targetPort = BuiltinTraefikHTTPListenerPort
+		}
+		if httpFound {
+			for _, item := range listeners {
+				if m, ok := item.(map[string]any); ok && m["name"] == "http" {
+					curPort := listenerPortInt32(m["port"])
+					if curPort != targetPort {
+						m["port"] = int64(targetPort)
+						changed = true
+					}
+					effectiveHTTPPort = targetPort
+					break
 				}
 			}
-		}
-		if !httpFound {
+		} else {
 			listeners = append([]any{map[string]any{
 				"name":     "http",
 				"protocol": "HTTP",
-				"port":     int64(httpPort),
+				"port":     int64(targetPort),
 				"allowedRoutes": map[string]any{
 					"namespaces": map[string]any{"from": "All"},
 				},
 			}}, listeners...)
+			effectiveHTTPPort = targetPort
 			changed = true
 		}
 	}
@@ -214,11 +259,9 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 		targetName := fmt.Sprintf("tcp-%d", tcpPort)
 		found := false
 		for _, item := range listeners {
-			if m, ok := item.(map[string]any); ok {
-				if m["name"] == targetName {
-					found = true
-					break
-				}
+			if m, ok := item.(map[string]any); ok && m["name"] == targetName {
+				found = true
+				break
 			}
 		}
 		if !found {
@@ -229,10 +272,87 @@ func EnsureGateway(ctx context.Context, cfg *rest.Config, cs *kubernetes.Clients
 	if changed {
 		spec["listeners"] = listeners
 		if _, err := dyn.Resource(GVRGateway).Namespace(gwNS).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("update listeners on Gateway %s/%s: %w", gwNS, gwName, err)
+			return "", 0, fmt.Errorf("update listeners on Gateway %s/%s: %w", gwNS, gwName, err)
 		}
 	}
-	return nil
+	return effectiveClass, effectiveHTTPPort, nil
+}
+
+func resolveSingleGatewayClass(ctx context.Context, dyn dynamic.Interface) (string, error) {
+	gcs, err := dyn.Resource(GVRGatewayClass).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("list GatewayClasses (specify gatewayClassName explicitly): %w", err)
+	}
+	switch len(gcs.Items) {
+	case 0:
+		return "", fmt.Errorf("no GatewayClass found in cluster; install a Gateway controller or specify gatewayClassName explicitly")
+	case 1:
+		return gcs.Items[0].GetName(), nil
+	default:
+		names := make([]string, 0, len(gcs.Items))
+		for _, gc := range gcs.Items {
+			names = append(names, gc.GetName())
+		}
+		return "", fmt.Errorf("multiple GatewayClasses found (%s); specify gatewayClassName explicitly instead of picking one arbitrarily", strings.Join(names, ", "))
+	}
+}
+
+func isKubeBerthManaged(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	return obj.GetLabels()["kubeberth.io/managed-by"] == "kubeberth"
+}
+
+func listenerPortInt32(raw any) int32 {
+	switch pv := raw.(type) {
+	case int64:
+		return int32(pv)
+	case int32:
+		return pv
+	case int:
+		return int32(pv)
+	case float64:
+		return int32(pv)
+	default:
+		return 0
+	}
+}
+
+func findHTTPListenerPort(listeners []any) (int32, bool) {
+	for _, item := range listeners {
+		if m, ok := item.(map[string]any); ok && m["name"] == "http" {
+			return listenerPortInt32(m["port"]), true
+		}
+	}
+	for _, item := range listeners {
+		if m, ok := item.(map[string]any); ok {
+			if proto, ok := m["protocol"].(string); ok && strings.EqualFold(proto, "HTTP") {
+				return listenerPortInt32(m["port"]), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// resolveExternalHTTPPort returns the external access port for HTTPRoute access URLs.
+// Only the explicitly identified built-in kubeberth-traefik package maps internal listener 8000
+// to external Service port 80; externally managed Traefik, Envoy, and custom ports keep their port.
+func resolveExternalHTTPPort(gwClass string, listenerPort, configuredPort int32) int32 {
+	port := listenerPort
+	if port <= 0 {
+		port = configuredPort
+	}
+	if port <= 0 {
+		port = 80
+	}
+	if strings.TrimSpace(gwClass) == BuiltinTraefikGatewayClass && port == BuiltinTraefikHTTPListenerPort {
+		if configuredPort > 0 && configuredPort != 80 && configuredPort != BuiltinTraefikHTTPListenerPort {
+			return configuredPort
+		}
+		return 80
+	}
+	return port
 }
 
 func tcpListenerObj(port int32) map[string]any {
@@ -259,26 +379,22 @@ func (p *GatewayAPIRouteProvider) ProvisionRoute(ctx context.Context, cfg *rest.
 
 	gwName := strings.TrimSpace(spec.GatewayName)
 	if gwName == "" {
-		gwName = "kubeberth-gateway"
+		gwName = defaultGatewayName
 	}
 	gwNS := strings.TrimSpace(spec.GatewayNamespace)
 	if gwNS == "" {
-		gwNS = "kubeberth-system"
+		gwNS = defaultGatewayNamespace
 	}
-	gwClass := strings.TrimSpace(spec.GatewayClassName)
-	if gwClass == "" {
-		gwClass = p.defaultGatewayClass
-	}
+	explicitClass := strings.TrimSpace(spec.GatewayClassName)
 
 	var tcpPort int32
 	if proto == "tcp" {
 		tcpPort = spec.TCPPort
 	}
-	httpPort := spec.HTTPPort
-	if httpPort <= 0 {
-		httpPort = 80
-	}
-	if err := EnsureGateway(ctx, cfg, cs, gwNS, gwName, gwClass, tcpPort, httpPort); err != nil {
+	effectiveClass, effectiveHTTPPort, err := ensureGatewayResolved(
+		ctx, cfg, cs, gwNS, gwName, explicitClass, p.defaultGatewayClass, tcpPort, spec.HTTPPort, false,
+	)
+	if err != nil {
 		return nil, err
 	}
 
@@ -381,8 +497,9 @@ func (p *GatewayAPIRouteProvider) ProvisionRoute(ctx context.Context, cfg *rest.
 		return nil, fmt.Errorf("Gateway API HTTPRoute failed (install Gateway API v1 CRDs and a Gateway controller first — legacy Ingress fallback is disabled): %w", err)
 	}
 	accessURL := "http://" + spec.Host
-	if httpPort > 0 && httpPort != 80 {
-		accessURL = fmt.Sprintf("http://%s:%d", spec.Host, httpPort)
+	accessPort := resolveExternalHTTPPort(effectiveClass, effectiveHTTPPort, spec.HTTPPort)
+	if accessPort > 0 && accessPort != 80 {
+		accessURL = fmt.Sprintf("http://%s:%d", spec.Host, accessPort)
 	}
 	return &RouteResult{
 		ProviderName: p.providerName,

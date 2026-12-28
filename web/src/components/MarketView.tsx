@@ -14,6 +14,18 @@ import { formatBytes, formatTime } from '../utils';
 import { isProduction } from './ProductionReview';
 import './MarketView.css';
 
+type MarketSourceView = MarketSource & {
+  available?: boolean;
+  status?: string;
+  legacyEnabled?: boolean;
+};
+
+const isUnpublishedSource = (src: MarketSourceView) =>
+  src.available === false || src.status === 'unpublished';
+
+const isActiveSource = (src: MarketSourceView) =>
+  src.enabled && !isUnpublishedSource(src);
+
 interface Props {
   user: Identity;
   teams: Team[];
@@ -117,7 +129,7 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
   const moreRef = useRef<HTMLDivElement>(null);
   const [versions, setVersions] = useState<MarketVersion[]>([]);
   const [installs, setInstalls] = useState<MarketInstall[]>([]);
-  const [sources, setSources] = useState<MarketSource[]>([]);
+  const [sources, setSources] = useState<MarketSourceView[]>([]);
   const [remoteItems, setRemoteItems] = useState<RemoteCatalogItem[]>([]);
   const [remoteErrors, setRemoteErrors] = useState<Record<string, string>>({});
   const [allowSelfPublish, setAllowSelfPublish] = useState(false);
@@ -161,12 +173,21 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
         market.listInstalls().catch(() => ({ items: [] })),
         market.listSources().catch(() => ({ items: [] })),
       ]);
+      const nextSources = (srcRes.items || []) as MarketSourceView[];
       if (!controller.signal.aborted) {
         setVersions(verRes.items || []);
         setAllowSelfPublish(!!verRes.allowSelfPublish);
         setInstalls(instRes.items || []);
-        setSources(srcRes.items || []);
+        setSources(nextSources);
         setLoading(false);
+      }
+      if (!nextSources.some(isActiveSource)) {
+        if (!controller.signal.aborted) {
+          setRemoteItems([]);
+          setRemoteErrors({});
+          setRemoteLoading(false);
+        }
+        return;
       }
       // Fetch remote external plugin sources asynchronously so slow/unreachable repos never block the UI.
       market
@@ -206,7 +227,7 @@ export function MarketView({ user, teams, spaces, plugins = [], selectedClusterI
   const mySpaces = spaces.filter(s => admin || s.teamId === user.teamId)
     .sort((a, b) => Number(b.clusterId === selectedClusterId) - Number(a.clusterId === selectedClusterId));
   const states = statuses(t);
-  const enabledSources = sources.filter(s => s.enabled);
+  const enabledSources = sources.filter(isActiveSource);
   const failedSources = enabledSources.filter(s => !!remoteErrors[s.id]);
 
   // Unified App Store catalog: merges published local apps + all enabled external Helm sources!
@@ -1051,7 +1072,7 @@ function RemoteInstallModal({ initial, versions, spaces, close, onInstalled }: {
 
 function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, onChanged }: {
   admin: boolean;
-  sources: MarketSource[];
+  sources: MarketSourceView[];
   remoteErrors: Record<string, string>;
   allowSelfPublish: boolean;
   close: () => void;
@@ -1079,6 +1100,119 @@ function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, o
     } finally {
       setBusy(false);
     }
+  };
+
+  const activeOrCustomSources = sources.filter(s => !isUnpublishedSource(s));
+  const unpublishedSources = sources.filter(isUnpublishedSource);
+  const legacyUnpublishedSources = unpublishedSources.filter(s => !!s.legacyEnabled);
+  const collapsedUnpublishedSources = unpublishedSources.filter(s => !s.legacyEnabled);
+
+  const renderSourceRow = (src: MarketSourceView) => {
+    const unpublished = isUnpublishedSource(src);
+    const active = isActiveSource(src);
+    return (
+      <div key={src.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <strong className="text-sm text-slate-900 dark:text-white">{src.name}</strong>
+            {unpublished ? (
+              <span className="px-2 py-0.5 rounded text-[11px] bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                {t('暂未发布', 'Not published')}
+              </span>
+            ) : (
+              <>
+                <span className={'px-2 py-0.5 rounded text-[10px] ' + (src.trust === 'official' ? 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
+                  {src.trust === 'official' ? t('官方源', 'Official') : src.trust === 'private' ? t('私有源', 'Private') : t('社区源', 'Community')}
+                </span>
+                <span className={'px-2 py-0.5 rounded text-[11px] ' + (active ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
+                  {active ? t('已启用', 'Enabled') : t('未启用', 'Disabled')}
+                </span>
+              </>
+            )}
+          </div>
+          {!unpublished && src.description && (
+            <div className="text-slate-600 dark:text-zinc-300">{src.description}</div>
+          )}
+          <div className="kb-mono text-slate-500 dark:text-zinc-400 break-all">{src.url}</div>
+          {unpublished && src.legacyEnabled && (
+            <div className="text-amber-600 dark:text-amber-400">
+              {t('历史已启用，已自动暂停请求。', 'Previously enabled; requests paused automatically.')}
+            </div>
+          )}
+          {active && remoteErrors[src.id] && (
+            <div className="text-amber-600 dark:text-amber-400">{t('同步失败：', 'Sync error: ')}{remoteErrors[src.id]}</div>
+          )}
+        </div>
+        {admin && (
+          <div className="flex items-center gap-2">
+            {unpublished ? (
+              src.legacyEnabled && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="kb-btn-secondary py-1 px-2.5 text-xs"
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      setError('');
+                      await market.updateSource(src.id, { enabled: false });
+                      onChanged();
+                    } catch (err) {
+                      setError(errorMessage(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {t('停用', 'Disable')}
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                className="kb-btn-secondary py-1 px-2.5 text-xs"
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    setError('');
+                    await market.updateSource(src.id, { enabled: !src.enabled });
+                    onChanged();
+                  } catch (err) {
+                    setError(errorMessage(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {src.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}
+              </button>
+            )}
+            {!src.builtin && (
+              <button
+                type="button"
+                disabled={busy}
+                className="kb-btn-danger py-1 px-2 text-xs"
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    setError('');
+                    await market.deleteSource(src.id);
+                    onChanged();
+                  } catch (err) {
+                    setError(errorMessage(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -1113,79 +1247,32 @@ function SourcesModal({ admin, sources, remoteErrors, allowSelfPublish, close, o
           </form>
         )}
 
-        <div className="divide-y divide-slate-100 dark:divide-white/10">
-          {sources.map(src => (
-            <div key={src.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <strong className="text-sm text-slate-900 dark:text-white">{src.name}</strong>
-                  {src.builtin && (
-                    <span className="px-2 py-0.5 rounded text-[10px] bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                      {t('内置', 'Built-in')}
-                    </span>
-                  )}
-                  <span className={'px-2 py-0.5 rounded text-[10px] ' + (src.trust === 'official' ? 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
-                    {src.trust === 'official' ? t('官方源', 'Official') : t('社区源', 'Community')}
-                  </span>
-                  <span className={'px-2 py-0.5 rounded text-[11px] ' + (src.enabled ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-zinc-800 text-slate-500')}>
-                    {src.enabled ? t('已启用', 'Enabled') : t('未启用', 'Disabled')}
-                  </span>
+        {(activeOrCustomSources.length > 0 || legacyUnpublishedSources.length > 0) && (
+          <div className="divide-y divide-slate-100 dark:divide-white/10">
+            {activeOrCustomSources.map(renderSourceRow)}
+            {legacyUnpublishedSources.map(renderSourceRow)}
+          </div>
+        )}
+
+        {unpublishedSources.length > 0 && (
+          <div className="space-y-2 text-xs">
+            <p className="text-slate-600 dark:text-zinc-400">
+              {t('官方 Helm 源尚未发布 charts/index.yaml，已停止请求；可使用私有/自建 Helm 源或上传离线 .tgz 包。',
+                'Official Helm sources have not published charts/index.yaml and are paused. Use a custom/private Helm repo or upload a local .tgz.')}
+            </p>
+            {collapsedUnpublishedSources.length > 0 && (
+              <details className="rounded-lg border border-slate-200 dark:border-white/10 px-3 py-2">
+                <summary className="cursor-pointer font-medium text-slate-600 dark:text-zinc-300 select-none">
+                  {t(`不可用的官方源（${collapsedUnpublishedSources.length}）`,
+                    `Unavailable official sources (${collapsedUnpublishedSources.length})`)}
+                </summary>
+                <div className="mt-1 divide-y divide-slate-100 dark:divide-white/10">
+                  {collapsedUnpublishedSources.map(renderSourceRow)}
                 </div>
-                {src.description && (
-                  <div className="text-slate-600 dark:text-zinc-300">{src.description}</div>
-                )}
-                <div className="kb-mono text-slate-500 dark:text-zinc-400 break-all">{src.url}</div>
-                {src.enabled && remoteErrors[src.id] && (
-                  <div className="text-amber-600 dark:text-amber-400">{t('同步失败：', 'Sync error: ')}{remoteErrors[src.id]}</div>
-                )}
-              </div>
-              {admin && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="kb-btn-secondary py-1 px-2.5 text-xs"
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        setError('');
-                        await market.updateSource(src.id, { enabled: !src.enabled });
-                        onChanged();
-                      } catch (err) {
-                        setError(errorMessage(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    {src.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}
-                  </button>
-                  {!src.builtin && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      className="kb-btn-danger py-1 px-2 text-xs"
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          setError('');
-                          await market.deleteSource(src.id);
-                          onChanged();
-                        } catch (err) {
-                          setError(errorMessage(err));
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+              </details>
+            )}
+          </div>
+        )}
 
         {admin && (
           <div className="pt-2 border-t border-slate-100 dark:border-white/10">

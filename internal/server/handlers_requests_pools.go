@@ -36,7 +36,13 @@ func (s *Server) handleUpdateClusterPoolConfig(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	prevClass := strings.TrimSpace(c.PoolConfig.GatewayClassName)
+	prevPlugin := strings.TrimSpace(c.PoolConfig.GatewayPlugin)
 	c.PoolConfig = normalizePoolConfig(cfg)
+	c.PoolConfig.GatewayClassName = strings.TrimSpace(c.PoolConfig.GatewayClassName)
+	if c.PoolConfig.GatewayClassName == "" && c.PoolConfig.GatewayPlugin != "" && c.PoolConfig.GatewayPlugin == prevPlugin {
+		c.PoolConfig.GatewayClassName = prevClass
+	}
 	if err := s.store.UpdateClusterMeta(r.Context(), c); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -50,13 +56,17 @@ func (s *Server) handleUpdateClusterPoolConfig(w http.ResponseWriter, r *http.Re
 	// If Gateway plugin is active and HTTP port changed, sync the Gateway's HTTP listener port best-effort.
 	if c.PoolConfig.GatewayPlugin != "" && c.PoolConfig.GatewayHTTPPort > 0 {
 		if cc, err := s.k8sMgr.GetClient(c); err == nil {
-			_ = provider.EnsureGateway(r.Context(), cc.RestConfig, cc.Clientset, c.PoolConfig.GatewayNamespace, c.PoolConfig.GatewayName, "", 0, int32(c.PoolConfig.GatewayHTTPPort))
+			_ = provider.EnsureGateway(r.Context(), cc.RestConfig, cc.Clientset, c.PoolConfig.GatewayNamespace, c.PoolConfig.GatewayName, c.PoolConfig.GatewayClassName, 0, int32(c.PoolConfig.GatewayHTTPPort))
 		}
 	}
 	writeJSON(w, http.StatusOK, c)
 }
 
 func (s *Server) handleClusterGateways(w http.ResponseWriter, r *http.Request) {
+	if !isGlobalAdmin(identityFromCtx(r.Context())) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
+		return
+	}
 	id := chi.URLParam(r, "id")
 	c, err := s.store.GetCluster(r.Context(), id)
 	if err != nil {
@@ -68,7 +78,7 @@ func (s *Server) handleClusterGateways(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"activeGatewayPlugin":    c.PoolConfig.GatewayPlugin,
 		"gatewayName":            c.PoolConfig.GatewayName,
 		"gatewayNamespace":       c.PoolConfig.GatewayNamespace,
@@ -76,7 +86,11 @@ func (s *Server) handleClusterGateways(w http.ResponseWriter, r *http.Request) {
 		"gatewayClasses":         classes,
 		"gateways":               gateways,
 		"adapters":               adapters,
-	})
+	}
+	if gwAPIVersion := s.k8sMgr.DetectGatewayAPIVersion(r.Context(), c); gwAPIVersion != "" {
+		resp["gatewayApiVersion"] = gwAPIVersion
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleAllocateSpaceVolume lets admins proactively allocate a storage volume to a Space
@@ -155,8 +169,8 @@ func (s *Server) handleAllocateSpaceVolume(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request) {
 	me := identityFromCtx(r.Context())
-	if !isAdminOrOps(me) {
-		writeErr(w, http.StatusForbidden, "admin or team admin permission required")
+	if !isGlobalAdmin(me) {
+		writeErr(w, http.StatusForbidden, "platform admin permission required")
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -166,15 +180,6 @@ func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request
 		return
 	}
 	spaces, _ := s.store.ListSpaces(r.Context(), c.ID, "")
-	if isTeamLead(me) {
-		scoped := make([]*store.Space, 0, len(spaces))
-		for _, sp := range spaces {
-			if me.IsLeadOf(sp.TeamID) {
-				scoped = append(scoped, sp)
-			}
-		}
-		spaces = scoped
-	}
 	s.enrichSpaceNames(r, spaces)
 	items, err := s.k8sMgr.ListClusterStorageLedger(r.Context(), c, spaces)
 	if err != nil {
@@ -182,10 +187,7 @@ func (s *Server) handleClusterStoragePool(w http.ResponseWriter, r *http.Request
 		return
 	}
 	scs, _ := s.k8sMgr.ListStorageClasses(r.Context(), c)
-	var staticPVs any = []any{}
-	if isGlobalAdmin(me) {
-		staticPVs, _ = s.k8sMgr.ListAvailableStaticPVs(r.Context(), c)
-	}
+	staticPVs, _ := s.k8sMgr.ListAvailableStaticPVs(r.Context(), c)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":               items,
 		"defaultStorageClass": c.DefaultStorageClass,
@@ -1246,6 +1248,7 @@ func (s *Server) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 			PublicHost:       k8s.ResolveClusterPublicHost(c, s.cfg.PublicURL),
 			ServiceName:      reqObj.ServiceName,
 			ServicePort:      int32(reqObj.ServicePort),
+			GatewayClassName: c.PoolConfig.GatewayClassName,
 			GatewayName:      c.PoolConfig.GatewayName,
 			GatewayNamespace: c.PoolConfig.GatewayNamespace,
 			Labels:           commonLabels,
@@ -1545,30 +1548,46 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 
+	// Re-read inside the cluster resource lock so concurrent approve/execute
+	// transitions cannot be bypassed by a stale pre-lock snapshot.
+	reqObj, err := s.store.GetResourceRequest(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "request not found")
+		return
+	}
+	if reqObj.ClusterID != initial.ClusterID {
+		writeErr(w, http.StatusConflict, "request target changed; retry later")
+		return
+	}
+
 	me := identityFromCtx(r.Context())
-	if isTeamLead(me) && !me.IsLeadOf(initial.TeamID) {
+	if isTeamLead(me) && !me.IsLeadOf(reqObj.TeamID) {
 		writeErr(w, http.StatusForbidden, "team lead can only delete requests in teams they manage")
 		return
 	}
-	if initial.Type == productionRequest {
+	if reqObj.Type == productionRequest {
 		writeErr(w, 409, "production change records must be retained")
 		return
 	}
-	if initial.Status == "executing" {
+	if strings.EqualFold(reqObj.Type, "route") && strings.EqualFold(reqObj.Status, "approved") {
+		writeErr(w, http.StatusConflict, "approved route records must be retained: deleting this record does not close the live HTTPRoute/TCPRoute entrypoint and would lose expiration tracking. An administrator must verify and explicitly reclaim the route resource first; audit records are preserved.")
+		return
+	}
+	if reqObj.Status == "executing" {
 		writeErr(w, http.StatusConflict, "cannot delete a request while rollout execution is in progress")
 		return
 	}
-	if initial.Type == "release_prod" && !isGlobalAdmin(me) {
+	if reqObj.Type == "release_prod" && !isGlobalAdmin(me) {
 		writeErr(w, 403, "production review requires administrator or operations role")
 		return
 	}
-	if initial.Type == "release_prod" && initial.ReleaseID != "" {
-		rel, err := s.store.GetAppRelease(r.Context(), initial.ReleaseID)
+	if reqObj.Type == "release_prod" && reqObj.ReleaseID != "" {
+		rel, err := s.store.GetAppRelease(r.Context(), reqObj.ReleaseID)
 		if err != nil {
 			writeErr(w, http.StatusConflict, "release requires reconciliation")
 			return
 		}
-		if rel.ProdApprovalRequestID == initial.ID && rel.ProdStatus == "approval_pending" {
+		if rel.ProdApprovalRequestID == reqObj.ID && rel.ProdStatus == "approval_pending" {
 			rel.ProdStatus = s.restoreReleaseProdStatus(r.Context(), rel)
 			rel.ProdApprovalRequestID = ""
 			if err := s.store.UpdateAppRelease(r.Context(), rel); err != nil {

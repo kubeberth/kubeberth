@@ -37,7 +37,7 @@ import { ProductionReview, changeLabel, isProduction } from './ProductionReview'
 import { isQuotaCheckBlocked, QuotaCheckNotice, sanitizeDisplayReason } from './QuotaCheckNotice';
 import { summarizeDiffItems } from './ReleaseActionModal';
 import { ReleaseDiffModal } from './ReleaseDiffModal';
-import { summarizeTrackReleases } from './workbench';
+import { resolveProdApprovalPreview } from './releaseTrackLookup';
 import { formatTime } from '../utils';
 import { formatMemberLabel } from '../memberDisplay';
 
@@ -483,72 +483,35 @@ export const ApprovalsView: React.FC<Props> = ({
         targetNamespace: rq.namespace || '',
         clusterName: fallbackClusterName,
       });
-      const [tracksRes, diffRes, relRes] = await Promise.allSettled([
-        api.listReleaseTracks(),
-        rq.releaseId
-          ? api.diffRelease(rq.releaseId, 'prod')
-          : Promise.reject(new Error(zh ? '审批单缺少关联版本 ID，无法预览配置差异。' : 'Request is missing release ID; cannot load diff preview.')),
-        rq.releaseId ? api.getRelease(rq.releaseId) : Promise.resolve(null),
-      ]);
-      if (seq !== prodPreviewSeq.current) return;
-
-      let matchedTrack: ReleaseTrack | undefined;
-      if (tracksRes.status === 'fulfilled') {
-        const list = tracksRes.value.items || [];
-        const reqTrackId = (rq as ResourceRequest & { trackId?: string }).trackId;
-        matchedTrack =
-          list.find((tr) => (tr.releases || []).some((rel) => (rq.releaseId && rel.id === rq.releaseId) || rel.prodApprovalRequestId === rq.id)) ||
-          (reqTrackId ? list.find((tr) => tr.id === reqTrackId) : undefined) ||
-          list.find((tr) => tr.prodSpaceId === rq.spaceId && (!rq.trackName || tr.name === rq.trackName)) ||
-          (list.filter((tr) => tr.prodSpaceId === rq.spaceId).length === 1
-            ? list.find((tr) => tr.prodSpaceId === rq.spaceId)
-            : undefined);
-      }
-
-      const fetchedRel = relRes.status === 'fulfilled' && relRes.value ? relRes.value : undefined;
-      if (!matchedTrack && fetchedRel && tracksRes.status === 'fulfilled') {
-        matchedTrack = (tracksRes.value.items || []).find((tr) => tr.id === fetchedRel.trackId);
-      }
-
-      let trackState: 'ready' | 'unknown' = 'unknown';
-      let liveVersion: string | undefined;
-      let failedVersion: string | undefined;
-      let targetRelease: AppRelease | undefined = fetchedRel;
-      if (matchedTrack) {
-        trackState = 'ready';
-        const summary = summarizeTrackReleases(matchedTrack);
-        liveVersion = summary.liveProdRelease?.version;
-        if (
-          summary.latestProdAttempt?.prodStatus === 'failed' &&
-          summary.latestProdAttempt.id !== summary.liveProdRelease?.id
-        ) {
-          failedVersion = summary.latestProdAttempt.version;
+      const preview = await resolveProdApprovalPreview(
+        rq as ResourceRequest & { trackId?: string },
+        api,
+        {
+          fallbackClusterName,
+          missingReleaseIdMsg: zh
+            ? '审批单缺少关联版本 ID，无法预览配置差异。'
+            : 'Request is missing release ID; cannot load diff preview.',
+          defaultDiffErrorMsg: zh
+            ? '暂时无法获取目标环境资源差异，请检查目标集群连接。'
+            : 'Could not load target change preview.',
+          isStale: () => seq !== prodPreviewSeq.current,
         }
-        targetRelease =
-          (matchedTrack.releases || []).find((r) => (rq.releaseId && r.id === rq.releaseId) || r.prodApprovalRequestId === rq.id) ||
-          fetchedRel ||
-          summary.pendingApprovalRelease;
-      }
+      );
+      if (preview.stale || seq !== prodPreviewSeq.current) return;
 
-      const diffOk = diffRes.status === 'fulfilled';
       setProdPreview({
         loading: false,
-        trackState,
-        track: matchedTrack,
-        targetRelease,
-        liveVersion,
-        failedVersion,
-        diffs: diffOk ? diffRes.value.diffs || [] : [],
-        quotaCheck: diffOk ? diffRes.value.quotaCheck : undefined,
-        diffError: diffOk
-          ? ''
-          : diffRes.reason?.message ||
-            (zh ? '暂时无法获取目标环境资源差异，请检查目标集群连接。' : 'Could not load target change preview.'),
-        targetSpaceName:
-          (diffOk && diffRes.value.targetSpaceName) || rq.spaceName || matchedTrack?.prodSpaceName || '',
-        targetNamespace:
-          (diffOk && diffRes.value.targetNamespace) || rq.namespace || matchedTrack?.prodNamespace || '',
-        clusterName: (diffOk && diffRes.value.clusterName) || fallbackClusterName,
+        trackState: preview.trackState || 'unknown',
+        track: preview.track,
+        targetRelease: preview.targetRelease,
+        liveVersion: preview.liveVersion,
+        failedVersion: preview.failedVersion,
+        diffs: preview.diffs || [],
+        quotaCheck: preview.quotaCheck,
+        diffError: preview.diffError || '',
+        targetSpaceName: preview.targetSpaceName || '',
+        targetNamespace: preview.targetNamespace || '',
+        clusterName: preview.clusterName || fallbackClusterName,
       });
     } else {
       setProdPreview(null);

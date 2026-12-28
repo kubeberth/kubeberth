@@ -239,6 +239,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pctx.Identity.Permissions = tok.Permissions
 	}
 
+	// Mandatory platform policy: unconditionally prohibit AI access from creating, updating,
+	// patching, rewriting, or deleting Ingress / IngressClass resources (including subresources,
+	// batch/collection operations, legacy API groups, and wrapped List payloads), even when
+	// optional Space guardrails are disabled or the space record is missing.
+	if !parsed.IsDiscovery {
+		if msg := checkIngressWritePolicy(r.Method, parsed, peekedBody, r.Header.Get("Content-Type"), h.resolveOpenAPIBase(r)); msg != "" {
+			deny(w, h, pctx, parsed, start, http.StatusForbidden, msg)
+			return
+		}
+	}
+
 	// v0.2 Stateful Delete Guardrail: block DELETE on PVCs & StatefulSets to prevent accidental data loss.
 	if space != nil && !parsed.IsDiscovery && parsed.Verb == "delete" {
 		g := space.Guardrails
@@ -373,7 +384,9 @@ func checkSpaceGuardrails(g store.SpaceGuardrails, parsed ParsedK8sRequest, body
 				reqURL,
 			)
 		}
-	case "ingresses", "httproutes", "tcproutes", "tlsroutes", "gateways":
+	case "ingresses", "ingressclasses":
+		return ingressProhibitedMessage(openAPIBase)
+	case "httproutes", "tcproutes", "tlsroutes", "gateways":
 		if g.BlockDirectExposure {
 			return fmt.Sprintf(
 				"KubeBerth guardrail: direct external route/gateway creation is disabled in this Space. Use `kubectl port-forward` for local testing, or request a managed gateway route via POST %s with {\"type\":\"route\",\"protocol\":\"http\",\"serviceName\":\"<svc>\",\"servicePort\":80,\"subdomain\":\"<sub>\",\"reason\":\"...\"}.",
@@ -402,6 +415,62 @@ func checkSpaceGuardrails(g store.SpaceGuardrails, parsed ParsedK8sRequest, body
 		}
 	}
 	return ""
+}
+
+func ingressProhibitedMessage(openAPIBase string) string {
+	return fmt.Sprintf(
+		"KubeBerth policy: direct Ingress/IngressClass creation, update, patch, rewrite, or deletion via AI access is prohibited regardless of optional Space guardrails. Submit an access intent via POST %s/requests with {\"type\":\"route\",\"protocol\":\"http\",\"serviceName\":\"<svc>\",\"servicePort\":80,\"subdomain\":\"<sub>\",\"reason\":\"...\"} and let the platform map it to Gateway API HTTPRoute by policy (do not select a specific gateway).",
+		openAPIBase,
+	)
+}
+
+func isIngressResourceName(resource string) bool {
+	r := strings.ToLower(strings.TrimSpace(resource))
+	return r == "ingresses" || r == "ingressclasses"
+}
+
+func isIngressKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "ingress" || k == "ingressclass"
+}
+
+func checkIngressWritePolicy(method string, parsed ParsedK8sRequest, body []byte, contentType, openAPIBase string) string {
+	upperMethod := strings.ToUpper(strings.TrimSpace(method))
+	isReadOnly := upperMethod == http.MethodGet || upperMethod == http.MethodHead
+	if isReadOnly {
+		return ""
+	}
+	if isIngressResourceName(parsed.Resource) {
+		return ingressProhibitedMessage(openAPIBase)
+	}
+	if len(body) > 0 && payloadContainsIngressObject(body, contentType) {
+		return ingressProhibitedMessage(openAPIBase)
+	}
+	return ""
+}
+
+func payloadContainsIngressObject(body []byte, contentType string) bool {
+	obj, ok := decodeStructuredObject(body, contentType)
+	if !ok {
+		return false
+	}
+	if kind, ok := obj["kind"].(string); ok {
+		if isIngressKind(kind) {
+			return true
+		}
+		if strings.EqualFold(kind, "List") || strings.EqualFold(kind, "IngressList") || strings.EqualFold(kind, "IngressClassList") {
+			if items, ok := obj["items"].([]any); ok {
+				for _, item := range items {
+					if m, ok := item.(map[string]any); ok {
+						if ik, ok := m["kind"].(string); ok && isIngressKind(ik) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isDisallowedServiceType(body []byte, contentType string) bool {

@@ -8,8 +8,8 @@ import (
 	"unicode"
 )
 
-const GatewayAPIManifestURL = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml"
-const EnvoyGatewayManifestURL = "https://github.com/envoyproxy/gateway/releases/download/v1.2.6/install.yaml"
+const GatewayAPIManifestURL = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml"
+const EnvoyGatewayManifestURL = "https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml"
 
 // BootstrapSources are administrator-trusted manifests on the target host/network.
 // Explicit sources override the proxy. No implicit third-party fallback is used.

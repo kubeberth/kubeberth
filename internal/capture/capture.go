@@ -539,7 +539,7 @@ func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan
 		exposedByRes[resID] = append(exposedByRes[resID], ec)
 	}
 
-	// Structured values.yaml model (cleanly separated into global/infra, workloads, services, ingresses, storage, dependencies, config, secrets)
+	// Structured values.yaml model (cleanly separated into global/infra, workloads, services, storage, dependencies, config, secrets)
 	values := map[string]any{
 		"global": map[string]any{
 			"imageRegistry": strings.TrimRight(strings.TrimSpace(req.ImageRegistry), "/"),
@@ -548,7 +548,6 @@ func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan
 	}
 	workloadsVal := map[string]any{}
 	servicesVal := map[string]any{}
-	ingressesVal := map[string]any{}
 	storageVal := map[string]any{}
 	depsVal := map[string]any{}
 	configVal := map[string]any{}
@@ -576,7 +575,6 @@ func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan
 	}
 	workloadSchemaProps := map[string]any{}
 	serviceSchemaProps := map[string]any{}
-	ingressSchemaProps := map[string]any{}
 	storageSchemaProps := map[string]any{}
 	depSchemaProps := map[string]any{}
 	configSchemaProps := map[string]any{}
@@ -788,40 +786,7 @@ func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan
 		templates["service-"+sanitizeHelmName(cp.Name)+".yaml"] = rendered
 	}
 
-	// Process Ingresses
-	for _, item := range snap.ings {
-		id := "Ingress/" + item.Name
-		if !selectAll && !selected[id] {
-			continue
-		}
-		cp := item.DeepCopy()
-		cp.APIVersion = "networking.k8s.io/v1"
-		cp.Kind = "Ingress"
-		cleanObjectMeta(&cp.ObjectMeta)
-		cp.Status = networkingv1.IngressStatus{}
-
-		key := sanitizeValueKey(cp.Name)
-		firstHost := ""
-		if len(cp.Spec.Rules) > 0 && cp.Spec.Rules[0].Host != "" {
-			firstHost = cp.Spec.Rules[0].Host
-			cp.Spec.Rules[0].Host = "__KB_ING_HOST__"
-		}
-		ingressesVal[key] = map[string]any{"host": firstHost}
-		ingressSchemaProps[key] = map[string]any{
-			"type":              "object",
-			"title":             fmt.Sprintf("Ingress: %s", cp.Name),
-			"x-kubeberth-layer": "infra",
-			"properties": map[string]any{
-				"host": map[string]any{"type": "string", "title": "访问域名"},
-			},
-		}
-		rendered, err := marshalCleanK8sObject(cp)
-		if err != nil {
-			return nil, err
-		}
-		rendered = strings.ReplaceAll(rendered, "__KB_ING_HOST__", fmt.Sprintf("{{ .Values.ingresses.%s.host }}", key))
-		templates["ingress-"+sanitizeHelmName(cp.Name)+".yaml"] = rendered
-	}
+	// Legacy Ingresses are read-only inventory only and are no longer exported into Helm chart templates.
 
 	// Process PVCs
 	for _, item := range snap.pvcs {
@@ -1028,10 +993,6 @@ func buildChart(snap *rawNamespaceSnapshot, req ExportRequest, plan *CapturePlan
 	if len(servicesVal) > 0 {
 		values["services"] = servicesVal
 		schemaProps["services"] = map[string]any{"type": "object", "title": "服务入口 (Infra)", "x-kubeberth-layer": "infra", "properties": serviceSchemaProps}
-	}
-	if len(ingressesVal) > 0 {
-		values["ingresses"] = ingressesVal
-		schemaProps["ingresses"] = map[string]any{"type": "object", "title": "域名路由 (Infra)", "x-kubeberth-layer": "infra", "properties": ingressSchemaProps}
 	}
 	if len(storageVal) > 0 {
 		values["storage"] = storageVal

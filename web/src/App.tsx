@@ -10,6 +10,7 @@ import {
   Search,
   FileSpreadsheet,
   Globe,
+  Info,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -64,6 +65,9 @@ const HelmDeliveryView = lazyView(() =>
   import('./components/HelmDeliveryView').then((m) => ({ default: m.HelmDeliveryView }))
 );
 const AuditView = lazyView(() => import('./components/AuditView').then((m) => ({ default: m.AuditView })));
+const PlatformVersionView = lazyView(() =>
+  import('./components/PlatformVersionView').then((m) => ({ default: m.PlatformVersionView }))
+);
 
 class ViewBoundary extends React.Component<
   { zh: boolean; children: React.ReactNode },
@@ -123,6 +127,7 @@ const VALID_TABS = new Set([
   'plugins',
   'market',
   'audit',
+  'settings',
   'portal',
 ]);
 
@@ -207,7 +212,10 @@ function Shell() {
   const [jumpSpaceId, setJumpSpaceId] = useState<string | undefined>(initRoute.spaceId);
   const [morePluginsOpen, setMorePluginsOpen] = useState(false);
   const [platformSettingsOpen, setPlatformSettingsOpen] = useState(
-    () => initRoute.tab === 'plugins' || (initRoute.tab === 'pools' && initRoute.panel === 'registries')
+    () =>
+      initRoute.tab === 'plugins' ||
+      initRoute.tab === 'settings' ||
+      (initRoute.tab === 'pools' && initRoute.panel === 'registries')
   );
   const [cmdOpen, setCmdOpen] = useState(false);
   const [showPwdModal, setShowPwdModal] = useState(false);
@@ -265,7 +273,11 @@ function Shell() {
       setActiveTabState(r.tab);
       setJumpSpaceId(r.spaceId);
       setInviteCode(r.inviteCode);
-      if (r.tab === 'plugins' || (r.tab === 'pools' && r.panel === 'registries')) {
+      if (
+        r.tab === 'plugins' ||
+        r.tab === 'settings' ||
+        (r.tab === 'pools' && r.panel === 'registries')
+      ) {
         setPlatformSettingsOpen(true);
       }
     };
@@ -569,7 +581,9 @@ function Shell() {
   const componentCluster = componentId && componentId !== '__invalid__' ? clusters.find(c => c.id === componentId) : undefined;
   const componentMissing = componentPage && !!explicitComponentId && !componentCluster;
   const inClusterWorkspace = activeTab === 'clusters' || isClusterResourcePage;
-  const acrossClusters = !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins'].includes(activeTab) || isRegistriesPage;
+  const acrossClusters =
+    !componentPage && ['teams', 'clusters', 'releases', 'market', 'plugins', 'settings'].includes(activeTab) ||
+    isRegistriesPage;
   const roleLabel = formatRoleLabel(user.role, zh);
   const extensions = [
     ...(morePluginsOpen ? globalPlugins : pinnedGlobalPlugins).map((p) => ({
@@ -650,6 +664,14 @@ function Shell() {
                 >
                   <Container size={15} />
                   <span>{t.nav.registries}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-current={activeTab === 'settings' ? 'page' : undefined}
+                  onClick={() => setActiveTab('settings/version')}
+                >
+                  <Info size={15} />
+                  <span>{t.nav.version}</span>
                 </button>
               </div>
             )}
@@ -763,8 +785,10 @@ function Shell() {
                   (componentPage
                     ? (zh ? '集群管理 / 集群组件' : 'Clusters / Components')
                     : isRegistriesPage
-                      ? (zh ? '平台设置 / 镜像仓库' : 'Platform Settings / Registries')
-                      : activeTab === 'plugins'
+                      ? (zh ? '平台设置 / 仓库连接' : 'Platform Settings / Repositories')
+                      : activeTab === 'settings'
+                        ? (zh ? '平台设置 / 版本与升级' : 'Platform Settings / Version & Upgrade')
+                        : activeTab === 'plugins'
                         ? (zh ? '平台设置 / 扩展' : 'Platform Settings / Extensions')
                         : activeGlobalPlugin?.displayName || '')}
               </span>
@@ -821,6 +845,7 @@ function Shell() {
                     memberNames={memberNames}
                     admin={isGlobalAdmin}
                     currentTeamId={user.teamId}
+                    currentUserKey={user.id?.trim() || user.username?.trim() || ''}
                     loading={!globalLoaded}
                     dataError={globalError}
                     teams={managedTeams}
@@ -896,6 +921,8 @@ function Shell() {
                   <ResourcePoolsView
                     embedded={!isRegistriesPage}
                     initialTab={isRegistriesPage ? 'registries' : activeClusterResourceTab}
+                    initialRepoTab={route.query?.get('section') === 'source' ? 'source' : 'registries'}
+                    teams={teams}
                     initialSpaceId={route.query?.get('space') || undefined}
                     initialResource={route.query?.get('resource') || undefined}
                     teamNames={Object.fromEntries(teams.map((tm) => [
@@ -963,7 +990,10 @@ function Shell() {
                     onRefreshGlobal={loadGlobal}
                   />
                 )}
-                {(['plugins', 'clusters', 'pools', 'audit'].includes(activeTab) && !isGlobalAdmin) && (
+                {activeTab === 'settings' && isGlobalAdmin && (
+                  <PlatformVersionView version={serverVersion} mode={mode} />
+                )}
+                {(['plugins', 'clusters', 'pools', 'audit', 'settings'].includes(activeTab) && !isGlobalAdmin) && (
                   <p className="kb-card p-5" role="alert">
                     {activeTab === 'audit'
                       ? (zh ? '全局操作审计仅限平台管理员与运维查看；团队负责人可在「项目空间」与「审批中心」查看本团队变更记录。' : 'Global audit logs are restricted to Platform Admins and Ops. Team leads can view team activity inside Project Spaces and Approvals.')

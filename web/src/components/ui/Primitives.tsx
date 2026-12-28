@@ -185,10 +185,11 @@ export const CommandPalette: React.FC<{
       { id: 'nav-routes', group: t.nav.clusters, title: lang === 'zh' ? '访问入口' : 'Routes', tab: 'pools/routes', icon: <Globe className="w-4 h-4 text-indigo-500" /> },
       { id: 'nav-plugins', group: t.nav.platformSettings, title: t.nav.extensions, tab: 'plugins', icon: <Puzzle className="w-4 h-4 text-violet-500" /> },
       { id: 'nav-registries', group: t.nav.platformSettings, title: t.nav.registries, tab: 'pools/registries', icon: <Database className="w-4 h-4 text-indigo-500" /> },
+      { id: 'nav-version', group: t.nav.platformSettings, title: t.nav.version, tab: 'settings/version', icon: <ShieldCheck className="w-4 h-4 text-slate-500" /> },
       { id: 'nav-audit', group: t.nav.infraSection, title: lang === 'zh' ? '操作审计' : 'Audit log', tab: 'audit', icon: <ShieldCheck className="w-4 h-4 text-slate-500" /> },
     ];
     for (const n of navs) {
-      if (!globalAdmin && ['plugins', 'clusters', 'pools/usage', 'pools/storage', 'pools/routes', 'pools/registries', 'audit'].includes(n.tab)) continue;
+      if (!globalAdmin && ['plugins', 'clusters', 'pools/usage', 'pools/storage', 'pools/routes', 'pools/registries', 'settings/version', 'audit'].includes(n.tab)) continue;
       list.push({
         id: n.id,
         group: n.group,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -17,7 +18,49 @@ import (
 const (
 	settingMarketSources          = "market_helm_sources_json"
 	settingMarketAllowSelfPublish = "market_allow_self_publish"
+
+	marketSourceStatusUnpublished = "unpublished"
+	unpublishedOfficialErrMsg     = "this Helm repository URL points to an unpublished official charts/index.yaml source (plugins/index.json is a different format); configure a custom/private Helm repository or upload a local .tgz chart instead"
 )
+
+var unpublishedBuiltinMarketSourceURLs = map[string]struct{}{
+	"https://kubeberth.github.io/plugins/charts/index.yaml":               {},
+	"https://cnb.cool/kubeberth/plugins/-/git/raw/main/charts/index.yaml": {},
+}
+
+func canonicalRepoIndexURL(raw string) (string, error) {
+	normalized, err := helm.NormalizeRepoIndexURL(raw)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(normalized)
+	if err != nil {
+		return "", err
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") || port == "" {
+		u.Host = host
+	} else {
+		u.Host = host + ":" + port
+	}
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func isUnpublishedOfficialHelmURL(raw string) bool {
+	canonical, err := canonicalRepoIndexURL(raw)
+	if err != nil {
+		return false
+	}
+	_, ok := unpublishedBuiltinMarketSourceURLs[strings.ToLower(canonical)]
+	return ok
+}
+
+func isUnpublishedMarketSource(src MarketSource) bool {
+	return isUnpublishedOfficialHelmURL(src.URL)
+}
 
 // MarketSource represents an external Helm Chart Repository (index.yaml)
 // hosted by KubeBerth official mirrors or third-party plugin authors ($0 central storage).
@@ -35,31 +78,43 @@ type MarketSource struct {
 }
 
 type marketSourceView struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	URL         string    `json:"url"`
-	Region      string    `json:"region"`
-	Trust       string    `json:"trust"`
-	Enabled     bool      `json:"enabled"`
-	HasToken    bool      `json:"hasToken"`
-	Builtin     bool      `json:"builtin,omitempty"`
-	Description string    `json:"description,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	URL           string    `json:"url"`
+	Region        string    `json:"region"`
+	Trust         string    `json:"trust"`
+	Enabled       bool      `json:"enabled"`
+	HasToken      bool      `json:"hasToken"`
+	Builtin       bool      `json:"builtin,omitempty"`
+	Available     bool      `json:"available"`
+	Status        string    `json:"status,omitempty"`
+	LegacyEnabled bool      `json:"legacyEnabled,omitempty"`
+	Description   string    `json:"description,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func toMarketSourceView(s MarketSource) marketSourceView {
-	return marketSourceView{
+	unpublished := isUnpublishedMarketSource(s)
+	view := marketSourceView{
 		ID:          s.ID,
 		Name:        s.Name,
 		URL:         s.URL,
 		Region:      s.Region,
 		Trust:       s.Trust,
-		Enabled:     s.Enabled,
+		Enabled:     s.Enabled && !unpublished,
 		HasToken:    strings.TrimSpace(s.AuthToken) != "",
 		Builtin:     s.Builtin,
+		Available:   !unpublished,
 		Description: s.Description,
 		CreatedAt:   s.CreatedAt,
 	}
+	if unpublished {
+		view.Status = marketSourceStatusUnpublished
+		if s.Enabled {
+			view.LegacyEnabled = true
+		}
+	}
+	return view
 }
 
 func defaultMarketSources() []MarketSource {
@@ -72,7 +127,7 @@ func defaultMarketSources() []MarketSource {
 			Trust:       "official",
 			Enabled:     false,
 			Builtin:     true,
-			Description: "官方国际 Helm 仓库（发布 charts/index.yaml 后即可开启）。",
+			Description: "暂未发布 charts/index.yaml。",
 		},
 		{
 			ID:          "official-cn",
@@ -82,7 +137,7 @@ func defaultMarketSources() []MarketSource {
 			Trust:       "official",
 			Enabled:     false,
 			Builtin:     true,
-			Description: "官方国内加速镜像源（发布 charts/index.yaml 后即可开启）。",
+			Description: "暂未发布 charts/index.yaml。",
 		},
 	}
 }
@@ -170,7 +225,7 @@ func (s *Server) createMarketSource(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "source name is required (up to 80 characters)")
 		return
 	}
-	normalizedURL, err := helm.NormalizeRepoIndexURL(in.URL)
+	normalizedURL, err := canonicalRepoIndexURL(in.URL)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -189,10 +244,15 @@ func (s *Server) createMarketSource(w http.ResponseWriter, r *http.Request) {
 	}
 	list := s.loadMarketSources(r.Context())
 	for _, existing := range list {
-		if existing.URL == normalizedURL {
+		existingCanonical, err := canonicalRepoIndexURL(existing.URL)
+		if (err == nil && existingCanonical == normalizedURL) || existing.URL == normalizedURL {
 			writeErr(w, 409, "a source with this repository URL already exists")
 			return
 		}
+	}
+	if enabled && isUnpublishedOfficialHelmURL(normalizedURL) {
+		writeErr(w, 409, unpublishedOfficialErrMsg)
+		return
 	}
 	created := MarketSource{
 		ID:          "src-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
@@ -252,7 +312,7 @@ func (s *Server) updateMarketSource(w http.ResponseWriter, r *http.Request) {
 		cur.Name = n
 	}
 	if in.URL != nil {
-		u, err := helm.NormalizeRepoIndexURL(*in.URL)
+		u, err := canonicalRepoIndexURL(*in.URL)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -270,6 +330,10 @@ func (s *Server) updateMarketSource(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Enabled != nil {
 		cur.Enabled = *in.Enabled
+	}
+	if cur.Enabled && isUnpublishedMarketSource(cur) {
+		writeErr(w, 409, unpublishedOfficialErrMsg)
+		return
 	}
 	list[idx] = cur
 	if err := s.saveMarketSources(r.Context(), list); err != nil {
@@ -338,7 +402,7 @@ func (s *Server) listMarketSourcesCatalog(w http.ResponseWriter, r *http.Request
 	)
 
 	for _, src := range sources {
-		if !src.Enabled {
+		if !src.Enabled || isUnpublishedMarketSource(src) {
 			continue
 		}
 		if filterSource != "" && src.ID != filterSource {
@@ -428,6 +492,10 @@ func (s *Server) importMarketSourceChart(w http.ResponseWriter, r *http.Request)
 			src = &cp
 			break
 		}
+	}
+	if src != nil && isUnpublishedMarketSource(*src) {
+		writeErr(w, 409, unpublishedOfficialErrMsg)
+		return
 	}
 	if src == nil || !src.Enabled {
 		writeErr(w, 404, "enabled market source not found")

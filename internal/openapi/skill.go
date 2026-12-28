@@ -63,6 +63,29 @@ func RenderSkillMarkdown(sc SkillContext, lang string) string {
 			reg = "(暂未绑定私有镜像仓，如需构建推送镜像请联系管理员绑定)"
 		}
 	}
+	safeRepoURL, safeRepoBranch := store.SafeSourceRepoForDisplay(sc.Space.SourceRef, sc.Space.SourceBranch)
+	effectiveBranch := safeRepoBranch
+	if effectiveBranch == "" {
+		effectiveBranch = "main"
+	}
+	var repoContextEN, repoContextZH, buildGuidanceEN, buildGuidanceZH string
+	buildGitURL := "https://github.com/org/repo.git"
+	buildGitRef := "main"
+	imagePathHintEN := "`$KB_REGISTRY/<app-name>:<tag>` (built and pushed by the cluster)"
+	imagePathHintZH := "`$KB_REGISTRY/<应用名>:<标签>`（由集群构建并推送）"
+	if safeRepoURL != "" {
+		buildGitURL = safeRepoURL
+		buildGitRef = effectiveBranch
+		repoContextEN = fmt.Sprintf("`%s` (branch: `%s`, non-sensitive metadata only)", safeRepoURL, effectiveBranch)
+		repoContextZH = fmt.Sprintf("`%s`（分支: `%s`，仅含非敏感仓库信息）", safeRepoURL, effectiveBranch)
+		buildGuidanceEN = fmt.Sprintf("Commit changes cleanly and push to `%s` (`%s`) before triggering the build. Omitting `gitUrl` or `gitRef` reuses this Space's bound repo and branch (an explicit different repo defaults `gitRef` to `main`). Never embed Git tokens or credentials in URLs or Skill files. Image path: %s.", safeRepoURL, effectiveBranch, imagePathHintEN)
+		buildGuidanceZH = fmt.Sprintf("请先按规范提交并推送代码至 `%s`（分支 `%s`），再触发构建。省略 `gitUrl` 或 `gitRef` 时默认复用当前空间绑定的仓库与分支（显式指定其他仓库时默认分支为 `main`，不继承原空间分支）。禁止在仓库地址或 Skill 中携带任何凭据。镜像路径：%s。", safeRepoURL, effectiveBranch, imagePathHintZH)
+	} else {
+		repoContextEN = "(not bound — optional; pass `gitUrl` and `gitRef` when triggering source builds)"
+		repoContextZH = "(暂未绑定 — 可选；发起源码构建时按需传入 `gitUrl` 与 `gitRef`)"
+		buildGuidanceEN = fmt.Sprintf("Commit changes cleanly and push to your Git HTTPS repo before triggering the build. Never embed Git tokens or credentials in URLs or Skill files. Image path: %s.", imagePathHintEN)
+		buildGuidanceZH = fmt.Sprintf("请先按规范提交并推送代码至 Git HTTPS 仓库，再触发构建。禁止在仓库地址或 Skill 中携带任何凭据。镜像路径：%s。", imagePathHintZH)
+	}
 	baseDomain := sc.Cluster.PoolConfig.BaseDomain
 	if baseDomain == "" {
 		baseDomain = "dev.local"
@@ -152,6 +175,7 @@ Never open, read, print, copy or upload kubeconfig.yaml, mcp.json, client creden
 - **Authorized Namespace**: `+"`%s`"+` (strictly scoped)
 - **Space Quota**: %s (Default Container LimitRange: CPU `+"`%s`"+`, Memory `+"`%s`"+`)
 - **Container Registry**: `+"`%s`"+`
+- **Source Repository**: %s
 - **Gateway API Base Domain**: `+"`*.%s`"+` (Active Gateway: `+"`%s`"+`)
 - **Tri-Color Auto-Approval**: %s
 
@@ -174,7 +198,7 @@ curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/secrets"
 `+"```"+`
 
 ## 4. Infrastructure Self-Service OpenAPI (Storage / Gateway API Route / Quota)
-Do NOT directly create `+"`PersistentVolumeClaim`"+`, `+"`HTTPRoute`"+`, `+"`TCPRoute`"+`, `+"`Ingress`"+`, `+"`NodePort`"+`, or `+"`hostPath`"+`, and do NOT delete PVCs/StatefulSets.
+Do NOT directly create, update, patch, rewrite, or delete `+"`Ingress`"+`/`+"`IngressClass`"+` (always prohibited even when optional guardrails are off). Also do NOT directly create `+"`PersistentVolumeClaim`"+`, `+"`HTTPRoute`"+`, `+"`TCPRoute`"+`, `+"`NodePort`"+`, or `+"`hostPath`"+`, and do NOT delete PVCs/StatefulSets. Submit access intent only (`+"`type:\"route\"`"+`) without selecting a specific gateway; the platform maps it to Gateway API `+"`HTTPRoute`"+`/`+"`TCPRoute`"+` by policy.
 `+"```bash"+`
 # A. Inspect Space, Quota, Vault Secrets & Allocated Resources
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
@@ -197,13 +221,14 @@ curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/requests/<REQUEST_ID>"
 If `+"`status == \"pending\"`"+`, tell the user the `+"`requestId`"+` and approver contact (**%s — %s**), then resume after approval.
 
 ## 5. One-Click AI Diagnostics & In-Cluster Source Build (No Local Docker!)
+%s
 `+"```bash"+`
 # One-click Space Diagnostics (unhealthy Pods, last 50 log lines, Warning Events, hints)
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space/diagnose"
 
 # Trigger In-Cluster Source Build (Kaniko builds native %s image & pushes to Space Registry)
 curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
-  -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
+  -d '{"appName":"my-app","gitUrl":"%s","gitRef":"%s","dockerfilePath":"Dockerfile"}'
 `+"```"+`
 `,
 			sc.Space.Namespace, version.Version, sc.Space.Name, sc.Space.Namespace,
@@ -213,13 +238,17 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			sc.Space.Namespace,
 			quotaSummary, defCPU, defMem,
 			reg,
+			repoContextEN,
 			baseDomain, gwName,
 			policySummaryEN,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
 			storageCommentEN,
 			approverName, approverContact,
+			buildGuidanceEN,
 			sc.Cluster.Arch,
+			buildGitURL,
+			buildGitRef,
 		))
 	} else {
 		b.WriteString(fmt.Sprintf(`---
@@ -240,6 +269,7 @@ description: KubeBerth %s 项目空间 %s (%s) 的部署规范、三色自助审
 - **授权命名空间**: `+"`%s`"+` (严格限定在此命名空间内操作)
 - **空间配额**: %s（容器默认 LimitRange: CPU `+"`%s`"+`, 内存 `+"`%s`"+`）
 - **绑定镜像仓库**: `+"`%s`"+`
+- **关联源码仓库**: %s
 - **Gateway API 基础域名**: `+"`*.%s`"+`（当前网关: `+"`%s`"+`）
 - **审批规则**: %s
 
@@ -262,7 +292,7 @@ curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/secrets"
 `+"```"+`
 
 ## 4. 基础设施自助申请 OpenAPI（存储 / Gateway API 路由 / 配额扩容）
-**禁止直接通过 `+"`kubectl`"+` 创建** `+"`PVC`"+`、`+"`HTTPRoute/TCPRoute/Ingress`"+`、`+"`NodePort`"+` 或 `+"`hostPath`"+`，**禁止删除 PVC / StatefulSet**。
+**绝对禁止**通过 `+"`kubectl`"+` 直接创建、更新、改写或删除 `+"`Ingress`"+`/`+"`IngressClass`"+`（即使关闭可选护栏也始终拒绝）。同时**禁止直接创建** `+"`PVC`"+`、`+"`HTTPRoute/TCPRoute`"+`、`+"`NodePort`"+` 或 `+"`hostPath`"+`，**禁止删除 PVC / StatefulSet**。外部访问统一只提交访问意图（`+"`type:\"route\"`"+`），不要指定具体网关或 IngressClass，由平台按策略映射为 Gateway API `+"`HTTPRoute`"+`/`+"`TCPRoute`"+`。
 `+"```bash"+`
 # A. 查询空间配额、密钥列表、绑定镜像仓与已分配存储/路由
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space"
@@ -285,13 +315,14 @@ curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/requests/<REQUEST_ID>"
 若返回 `+"`status == \"pending\"`"+`（红灯人工审批），请立刻告知使用者申请单号并联系 **%s（%s）** 审批，获批后再轮询继续部署。
 
 ## 5. 一键排障诊断 & 免本地 Docker 集群内源码构建
+%s
 `+"```bash"+`
 # 一键诊断空间内所有异常 Pod（聚合近 50 行崩溃日志、Warning 事件与通俗根因提示）
 curl -sS -H "Authorization: Bearer $KB_TOKEN" "$KB_API/space/diagnose"
 
 # 免本地 Docker 触发集群内源码构建（自动构建匹配 %s 架构的镜像并推送到空间镜像仓）
 curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Content-Type: application/json" \
-  -d '{"appName":"my-app","gitUrl":"https://github.com/org/repo.git","gitRef":"main","dockerfilePath":"Dockerfile"}'
+  -d '{"appName":"my-app","gitUrl":"%s","gitRef":"%s","dockerfilePath":"Dockerfile"}'
 `+"```"+`
 `,
 			sc.Space.Namespace, version.Version, sc.Space.Name, sc.Space.Namespace,
@@ -301,13 +332,17 @@ curl -sS -X POST "$KB_API/builds" -H "Authorization: Bearer $KB_TOKEN" -H "Conte
 			sc.Space.Namespace,
 			quotaSummary, defCPU, defMem,
 			reg,
+			repoContextZH,
 			baseDomain, gwName,
 			policySummaryZH,
 			sc.Space.Namespace, sc.Space.Namespace,
 			vaultBlock.String(),
 			storageCommentZH,
 			approverName, approverContact,
+			buildGuidanceZH,
 			sc.Cluster.Arch,
+			buildGitURL,
+			buildGitRef,
 		))
 	}
 

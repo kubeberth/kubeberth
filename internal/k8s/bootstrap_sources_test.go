@@ -153,7 +153,8 @@ func TestMirrorPreservationAndK3sDownloadFailure(t *testing.T) {
 func TestEnvoyBootstrapRejectsAmbiguousCRDStructure(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "mutation")
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\ntouch \"$BOOTSTRAP_TEST_MARKER\"\n"), 0700); err != nil {
+	stub := "#!/bin/sh\ncase \"$1\" in\n  create|apply|patch|delete) touch \"$BOOTSTRAP_TEST_MARKER\" ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0700); err != nil {
 		t.Fatal(err)
 	}
 	download := `cat > "$kb_envoy_tmp/install.yaml" <<'MANIFEST'

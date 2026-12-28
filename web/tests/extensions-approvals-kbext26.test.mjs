@@ -1,10 +1,39 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
-const readComp = (name) =>
-  readFileSync(fileURLToPath(new URL(`../src/components/${name}`, import.meta.url)), 'utf8');
+const compDir = dirname(fileURLToPath(new URL('../src/components/PluginsView.tsx', import.meta.url)));
+const nodeRequire = createRequire(import.meta.url);
+const readComp = (name) => readFileSync(resolve(compDir, name), 'utf8');
+
+function loadCompModule(name, cache = new Map()) {
+  const fullPath = name.startsWith('/') ? name : resolve(compDir, name);
+  if (cache.has(fullPath)) return cache.get(fullPath).exports;
+  const source = readFileSync(fullPath, 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    fileName: fullPath,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const mod = { exports: {} };
+  cache.set(fullPath, mod);
+  const localRequire = (spec) => {
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      const target = resolve(dirname(fullPath), spec.endsWith('.ts') || spec.endsWith('.tsx') ? spec : `${spec}.ts`);
+      return loadCompModule(target, cache);
+    }
+    return nodeRequire(spec);
+  };
+  new Function('require', 'module', 'exports', transpiled)(localRequire, mod, mod.exports);
+  return mod.exports;
+}
 
 test('MarketView implements minimalist 2-tab Extensions (Installed default, Discover), More menu, no marketing cards, no approval-notifier duplication', () => {
   const src = readComp('MarketView.tsx');
@@ -44,14 +73,72 @@ test('PluginsView fixes 375px header wrapping, separates Available Components fr
   assert.doesNotMatch(src, /<option value="approval-notifier">/, 'PluginsView modal must not offer approval-notifier type');
   assert.match(src, /#\/approvals\?tab=notifiers/, 'PluginsView modal must link approval bots to #/approvals?tab=notifiers');
 
-  // KBComponentCleanup26: independent Available Components & Default Gateway, no Step 1/Step 2 or Zot-as-step-1 copy
-  assert.match(src, /zh \? '可用组件' : 'Available Components'/, 'Cluster mode must label Available Components independently');
-  assert.match(src, /zh \? '默认网关' : 'Default Gateway'/, 'Cluster mode must label Default Gateway independently');
+  // KB13Gateway: guided gateway workflow with Zot separated into trial section and real state behavior
+  assert.match(src, /deriveGatewaySetupStep/, 'Cluster mode must use deriveGatewaySetupStep for single next-step state');
+  assert.match(src, /partitionClusterCatalog/, 'Cluster mode must separate gateway controllers from Zot trial section');
+  assert.match(src, /registryTrials/, 'Cluster mode must render Zot in a dedicated trial section');
+  assert.match(src, /source:\s*installTarget\.builtin\s*\?\s*'builtin'\s*:\s*undefined/, 'Built-in install must send source=builtin');
   assert.match(src, /平台设置 → 镜像仓库/, 'Must clarify registries are managed under Platform Settings → Registries');
-  assert.match(src, /已配置默认网关/, 'Must explicitly distinguish configured default gateway');
-  assert.match(src, /已检测 · 未选择默认网关/, 'Must explicitly distinguish detected but unselected gateway without asking to reinstall');
-  assert.match(src, /未检测 · 默认网关未配置/, 'Must explicitly distinguish undetected gateway');
   assert.doesNotMatch(src, /第一步|第二步|Step 1|Step 2|插件源设置|插件中心/, 'Must remove Step 1/Step 2 and legacy Plugin Center/Source wording');
+
+  const flow = loadCompModule('gatewaySetupFlow.ts');
+  const baseAdapter = {
+    id: 'gateway-api',
+    name: 'Kubernetes Gateway API (Standard)',
+    category: 'gateway-api',
+    supportsHttp: true,
+    supportsTcp: false,
+    httpRouteReady: true,
+    tcpRouteReady: false,
+    detected: false,
+    apiDetected: false,
+    controllerReady: false,
+    entrypointReady: false,
+    active: false,
+    acceptedClasses: [],
+    readyGateways: [],
+  };
+  const readyStep = flow.deriveGatewaySetupStep({
+    hasCluster: true,
+    loading: false,
+    error: '',
+    adapters: [
+      baseAdapter,
+      { ...baseAdapter, id: 'traefik', name: 'Traefik', detected: true, apiDetected: true, controllerReady: true, entrypointReady: true, active: true, acceptedClasses: ['kubeberth-traefik'], readyGateways: ['kubeberth-system/kubeberth-gateway'] },
+    ],
+    watch: null,
+    activeClusterId: 'c1',
+    zh: true,
+  });
+  assert.equal(readyStep.id, 'ready');
+  assert.match(readyStep.title, /默认网关已就绪/);
+
+  const detectedStep = flow.deriveGatewaySetupStep({
+    hasCluster: true,
+    loading: false,
+    error: '',
+    adapters: [
+      baseAdapter,
+      { ...baseAdapter, id: 'traefik', name: 'Traefik', detected: true, apiDetected: true, controllerReady: true, acceptedClasses: ['kubeberth-traefik'] },
+    ],
+    watch: null,
+    activeClusterId: 'c1',
+    zh: true,
+  });
+  assert.equal(detectedStep.id, 'controller-ready-need-select');
+  assert.match(detectedStep.summary, /无需重复安装/);
+
+  const missingStep = flow.deriveGatewaySetupStep({
+    hasCluster: true,
+    loading: false,
+    error: '',
+    adapters: [baseAdapter],
+    watch: null,
+    activeClusterId: 'c1',
+    zh: true,
+  });
+  assert.equal(missingStep.id, 'not-installed');
+  assert.match(missingStep.title, /尚未配置可用网关/);
 });
 
 test('ApprovalsView supports #/approvals?tab=notifiers, mobile visible actions, and accurate post-approval wording', () => {

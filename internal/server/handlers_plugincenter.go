@@ -318,6 +318,9 @@ func (s *Server) installParsedPlugin(
 		}
 		found = p
 	}
+	if err := guardGatewayPluginVersionInstall(found, entry); err != nil {
+		return nil, err
+	}
 	appliedResources := []string{}
 	autoRegisteredRegistry := ""
 
@@ -334,6 +337,7 @@ func (s *Server) installParsedPlugin(
 
 		registryPort := ""
 		isRegistry := entry.ID == "local-registry" || entry.Name == "local-registry"
+		var manifestDocs []string
 		for _, mRef := range entry.Manifests {
 			var rawYAML string
 			if mRef.Path != "" {
@@ -363,9 +367,15 @@ func (s *Server) installParsedPlugin(
 					return nil, err
 				}
 			}
-			resList, err := plugincenter.ApplyYAMLManifests(ctx, cc.RestConfig, rawYAML, entry.TargetNamespace)
+			if strings.TrimSpace(rawYAML) != "" {
+				manifestDocs = append(manifestDocs, rawYAML)
+			}
+		}
+		if len(manifestDocs) > 0 {
+			combinedYAML := strings.Join(manifestDocs, "\n---\n")
+			resList, err := plugincenter.ApplyYAMLManifests(ctx, cc.RestConfig, combinedYAML, entry.TargetNamespace)
 			if err != nil {
-				return nil, fmt.Errorf("apply plugin manifest (%s%s): %w", mRef.Path, mRef.URL, err)
+				return nil, fmt.Errorf("apply plugin manifests: %w", err)
 			}
 			appliedResources = append(appliedResources, resList...)
 		}
@@ -419,13 +429,6 @@ func (s *Server) installParsedPlugin(
 			}
 		}
 
-		// If envoy-gateway plugin installed, refresh cluster gateway detection automatically
-		if entry.ID == "envoy-gateway" || entry.GatewayKind == "envoy-gateway" {
-			cl.PoolConfig.GatewayPlugin = "envoy-gateway"
-			cl.PoolConfig.RouteProvider = "envoy-gateway"
-			_ = s.store.UpdateClusterMeta(ctx, cl)
-		}
-
 	case "webhook-config":
 		if strings.TrimSpace(cfg["webhookUrl"]) == "" {
 			return nil, fmt.Errorf("webhookUrl is required for webhook-config plugin %s", entry.ID)
@@ -447,6 +450,13 @@ func (s *Server) installParsedPlugin(
 	}
 	cfg["version"] = entry.Version
 	cfg["installMode"] = entry.InstallMode
+	if img, ver := expectedControllerImageVersion(entry); img != "" {
+		cfg["expectedControllerImage"] = img
+		if ver != "" {
+			cfg["expectedControllerVersion"] = ver
+		}
+		cfg["controllerVersionStatus"] = "expected"
+	}
 	if clusterID != "" {
 		cfg["clusterId"] = clusterID
 	}
@@ -510,6 +520,38 @@ func (s *Server) installParsedPlugin(
 		"appliedResources":       appliedResources,
 		"autoRegisteredRegistry": autoRegisteredRegistry,
 	}, nil
+}
+
+func guardGatewayPluginVersionInstall(found *store.Plugin, entry plugincenter.PluginCatalogEntry) error {
+	if found == nil {
+		return nil
+	}
+	if entry.Type != "route-provider" && strings.TrimSpace(entry.GatewayKind) == "" {
+		return nil
+	}
+	installedVer := strings.TrimSpace(found.Config["version"])
+	wantVer := strings.TrimSpace(entry.Version)
+	if installedVer == "" || wantVer == "" || installedVer == wantVer {
+		return nil
+	}
+	return fmt.Errorf("gateway plugin %s is already installed at version %s (requested %s); ordinary install refuses silent upgrade or switching the active gateway. Perform a dedicated upgrade after reviewing compatibility and live traffic risk", entry.ID, installedVer, wantVer)
+}
+
+func expectedControllerImageVersion(entry plugincenter.PluginCatalogEntry) (string, string) {
+	if entry.Type != "route-provider" && strings.TrimSpace(entry.GatewayKind) == "" {
+		return "", ""
+	}
+	for _, img := range entry.Images {
+		up := strings.TrimSpace(img.Upstream)
+		if up == "" {
+			continue
+		}
+		if idx := strings.LastIndex(up, ":"); idx > strings.LastIndex(up, "/") {
+			return up, up[idx+1:]
+		}
+		return up, ""
+	}
+	return "", ""
 }
 
 func fallbackStr(v, def string) string {

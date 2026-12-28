@@ -36,7 +36,7 @@ export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlob
     ['envoy-gateway', 'Envoy Gateway (Gateway API)'],
     ['kong', 'Kong Gateway (Gateway API)'],
     ['istio', 'Istio Gateway (Gateway API)'],
-    ['traefik', 'Traefik / APISIX (Gateway API)'],
+    ['traefik', 'Traefik (Gateway API)'],
   ]);
 
   const [showAddCluster, setShowAddCluster] = useState(false);
@@ -56,7 +56,7 @@ export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlob
     gatewayApiSource: '',
     envoyGatewaySource: '',
     chinaMirror: true,
-    withEnvoyGateway: true,
+    withEnvoyGateway: false,
     publicHost: '',
   });
   const [bootJob, setBootJob] = useState<BootstrapJobStatus | null>(null);
@@ -130,7 +130,7 @@ export const ClustersView: React.FC<Props> = ({ clusters, plugins, onRefreshGlob
     };
   }, [clusters.map((c) => c.id).join(',')]);
 
-  const bootstrapCmd = `sudo kubeberth init-cluster --china-mirror --with-envoy-gateway --install-systemd --public-host <SERVER_IP>
+  const bootstrapCmd = `sudo kubeberth init-cluster --china-mirror --install-systemd --public-host <SERVER_IP>
 sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
 
   const openPoolSettings = (c: Cluster) => {
@@ -609,7 +609,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     <option value="envoy-gateway">Envoy Gateway (Gateway API)</option>
                     <option value="kong">Kong Gateway (Gateway API)</option>
                     <option value="istio">Istio Gateway (Gateway API)</option>
-                    <option value="traefik">Traefik / APISIX (Gateway API)</option>
+                    <option value="traefik">Traefik (Gateway API)</option>
                   </select>
                 </div>
 
@@ -704,8 +704,8 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     {zh ? '在新主机上用命令行安装' : 'Install on a new host from the command line'}
                   </summary>
                   <p>{zh
-                    ? '在全新的 Ubuntu 或 CentOS 主机上，将 kubeberth 放入 /usr/local/bin/。替换示例中的服务器地址后，运行命令安装 k3s、Gateway API 和 Envoy Gateway。可在初始化命令中加入 --dry-run 预览。'
-                    : 'On a fresh Ubuntu or CentOS host, place kubeberth in /usr/local/bin/. Replace the server address to install k3s, Gateway API and Envoy Gateway. Add --dry-run to the initialization command to preview changes.'}</p>
+                    ? '在全新的 Ubuntu 或 CentOS 主机上，将 kubeberth 放入 /usr/local/bin/。替换示例中的服务器地址后，运行命令安装 k3s（如需对外访问，可加 --with-envoy-gateway，或稍后接入已有网关）。可在初始化命令中加入 --dry-run 预览。'
+                    : 'On a fresh Ubuntu or CentOS host, place kubeberth in /usr/local/bin/. Replace the server address to install k3s (add --with-envoy-gateway if you need external access now, or connect an existing gateway later). Add --dry-run to preview changes.'}</p>
                   <pre className="p-3 rounded-xl bg-slate-950 text-zinc-200 text-xs kb-mono overflow-x-auto">{bootstrapCmd}</pre>
                   <button
                     type="button"
@@ -792,7 +792,9 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={bootForm.withEnvoyGateway} onChange={(e) => setBootForm({ ...bootForm, withEnvoyGateway: e.target.checked })} />
-                    {lang === 'zh' ? '一并安装对外网关（Envoy Gateway，支持应用公网域名访问）' : 'Install Envoy Gateway (for HTTP/TCP routing)'}
+                    {zh
+                      ? '一并安装 Envoy Gateway（可选，对外访问时需要；也可稍后接入已有网关）'
+                      : 'Install Envoy Gateway (optional, needed for external access; you can connect an existing gateway later)'}
                   </label>
                 </div>
                 <details className="min-w-0 rounded-xl border border-slate-200 dark:border-white/10 p-3">

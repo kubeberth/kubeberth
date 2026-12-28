@@ -189,9 +189,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				},
 				map[string]any{
 					"name":        "request_route",
-					"description": "Request a managed Kubernetes Gateway API HTTP or TCP route (evaluated against cluster policy: eligible dev HTTP routes may auto-approve or get a TTL lease; TCP, custom domains, protected/non-dev spaces, or disabled auto-approval require manual review).",
+					"description": "Submit a managed external access intent (HTTP or TCP). Never create, update, or rewrite Ingress resources directly and do not select a specific gateway; the platform maps access intents to Gateway API HTTPRoute/TCPRoute according to cluster policy.",
 					"inputSchema": map[string]any{
-						"type": "object",
+						"type":                 "object",
+						"additionalProperties": false,
 						"properties": map[string]any{
 							"protocol":    map[string]any{"type": "string", "enum": []string{"http", "tcp"}, "description": "http (default) or tcp"},
 							"serviceName": map[string]any{"type": "string", "description": "Target ClusterIP Service name"},
@@ -205,18 +206,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				},
 				map[string]any{
 					"name":        "start_source_build",
-					"description": "Trigger an in-cluster Dockerless Kaniko build from a Git repo and push the resulting image to the Space's bound Container Registry.",
+					"description": "Trigger an in-cluster Dockerless Kaniko build from a Git repo and push the resulting image to the Space's bound Container Registry. Omit gitUrl/gitRef to reuse the Space's bound HTTPS sourceRef and sourceBranch (explicit other URLs default gitRef to main).",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"gitUrl":         map[string]any{"type": "string", "description": "HTTPS/Git repository URL"},
-							"gitRef":         map[string]any{"type": "string", "description": "Branch, tag, or commit (default main)"},
+							"gitUrl":         map[string]any{"type": "string", "description": "Optional HTTPS Git repository URL without credentials (defaults to the Space's bound sourceRef)"},
+							"gitRef":         map[string]any{"type": "string", "description": "Optional branch, tag, or commit (defaults to bound sourceBranch when building the bound repo, otherwise main)"},
 							"contextDir":     map[string]any{"type": "string", "description": "Subdirectory containing Dockerfile (default .)"},
 							"dockerfilePath": map[string]any{"type": "string", "description": "Dockerfile path relative to contextDir (default Dockerfile)"},
 							"appName":        map[string]any{"type": "string", "description": "Application name under the space registry prefix (e.g. demo-app)"},
 							"imageTag":       map[string]any{"type": "string", "description": "Image tag, e.g. v1.0.0 (defaults to a timestamp)"},
 						},
-						"required": []string{"gitUrl", "appName"},
+						"required": []string{"appName"},
 					},
 				},
 			)
@@ -407,9 +408,16 @@ func (h *Handler) executeTool(r *http.Request, tok *store.KubeconfigToken, rawTo
 		if !tok.Permissions.AllowWrite {
 			return "", fmt.Errorf("write permission is disabled for this token")
 		}
+		if field := findForbiddenGatewaySelectionField(args); field != "" {
+			return "", fmt.Errorf("argument %q is not allowed: submit an access intent only without selecting a specific gateway or Ingress class; the platform maps routes by policy", field)
+		}
 		proto, _ := args["protocol"].(string)
-		if strings.TrimSpace(proto) == "" {
+		proto = strings.ToLower(strings.TrimSpace(proto))
+		if proto == "" {
 			proto = "http"
+		}
+		if proto != "http" && proto != "tcp" {
+			return "", fmt.Errorf("protocol must be http or tcp (direct Ingress requests are prohibited; submit an access intent only)")
 		}
 		payload := map[string]any{
 			"type":        "route",
@@ -468,6 +476,48 @@ func (h *Handler) callOpenAPI(origReq *http.Request, rawToken, method, path stri
 		return "", &bridgeError{status: rec.Code}
 	}
 	return respText, nil
+}
+
+var forbiddenGatewaySelectionFields = map[string]struct{}{
+	"gatewayname":      {},
+	"gatewaynamespace": {},
+	"gatewayplugin":    {},
+	"gatewayclass":     {},
+	"gatewayclassname": {},
+	"ingressclass":     {},
+	"ingressclassname": {},
+	"routeprovider":    {},
+	"provider":         {},
+	"parentref":        {},
+	"parentrefs":       {},
+	"kind":             {},
+}
+
+func findForbiddenGatewaySelectionField(args map[string]any) string {
+	for k, v := range args {
+		if _, forbidden := forbiddenGatewaySelectionFields[strings.ToLower(strings.TrimSpace(k))]; !forbidden {
+			continue
+		}
+		if v == nil {
+			continue
+		}
+		switch val := v.(type) {
+		case string:
+			if strings.TrimSpace(val) == "" {
+				continue
+			}
+		case []any:
+			if len(val) == 0 {
+				continue
+			}
+		case map[string]any:
+			if len(val) == 0 {
+				continue
+			}
+		}
+		return k
+	}
+	return ""
 }
 
 func writeRPCResult(w http.ResponseWriter, id any, result any) {
