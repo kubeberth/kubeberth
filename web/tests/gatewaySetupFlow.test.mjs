@@ -623,3 +623,18 @@ test('PluginsView setWatch updates ref synchronously without React updater side 
   renderedWatch = pendingStateUpdates[pendingStateUpdates.length - 1];
   assert.equal(renderedWatch, null);
 });
+
+test('formatTcpRouteStatus reports served version without hardcoding v1alpha2 or claiming TCP readiness', () => {
+  assert.match(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: 'v1' }, true), /TCPRoute v1/);
+  assert.match(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: 'v1' }, true), /不代表控制器支持 TCP/);
+  assert.doesNotMatch(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: 'v1' }, false), /v1alpha2/);
+  assert.match(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: 'v1alpha2' }, false), /TCPRoute v1alpha2/);
+  assert.match(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: '' }, true), /已检测到 TCPRoute 定义/);
+  assert.doesNotMatch(flow.formatTcpRouteStatus({ tcpRouteReady: true, tcpRouteVersion: undefined }, false), /v1alpha2/);
+  assert.match(flow.formatTcpRouteStatus({ tcpRouteReady: false }, true), /可选/);
+
+  for (const rel of ['i18n/zh.ts', 'i18n/en.ts', 'components/ClustersView.tsx', 'components/PluginsView.tsx']) {
+    const content = readFileSync(resolve(srcDir, rel), 'utf8');
+    assert.doesNotMatch(content, /TCPRoute v1alpha2/, `${rel} must not hardcode TCPRoute v1alpha2`);
+  }
+});

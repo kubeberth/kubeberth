@@ -1,6 +1,6 @@
 # KubeBerth
 
-当前稳定版：[v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0)。
+当前稳定版：[v0.1.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1)（安装反馈补丁版，保留显式 `KUBEBERTH_VERSION=v0.1.0` 兼容）。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**
 
@@ -56,21 +56,26 @@ KubeBerth 以单个 Go 二进制文件交付，内嵌中英文控制台，默认
 
 **已有团队邀请**的成员可直接[领取接入包并验证权限](https://kubeberth.github.io/guide/ai-workflow)。网页入口为 `/#/portal`，命令行 `kubeberth login` 会在本地生成 `kubeconfig`、技能说明和 MCP 配置。接入文件请保存在版本控制和 AI 通用可读目录之外。
 
-### 管理员在本机安装（v0.1.0）
+### 管理员在本机安装（v0.1.1）
 
-下载稳定版 [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0) 并核对同一版本的 SHA256 校验值。**GitHub Releases 为官方主源**，[CNB `v0.1.0` 发行页](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0)已核验同步同版附件与校验和（下载时请先核对版本与 SHA256）；**不提供自动升级**，受限网络可按[国内安装指南](https://kubeberth.github.io/guide/china-install)走 CNB、可信 HTTPS 代理或离线目录安装。
+下载稳定版 [v0.1.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1) 并核对同一版本的 SHA256 校验值。**GitHub Releases 为官方主源**，国内下载源：[CNB `v0.1.1` 发行页](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.1)（下载前请核对同版本附件与 SHA256 校验和）；**不提供自动升级**，受限网络可按[国内安装指南](https://kubeberth.github.io/guide/china-install)走可信镜像、HTTPS 代理或离线目录安装。
+
+> **v0.1.1 修复与验证边界**：
+> - 安装脚本输出带引号的绝对路径及临时 `export PATH` 提示（不改 profile），区分已有集群 `serve` 与空白主机 `init-cluster --dry-run`。
+> - `doctor` 缺失数据库时不建库、不建目录；`init-cluster --dry-run` 默认不选网关、步骤编号随参数动态连续生成并提示回环与 SSH 转发。
+> - **尚未在真实空白 Linux 主机上执行实装**（仅完成本地离线回归与隔离 smoke 校验）；需安装旧版时可显式指定 `KUBEBERTH_VERSION=v0.1.0` 并核对对应脚本与校验和。
 
 ```bash
-curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.0/install.sh -o install.sh &&
-(printf '%s  install.sh\n' 99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
+curl -fsSL https://github.com/kubeberth/kubeberth/releases/download/v0.1.1/install.sh -o install.sh &&
+(printf '%s  install.sh\n' a2b34a1dcea1dc982fea0078e09a1c9391059740c74ca6f1973b74645a21b253 | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi) &&
 sh -n install.sh &&
 mkdir -p "$HOME/.local/bin" &&
-KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.0 sh ./install.sh &&
+KUBEBERTH_INSTALL_DIR="$HOME/.local/bin" KUBEBERTH_VERSION=v0.1.1 sh ./install.sh &&
 "$HOME/.local/bin/kubeberth" version
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-示例固定安装 `v0.1.0`。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
+示例固定安装 `v0.1.1`（如需回退上一版可显式传 `KUBEBERTH_VERSION=v0.1.0` 并使用对应 `v0.1.0` 脚本与校验和）。请先按[国内安装指南](https://kubeberth.github.io/guide/china-install)核对安装脚本校验值，并确认安装目录在 `PATH` 中。
 
 先确认当前 `kubeconfig` 指向**开发集群**（macOS 推荐使用 OrbStack 一键启用内置 Kubernetes：`orbctl config set k8s.enable true && orbctl stop && orbctl start`，自带 `local-path` 默认存储类）。自动接入的宿主集群会被标记为 `dev`。
 
@@ -124,7 +129,7 @@ docker run -d --name kubeberth -p 127.0.0.1:8080:8080 -v kubeberth-data:/var/lib
 
 **Kubernetes governance and application delivery for AI agents**
 
-Current stable release: [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0).
+Current stable release: [v0.1.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1) (install-feedback patch; explicit `KUBEBERTH_VERSION=v0.1.0` remains supported).
 
 KubeBerth gives engineering and operations teams a controlled way to use Cursor, Claude Code, or Codex with Kubernetes. Developers inspect boundaries via MCP and deploy to scoped dev spaces with authorized `kubectl` and local `port-forward`—without cluster-admin credentials. High-risk resources and production changes go through approvals, blind-referenced secrets, and audit trails, while releases move through immutable `dev → test → prod` tracks with safe rollback.
 
@@ -165,7 +170,12 @@ Team leads and platform admins manage immutable `dev → test → prod` promotio
 
 ### Safe Installation & Quick Evaluation
 
-KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the pinned `v0.1.0` install commands in [安全安装与快速体验](#安全安装与快速体验) above (`install.sh` SHA256: `99a83d9826835977de444674f32d6bc66bc0fdfcfeb57dc1176b1d0478f31733`), or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation. GitHub Releases is the canonical source; [CNB `v0.1.0`](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.0) is verified in sync (always verify matching version assets and SHA256 checksums before running). Automatic upgrades are not provided.
+KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite by default; PostgreSQL and MySQL supported) for Linux and macOS (AMD64 / ARM64). Use the pinned `v0.1.1` install commands in [安全安装与快速体验](#安全安装与快速体验) above (`install.sh` SHA256: `a2b34a1dcea1dc982fea0078e09a1c9391059740c74ca6f1973b74645a21b253`; explicit `KUBEBERTH_VERSION=v0.1.0` stays compatible), or follow the [First Deployment Guide](https://kubeberth.github.io/en/guide/first-deployment) and [Quickstart](https://kubeberth.github.io/en/guide/quickstart) for blank Linux host bootstrap and offline installation. GitHub Releases is the canonical source; China download page: [CNB `v0.1.1`](https://cnb.cool/kubeberth/releases/-/releases/tag/v0.1.1) (verify matching version assets and SHA256 checksums before downloading). Automatic upgrades are not provided.
+
+> **v0.1.1 scope & verification boundary**:
+> - `install.sh` prints the shell-quoted absolute binary path and a temporary `export PATH` hint (never editing profiles), separating existing-cluster `serve` from blank-host `init-cluster --dry-run`.
+> - `doctor` never creates missing databases/directories; `init-cluster --dry-run` skips gateways by default, numbers steps dynamically based on flags, and prints loopback/SSH forwarding hints.
+> - **Not yet installed on a real blank Linux host** (local hermetic and isolated smoke checks only). To install the previous release, pass `KUBEBERTH_VERSION=v0.1.0` explicitly with its matching script and checksum.
 
 ### Delivery & Security Boundaries
 
@@ -183,7 +193,7 @@ KubeBerth ships as a single Go binary with an embedded bilingual console (SQLite
 
 ### Further Guides
 
-[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Compatibility](https://kubeberth.github.io/en/guide/compatibility) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0)
+[Order Desk source](https://github.com/kubeberth/order-desk) · [Team pilot guide](https://kubeberth.github.io/en/guide/pilot) · [Architecture](https://kubeberth.github.io/en/guide/architecture) · [Control scope](https://kubeberth.github.io/en/guide/control-scope) · [Compatibility](https://kubeberth.github.io/en/guide/compatibility) · [Resource approvals](https://kubeberth.github.io/en/guide/tri-color-approvals) · [Release notes](https://kubeberth.github.io/en/guide/changelog) · [Plugins](https://kubeberth.github.io/en/guide/plugins) · [Roadmap](./ROADMAP.md) · [GitHub v0.1.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1) · [v0.1.0](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.0)
 
 Repo guides (Chinese): [Teams & Quota Governance](./docs/TEAMS_AND_QUOTA_GOVERNANCE.md) · [Ops & Releases Guide](./docs/OPS_AND_RELEASES_GUIDE.md) · [Scenario Walkthrough](./docs/SCENARIO_WALKTHROUGH.md) · [Plugin Development](./docs/PLUGIN_DEVELOPMENT.md)
 

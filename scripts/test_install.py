@@ -125,13 +125,14 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(list(child.iterdir()), [])
 
     def test_default_uses_the_published_stable_tag(self):
-        tag = 'v0.1.0'
+        tag = 'v0.1.1'
         self.env.pop('KUBEBERTH_VERSION', None)
         for script in INSTALLERS:
             for scenario, settings, expected in (
                 ('direct', {}, f'github.com/kubeberth/kubeberth/releases/download/{tag}/'),
                 ('api_forced', {'KUBEBERTH_DOWNLOAD_MODE':'api'}, f'/releases/tags/{tag}'),
                 ('direct', {'KUBEBERTH_RELEASE_BASE':'https://mirror.example/releases'}, f'mirror.example/releases/{tag}/'),
+                ('direct', {'KUBEBERTH_VERSION':'v0.1.0'}, 'github.com/kubeberth/kubeberth/releases/download/v0.1.0/'),
             ):
                 with self.subTest(script=script, scenario=scenario, expected=expected):
                     if self.log.exists():
@@ -262,5 +263,37 @@ class InstallerTests(unittest.TestCase):
         result=subprocess.run(['sh',str(helper),'linux','amd64','latest',str(archive2)],env=self.env,capture_output=True)
         self.assertNotEqual(result.returncode,0)
         self.assertEqual(before,archive2.read_bytes())
+
+    def test_post_install_instructions_quoting_and_path(self):
+        # 1. Directory with space + single quote, NOT in PATH, plus relative dir check
+        tricky_rel = Path("dir with space's/bin")
+        tricky_abs = (self.base / tricky_rel).resolve()
+        env = dict(self.env, MOCK_SCENARIO='ok', KUBEBERTH_INSTALL_DIR=str(tricky_rel), KUBEBERTH_VERSION='v1.1.0')
+        res = subprocess.run(['sh', str(ROOT / 'install.sh')], cwd=self.base, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        out = res.stdout
+        expected_bin = f"{tricky_abs}/kubeberth"
+        expected_quoted_bin = "'" + expected_bin.replace("'", "'\\''") + "'"
+        expected_quoted_dir = "'" + str(tricky_abs).replace("'", "'\\''") + "'"
+        self.assertIn(f"Binary / 安装路径: {expected_bin}", out)
+        self.assertIn(f'  export PATH={expected_quoted_dir}:"$PATH"', out)
+        self.assertIn(f"  {expected_quoted_bin} serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080", out)
+        self.assertIn(f"  {expected_quoted_bin} init-cluster --dry-run", out)
+        self.assertIn('https://kubeberth.github.io/guide/quickstart#empty-host', out)
+        # Every printed command line must be valid POSIX shell syntax (no eval/injection).
+        cmd_lines = [line.strip() for line in out.splitlines() if line.startswith('  ') and not line.strip().startswith('Guide')]
+        self.assertGreaterEqual(len(cmd_lines), 3)
+        for line in cmd_lines:
+            chk = subprocess.run(['sh', '-n'], input=line + '\n', text=True, capture_output=True, timeout=10)
+            self.assertEqual(chk.returncode, 0, f'invalid shell command: {line} ({chk.stderr})')
+
+        # 2. When install dir IS already in PATH, omit the temporary export PATH hint
+        in_path_dir = self.base / 'already-in-path'
+        env_in_path = dict(self.env, PATH=f"{in_path_dir}:{self.env['PATH']}", MOCK_SCENARIO='ok', KUBEBERTH_INSTALL_DIR=str(in_path_dir), KUBEBERTH_VERSION='v1.1.0')
+        res2 = subprocess.run(['sh', str(ROOT / 'install.sh')], cwd=self.base, env=env_in_path, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertNotIn('export PATH=', res2.stdout)
+        self.assertIn(f"'{in_path_dir.resolve()}/kubeberth' serve --addr 127.0.0.1:8080", res2.stdout)
+        self.assertIn(f"'{in_path_dir.resolve()}/kubeberth' init-cluster --dry-run", res2.stdout)
 
 if __name__=='__main__': unittest.main(argv=[sys.argv[0]],verbosity=2)

@@ -539,3 +539,22 @@ export function sanitizeCatalogError(raw: string): string {
     })
     .trim();
 }
+
+/**
+ * Formats TCPRoute CRD detection status using the actual served version when
+ * reported (v1 preferred, v1alpha2 fallback), without hardcoding v1alpha2 or
+ * claiming controller TCP traffic readiness.
+ */
+export function formatTcpRouteStatus(
+  adapter: Pick<GatewayAdapterStatus, 'tcpRouteReady' | 'tcpRouteVersion'> | null | undefined,
+  zh: boolean
+): string {
+  if (!adapter?.tcpRouteReady) {
+    return zh ? '未检测到 TCPRoute CRD（可选）' : 'No TCPRoute CRD detected (optional)';
+  }
+  const ver = (adapter.tcpRouteVersion || '').trim();
+  const label = ver ? `TCPRoute ${ver}` : 'TCPRoute';
+  return zh
+    ? `已检测到 ${label} 定义（可选，不代表控制器支持 TCP 流量）`
+    : `${label} definition detected (optional; does not guarantee TCP traffic support)`;
+}

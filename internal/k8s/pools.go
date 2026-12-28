@@ -25,8 +25,9 @@ type GatewayAdapterStatus struct {
 	Category        string   `json:"category"` // gateway-api
 	SupportsHTTP    bool     `json:"supportsHttp"`
 	SupportsTCP     bool     `json:"supportsTcp"`
-	HTTPRouteReady  bool     `json:"httpRouteReady"` // gateway.networking.k8s.io/v1 HTTPRoute CRD present
-	TCPRouteReady   bool     `json:"tcpRouteReady"`  // gateway.networking.k8s.io/v1alpha2 TCPRoute CRD present
+	HTTPRouteReady  bool     `json:"httpRouteReady"`            // gateway.networking.k8s.io/v1 HTTPRoute CRD present
+	TCPRouteReady   bool     `json:"tcpRouteReady"`             // gateway.networking.k8s.io/v1 or v1alpha2 TCPRoute CRD served
+	TCPRouteVersion string   `json:"tcpRouteVersion,omitempty"` // served version: v1 (preferred) | v1alpha2
 	Detected        bool     `json:"detected"`
 	APIDetected     bool     `json:"apiDetected"`
 	ControllerReady bool     `json:"controllerReady"`
@@ -502,19 +503,28 @@ func detectGatewayAPIVersionWithDynamic(ctx context.Context, dyn dynamic.Interfa
 
 func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInterface, dyn dynamic.Interface, active string) ([]GatewayAdapterStatus, []string, []string, error) {
 	var hasHTTPRoute, hasTCPRoute, hasEnvoyCRD, hasKongCRD, hasIstioCRD, hasTraefikCRD bool
+	var tcpRouteVersion string
 
 	if disc != nil {
 		if resList, err := disc.ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1"); err == nil && resList != nil {
 			for _, r := range resList.APIResources {
-				if r.Name == "httproutes" {
+				switch r.Name {
+				case "httproutes":
 					hasHTTPRoute = true
+				case "tcproutes":
+					hasTCPRoute = true
+					tcpRouteVersion = "v1"
 				}
 			}
 		}
-		if resList, err := disc.ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1alpha2"); err == nil && resList != nil {
-			for _, r := range resList.APIResources {
-				if r.Name == "tcproutes" {
-					hasTCPRoute = true
+		if tcpRouteVersion == "" {
+			if resList, err := disc.ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1alpha2"); err == nil && resList != nil {
+				for _, r := range resList.APIResources {
+					if r.Name == "tcproutes" {
+						hasTCPRoute = true
+						tcpRouteVersion = "v1alpha2"
+						break
+					}
 				}
 			}
 		}
@@ -629,7 +639,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 	istioDetected := hasHTTPRoute && (hasIstioCRD || len(istioClasses) > 0)
 	traefikDetected := hasHTTPRoute && (hasTraefikCRD || len(traefikClasses) > 0)
 
-	stdBase := gatewayCRDDetail(hasHTTPRoute, hasTCPRoute, allClasses)
+	stdBase := gatewayCRDDetail(hasHTTPRoute, hasTCPRoute, tcpRouteVersion, allClasses)
 	if len(genericControllers) > 0 {
 		if stdBase != "" {
 			stdBase += " · "
@@ -647,6 +657,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 			SupportsTCP:     true,
 			HTTPRouteReady:  hasHTTPRoute,
 			TCPRouteReady:   hasTCPRoute,
+			TCPRouteVersion: tcpRouteVersion,
 			Detected:        hasHTTPRoute,
 			APIDetected:     hasHTTPRoute,
 			ControllerReady: hasHTTPRoute && len(acceptedClasses) > 0,
@@ -666,6 +677,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 			SupportsTCP:     true,
 			HTTPRouteReady:  hasHTTPRoute,
 			TCPRouteReady:   hasTCPRoute,
+			TCPRouteVersion: tcpRouteVersion,
 			Detected:        envoyDetected,
 			APIDetected:     envoyDetected,
 			ControllerReady: envoyDetected && len(envoyAccepted) > 0,
@@ -685,6 +697,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 			SupportsTCP:     true,
 			HTTPRouteReady:  hasHTTPRoute,
 			TCPRouteReady:   hasTCPRoute,
+			TCPRouteVersion: tcpRouteVersion,
 			Detected:        kongDetected,
 			APIDetected:     kongDetected,
 			ControllerReady: kongDetected && len(kongAccepted) > 0,
@@ -704,6 +717,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 			SupportsTCP:     true,
 			HTTPRouteReady:  hasHTTPRoute,
 			TCPRouteReady:   hasTCPRoute,
+			TCPRouteVersion: tcpRouteVersion,
 			Detected:        istioDetected,
 			APIDetected:     istioDetected,
 			ControllerReady: istioDetected && len(istioAccepted) > 0,
@@ -723,6 +737,7 @@ func detectGatewaysWithClients(ctx context.Context, disc discovery.DiscoveryInte
 			SupportsTCP:     true,
 			HTTPRouteReady:  hasHTTPRoute,
 			TCPRouteReady:   hasTCPRoute,
+			TCPRouteVersion: tcpRouteVersion,
 			Detected:        traefikDetected,
 			APIDetected:     traefikDetected,
 			ControllerReady: traefikDetected && len(traefikAccepted) > 0,
@@ -870,13 +885,17 @@ func isGatewayClassAccepted(obj map[string]any) bool {
 	return conditionTrueAtGeneration(conds, "Accepted", objectGeneration(obj))
 }
 
-func gatewayCRDDetail(httpOK, tcpOK bool, classes []string) string {
+func gatewayCRDDetail(httpOK, tcpOK bool, tcpVersion string, classes []string) string {
 	var parts []string
 	if httpOK {
 		parts = append(parts, "HTTPRoute v1")
 	}
 	if tcpOK {
-		parts = append(parts, "TCPRoute v1alpha2")
+		if tcpVersion != "" {
+			parts = append(parts, "TCPRoute "+tcpVersion)
+		} else {
+			parts = append(parts, "TCPRoute")
+		}
 	}
 	if len(classes) > 0 {
 		parts = append(parts, "Classes: "+strings.Join(classes, ", "))

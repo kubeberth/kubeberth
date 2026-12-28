@@ -5,7 +5,7 @@ set -eu
 
 REPO="${KUBEBERTH_REPO:-kubeberth/kubeberth}"
 # Default to the stable GA release. An explicit "latest" also resolves to a stable release.
-VERSION="${KUBEBERTH_VERSION:-v0.1.0}"
+VERSION="${KUBEBERTH_VERSION:-v0.1.1}"
 INSTALL_DIR="${KUBEBERTH_INSTALL_DIR:-/usr/local/bin}"
 RELEASE_BASE="${KUBEBERTH_RELEASE_BASE:-}"
 GH_PROXY="${GH_PROXY:-}"
@@ -241,5 +241,36 @@ else
     mv -f "$stage" "$1/kubeberth"
   ' sh "$INSTALL_DIR" "$TMP_FILE"
 fi
+sh_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+LOGICAL_INSTALL_DIR="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -L || printf '%s' "$INSTALL_DIR")"
+ABS_INSTALL_DIR="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
+case "$ABS_INSTALL_DIR" in
+  /) BIN_PATH="/kubeberth" ;;
+  *) BIN_PATH="$ABS_INSTALL_DIR/kubeberth" ;;
+esac
+QUOTED_BIN="$(sh_quote "$BIN_PATH")"
+QUOTED_DIR="$(sh_quote "$ABS_INSTALL_DIR")"
+IN_PATH=0
+old_ifs=$IFS
+IFS=:
+for path_entry in ${PATH:-}; do
+  if [ "$path_entry" = "$ABS_INSTALL_DIR" ] || [ "$path_entry" = "$LOGICAL_INSTALL_DIR" ]; then
+    IN_PATH=1
+    break
+  fi
+done
+IFS=$old_ifs
 echo 'KubeBerth installed and SHA256 verified.'
-echo 'Start: kubeberth serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080'
+printf 'Binary / 安装路径: %s\n' "$BIN_PATH"
+if [ "$IN_PATH" = 0 ]; then
+  printf 'Note: install dir is not in PATH (no shell profile modified). Add it for this shell:\n'
+  printf '提示：安装目录不在当前 PATH 中（未修改任何 profile）。可仅在当前终端临时生效：\n'
+  printf '  export PATH=%s:"$PATH"\n' "$QUOTED_DIR"
+fi
+printf 'Existing cluster (loopback) / 已有集群（本机回环）：\n'
+printf '  %s serve --addr 127.0.0.1:8080 --public-url http://127.0.0.1:8080\n' "$QUOTED_BIN"
+printf 'Fresh Linux host (preview only, no gateway/changes by default) / 空白 Linux 主机（先预览，不默认建网关）：\n'
+printf '  %s init-cluster --dry-run\n' "$QUOTED_BIN"
+printf '  Guide / 快速开始 2B: https://kubeberth.github.io/guide/quickstart#empty-host\n'

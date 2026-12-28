@@ -30,6 +30,7 @@ import {
   dedupeAcceptedAdapters,
   deriveGatewaySetupStep,
   evaluateGatewayCompatibility,
+  formatTcpRouteStatus,
   GatewayWatchMode,
   isTargetControllerAccepted,
   isTargetGatewayReady,
@@ -842,7 +843,7 @@ export const PluginsView: React.FC<Props> = ({
                   <p className="text-[11px] opacity-75">
                     {routeDefinitions.httpRouteReady ? t.clusters.httpReady : t.clusters.httpMissing}
                     {' · '}
-                    {routeDefinitions.tcpRouteReady ? t.clusters.tcpReady : t.clusters.tcpMissing}
+                    {formatTcpRouteStatus(routeDefinitions, zh)}
                   </p>
                 )}
               </div>

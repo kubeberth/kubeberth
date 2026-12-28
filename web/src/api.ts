@@ -792,6 +792,7 @@ export interface GatewayAdapterStatus {
   supportsTcp: boolean;
   httpRouteReady: boolean;
   tcpRouteReady: boolean;
+  tcpRouteVersion?: string;
   detected: boolean;
   apiDetected?: boolean;
   controllerReady?: boolean;

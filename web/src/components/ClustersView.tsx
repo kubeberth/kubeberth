@@ -605,7 +605,7 @@ sudo kubeberth doctor --kubeconfig /etc/rancher/k3s/k3s.yaml`;
                     className="kb-input"
                   >
                     <option value="">{t.clusters.noGateway}</option>
-                    <option value="gateway-api">Kubernetes Gateway API (HTTPRoute v1 + TCPRoute v1alpha2)</option>
+                    <option value="gateway-api">Kubernetes Gateway API (HTTPRoute v1 + optional TCPRoute)</option>
                     <option value="envoy-gateway">Envoy Gateway (Gateway API)</option>
                     <option value="kong">Kong Gateway (Gateway API)</option>
                     <option value="istio">Istio Gateway (Gateway API)</option>

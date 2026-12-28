@@ -79,14 +79,17 @@ func TestDoctorGatewayLinesTreatMissingGatewayAndTCPAsOptional(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[WARN] Gateway API HTTPRoute v1 CRD missing",
-		"--with-envoy-gateway",
+		"port-forward",
 		"Cluster Add-ons",
-		"[WARN] Gateway API TCPRoute v1alpha2 Experimental CRD missing (optional;",
+		"[WARN] Gateway API TCPRoute CRD: not installed / 未安装（可选",
 		"Gateway API v1.7",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("doctor lines missing %q:\n%s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "--with-envoy-gateway") {
+		t.Fatalf("missing HTTPRoute doctor line should guide Cluster Add-ons instead of blindly suggesting --with-envoy-gateway:\n%s", joined)
 	}
 }
 

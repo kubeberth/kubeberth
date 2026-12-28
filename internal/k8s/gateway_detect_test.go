@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -366,4 +367,136 @@ func TestDetectGatewaysWithClients(t *testing.T) {
 			t.Fatalf("expected APISIX class on generic gateway-api adapter, got %+v", byID["gateway-api"])
 		}
 	})
+}
+
+type failingDiscovery struct {
+	*fakediscovery.FakeDiscovery
+	failGV map[string]error
+}
+
+func (f *failingDiscovery) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	if err, ok := f.failGV[groupVersion]; ok {
+		return nil, err
+	}
+	return f.FakeDiscovery.ServerResourcesForGroupVersion(groupVersion)
+}
+
+func TestDetectGatewaysTCPRouteVersions(t *testing.T) {
+	scheme := runtime.NewScheme()
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}: "GatewayClassList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:       "GatewayList",
+	}
+	httpOnly := &metav1.APIResourceList{
+		GroupVersion: "gateway.networking.k8s.io/v1",
+		APIResources: []metav1.APIResource{{Name: "httproutes", Kind: "HTTPRoute"}},
+	}
+	httpAndTCPV1 := &metav1.APIResourceList{
+		GroupVersion: "gateway.networking.k8s.io/v1",
+		APIResources: []metav1.APIResource{
+			{Name: "httproutes", Kind: "HTTPRoute"},
+			{Name: "tcproutes", Kind: "TCPRoute"},
+		},
+	}
+	tcpV1Alpha2 := &metav1.APIResourceList{
+		GroupVersion: "gateway.networking.k8s.io/v1alpha2",
+		APIResources: []metav1.APIResource{{Name: "tcproutes", Kind: "TCPRoute"}},
+	}
+
+	cases := []struct {
+		name        string
+		resources   []*metav1.APIResourceList
+		failGV      map[string]error
+		wantHTTP    bool
+		wantTCP     bool
+		wantTCPVer  string
+		wantContain string
+		wantAbsent  string
+	}{
+		{
+			name:        "only v1",
+			resources:   []*metav1.APIResourceList{httpAndTCPV1},
+			wantHTTP:    true,
+			wantTCP:     true,
+			wantTCPVer:  "v1",
+			wantContain: "TCPRoute v1",
+			wantAbsent:  "v1alpha2",
+		},
+		{
+			name:        "only v1alpha2",
+			resources:   []*metav1.APIResourceList{httpOnly, tcpV1Alpha2},
+			wantHTTP:    true,
+			wantTCP:     true,
+			wantTCPVer:  "v1alpha2",
+			wantContain: "TCPRoute v1alpha2",
+		},
+		{
+			name:        "both v1 and v1alpha2 prefers v1",
+			resources:   []*metav1.APIResourceList{httpAndTCPV1, tcpV1Alpha2},
+			wantHTTP:    true,
+			wantTCP:     true,
+			wantTCPVer:  "v1",
+			wantContain: "TCPRoute v1",
+			wantAbsent:  "v1alpha2",
+		},
+		{
+			name:       "neither tcproute version",
+			resources:  []*metav1.APIResourceList{httpOnly},
+			wantHTTP:   true,
+			wantTCP:    false,
+			wantTCPVer: "",
+			wantAbsent: "TCPRoute",
+		},
+		{
+			name:       "v1 discovery failure falls back to v1alpha2",
+			resources:  []*metav1.APIResourceList{tcpV1Alpha2},
+			failGV:     map[string]error{"gateway.networking.k8s.io/v1": context.DeadlineExceeded},
+			wantHTTP:   false,
+			wantTCP:    true,
+			wantTCPVer: "v1alpha2",
+		},
+		{
+			name:      "both discovery calls fail",
+			resources: nil,
+			failGV: map[string]error{
+				"gateway.networking.k8s.io/v1":       context.DeadlineExceeded,
+				"gateway.networking.k8s.io/v1alpha2": context.DeadlineExceeded,
+			},
+			wantHTTP:   false,
+			wantTCP:    false,
+			wantTCPVer: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			disc := &failingDiscovery{
+				FakeDiscovery: newFakeDiscovery(tc.resources),
+				failGV:        tc.failGV,
+			}
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds)
+			adapters, _, _, err := detectGatewaysWithClients(context.Background(), disc, dyn, "")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for _, a := range adapters {
+				if a.HTTPRouteReady != tc.wantHTTP || a.TCPRouteReady != tc.wantTCP || a.TCPRouteVersion != tc.wantTCPVer {
+					t.Fatalf("adapter %s got http=%v tcp=%v ver=%q, want http=%v tcp=%v ver=%q",
+						a.ID, a.HTTPRouteReady, a.TCPRouteReady, a.TCPRouteVersion, tc.wantHTTP, tc.wantTCP, tc.wantTCPVer)
+				}
+				// CRD presence alone must never mark a controller ready for TCP traffic.
+				if a.ControllerReady || a.EntrypointReady {
+					t.Fatalf("adapter %s must not claim controller/entrypoint ready from CRDs alone: %+v", a.ID, a)
+				}
+				if a.ID == "gateway-api" {
+					if tc.wantContain != "" && !strings.Contains(a.DetectedDetail, tc.wantContain) {
+						t.Fatalf("expected %q in detail %q", tc.wantContain, a.DetectedDetail)
+					}
+					if tc.wantAbsent != "" && strings.Contains(a.DetectedDetail, tc.wantAbsent) {
+						t.Fatalf("unexpected %q in detail %q", tc.wantAbsent, a.DetectedDetail)
+					}
+				}
+			}
+		})
+	}
 }

@@ -162,29 +162,26 @@ func newServeCmd() *cobra.Command {
 			if tlsCert != "" && tlsKey != "" {
 				scheme = "https"
 			}
-			displayBase := strings.TrimRight(strings.TrimSpace(publicURL), "/")
-			if displayBase == "" {
-				displayBase = fmt.Sprintf("%s://localhost%s", scheme, addr)
+			needsSetup := false
+			if !created {
+				if cnt, _ := repo.CountLoginMembers(ctx); cnt == 0 {
+					needsSetup = true
+				}
 			}
-
-			fmt.Println("=======================================================")
-			fmt.Printf("  KubeBerth Control Mode (%s)\n", version.Version)
-			fmt.Printf("  Listen Addr:  %s\n", addr)
-			fmt.Printf("  Web UI & API: %s\n", displayBase)
-			fmt.Printf("  AI OpenAPI:   %s/openapi/v1\n", displayBase)
-			fmt.Printf("  AI MCP URL:   %s/mcp\n", displayBase)
-			fmt.Printf("  Database:     %s (AES-256-GCM=%v)\n", storageDesc, store.EncryptionEnabled())
-			if tlsCert != "" && tlsKey != "" {
-				fmt.Printf("  HTTPS/TLS:    enabled (%s)\n", tlsCert)
+			for _, line := range formatServeBannerLines(serveBannerParams{
+				Version:     version.Version,
+				Addr:        addr,
+				PublicURL:   publicURL,
+				Scheme:      scheme,
+				StorageDesc: storageDesc,
+				EncEnabled:  store.EncryptionEnabled(),
+				TLSCert:     tlsCert,
+				Created:     created,
+				AdminUser:   user,
+				NeedsSetup:  needsSetup,
+			}) {
+				fmt.Println(line)
 			}
-			if created {
-				fmt.Println("-------------------------------------------------------")
-				fmt.Printf("  Initial Admin Created: %s\n", user)
-			} else if cnt, _ := repo.CountLoginMembers(ctx); cnt == 0 {
-				fmt.Println("-------------------------------------------------------")
-				fmt.Printf("  First-Boot Setup Required:\n    Open %s in your browser to register the first Admin account.\n", displayBase)
-			}
-			fmt.Println("=======================================================")
 
 			return runHTTPServer(addr, srv.Handler(), tlsCert, tlsKey)
 		},
@@ -567,20 +564,17 @@ func newInitClusterCmd() *cobra.Command {
 			if err := sources.Validate(); err != nil {
 				return err
 			}
-			var steps []struct {
-				Title string
-				Cmd   string
-			}
+			var rawSteps []bootstrapStep
 
 			if chinaMirror {
 				mirrorScript := k8s.ChinaRegistryBootstrapScript()
-				steps = append(steps, struct{ Title, Cmd string }{"1. Configure containerd China registry mirrors", mirrorScript})
+				rawSteps = append(rawSteps, bootstrapStep{"Configure containerd China registry mirrors", mirrorScript})
 			}
 
 			k3sCmd := k8s.K3sBootstrapScript(chinaMirror)
 			if _, err := os.Stat("/etc/rancher/k3s/k3s.yaml"); err != nil {
 				if _, err2 := os.Stat("/etc/rancher/rke2/rke2.yaml"); err2 != nil {
-					steps = append(steps, struct{ Title, Cmd string }{"2. Install lightweight k3s (--disable traefik, keeping servicelb + local-path)", k3sCmd})
+					rawSteps = append(rawSteps, bootstrapStep{"Install lightweight k3s (--disable traefik, keeping servicelb + local-path)", k3sCmd})
 				}
 			}
 
@@ -590,18 +584,18 @@ func newInitClusterCmd() *cobra.Command {
 			}
 
 			if withEnvoyGateway {
-				steps = append(steps, struct{ Title, Cmd string }{
-					"3. Check/reuse Gateway API CRDs, install v1.6.1 experimental (with safe-upgrades) only if absent",
+				rawSteps = append(rawSteps, bootstrapStep{
+					"Check/reuse Gateway API CRDs, install v1.6.1 experimental (with safe-upgrades) only if absent",
 					"export KUBECONFIG=" + kcPath + "\n" + sources.GatewayScript(),
 				})
 				egApplyCmd := "export KUBECONFIG=" + kcPath + "\n" + sources.EnvoyScript()
 
-				steps = append(steps, struct{ Title, Cmd string }{
-					"4. Install Envoy Gateway controller (real Gateway API HTTP/TCP data plane)",
+				rawSteps = append(rawSteps, bootstrapStep{
+					"Install Envoy Gateway controller (real Gateway API HTTP/TCP data plane)",
 					fmt.Sprintf("%s\nKUBECONFIG=%s kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available", egApplyCmd, kcPath),
 				})
 				egClass := "export KUBECONFIG=" + kcPath + "\n" + k8s.EnvoyGatewayClassBootstrapScript()
-				steps = append(steps, struct{ Title, Cmd string }{"5. Register Envoy GatewayClass (eg)", egClass})
+				rawSteps = append(rawSteps, bootstrapStep{"Register Envoy GatewayClass (eg)", egClass})
 			}
 
 			if installSystemd {
@@ -626,13 +620,15 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPath)
-				steps = append(steps, struct{ Title, Cmd string }{"6. Install & start kubeberth systemd service", unitScript})
+				rawSteps = append(rawSteps, bootstrapStep{"Install & start kubeberth systemd service", unitScript})
 			}
+
+			steps := numberBootstrapSteps(rawSteps)
 
 			fmt.Println("=======================================================")
 			fmt.Println("  KubeBerth Clean-Host Bootstrap Plan")
 			if !withEnvoyGateway {
-				fmt.Println("  Gateway: skipped (optional). Platform can start without a gateway.")
+				fmt.Println("  Gateway: skipped (optional). No gateway selected; existing cluster gateways are untouched. Platform can start without a gateway.")
 				fmt.Println("  To install Envoy Gateway on a clean host, pass --with-envoy-gateway.")
 				fmt.Println("  For existing clusters, reuse/install via Cluster Add-ons (do not force Envoy Gateway onto Gateway API v1.7).")
 			}
@@ -648,6 +644,18 @@ systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPa
 			}
 			if dryRun {
 				fmt.Println("\n(--dry-run enabled: no commands executed)")
+				for _, line := range formatInitClusterCompletionLines(initClusterPostCheckParams{
+					KubeconfigPath:   kcPath,
+					InstallSystemd:   installSystemd,
+					WithEnvoyGateway: withEnvoyGateway,
+					ChinaMirror:      chinaMirror,
+					DryRun:           true,
+					ExecutedSteps:    0,
+					Addr:             addr,
+					PublicHost:       publicHost,
+				}) {
+					fmt.Println(line)
+				}
 				return nil
 			}
 			for _, st := range steps {
@@ -659,9 +667,17 @@ systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPa
 					return fmt.Errorf("step %q failed: %w", st.Title, err)
 				}
 			}
-			fmt.Println("\nBootstrap complete! Run `kubeberth doctor --kubeconfig " + kcPath + "` to verify cluster readiness.")
-			if publicHost != "" {
-				fmt.Printf("Recommended wildcard domain for dev routes (zero DNS setup): %s.nip.io\n", publicHost)
+			for _, line := range formatInitClusterCompletionLines(initClusterPostCheckParams{
+				KubeconfigPath:   kcPath,
+				InstallSystemd:   installSystemd,
+				WithEnvoyGateway: withEnvoyGateway,
+				ChinaMirror:      chinaMirror,
+				DryRun:           false,
+				ExecutedSteps:    len(steps),
+				Addr:             addr,
+				PublicHost:       publicHost,
+			}) {
+				fmt.Println(line)
 			}
 			return nil
 		},
@@ -669,7 +685,7 @@ systemctl daemon-reload && systemctl enable --now kubeberth`, addr, pubURL, kcPa
 	cmd.Flags().StringVar(&sources.GitHubReleaseProxy, "github-release-proxy", "", "Trusted HTTP(S) prefix prepended to full GitHub release URLs; no credentials/query")
 	cmd.Flags().StringVar(&sources.GatewayAPISource, "gateway-api-source", "", "Trusted Gateway API manifest HTTP(S) URL or absolute target-host file; overrides proxy")
 	cmd.Flags().StringVar(&sources.EnvoyGatewaySource, "envoy-gateway-source", "", "Trusted Envoy manifest HTTP(S) URL or absolute target-host file; overrides proxy")
-	cmd.Flags().BoolVar(&chinaMirror, "china-mirror", false, "Configure fresh-cluster China image mirrors & Rancher k3s source; does not proxy GitHub manifests")
+	cmd.Flags().BoolVar(&chinaMirror, "china-mirror", false, "配置全新主机的国内镜像源与 Rancher k3s 安装源（仅影响镜像与 k3s 下载，不代理 GitHub 清单）")
 	cmd.Flags().BoolVar(&withEnvoyGateway, "with-envoy-gateway", false, "Optionally install Gateway API v1.6.1 CRDs and Envoy Gateway controller (disabled by default; skip on clusters with Gateway API v1.7)")
 	cmd.Flags().BoolVar(&installSystemd, "install-systemd", false, "Explicitly create and start /etc/systemd/system/kubeberth.service (disabled by default)")
 	cmd.Flags().StringVar(&publicHost, "public-host", "", "Public IP or hostname of this server (used for --public-url and nip.io tip)")
@@ -692,14 +708,9 @@ func newDoctorCmd() *cobra.Command {
 			fmt.Printf("KubeBerth Doctor (%s)\n", version.Version)
 			fmt.Println("-------------------------------------------------------")
 
-			// 1. Database check
-			sqlRepo, err := store.OpenSQLStore(dbDriver, dbDSN)
-			if err != nil {
-				fmt.Printf("[FAIL] Database (%s): %v\n", dbDriver, err)
-			} else {
-				fmt.Printf("[ OK ] Database: %s\n", sqlRepo.DriverName())
-				_ = sqlRepo.Close()
-			}
+			// 1. Database check (read-only probe; never calls OpenSQLStore or prints raw DSN)
+			dbDesc, err := store.ProbeDatabase(ctx, dbDriver, dbDSN)
+			fmt.Println(formatDoctorDBLine(dbDriver, dbDesc, err))
 
 			// 2. Host K8s check
 			hostCfg, rawKC, src, err := loadHostRestConfig(kubeconfigPath)
@@ -745,25 +756,6 @@ func newDoctorCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Database driver: sqlite | postgres | mysql")
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database DSN or SQLite file path")
 	return cmd
-}
-
-func formatGatewayDoctorLines(std k8s.GatewayAdapterStatus, classes, gws []string) []string {
-	var lines []string
-	if std.HTTPRouteReady {
-		lines = append(lines, "[ OK ] Gateway API HTTPRoute v1 CRD: installed")
-	} else {
-		lines = append(lines, "[WARN] Gateway API HTTPRoute v1 CRD missing (optional; use port-forward, install via Cluster Add-ons, or pass `kubeberth init-cluster --with-envoy-gateway` on a clean host)")
-	}
-	if std.TCPRouteReady {
-		lines = append(lines, "[ OK ] Gateway API TCPRoute v1alpha2 CRD: installed")
-	} else {
-		lines = append(lines, "[WARN] Gateway API TCPRoute v1alpha2 Experimental CRD missing (optional; TCP routes unavailable)")
-	}
-	lines = append(lines, fmt.Sprintf("[INFO] GatewayClasses: %v | Gateways: %v", classes, gws))
-	if strings.Contains(std.DetectedDetail, "no Accepted GatewayClass controller") {
-		lines = append(lines, "[WARN] No active Gateway API data-plane controller (e.g. Envoy Gateway) has accepted a GatewayClass yet (optional; configure via Cluster Add-ons if external routes are needed; do not force Envoy Gateway on clusters with Gateway API v1.7)")
-	}
-	return lines
 }
 
 func newResetPasswordCmd() *cobra.Command {
