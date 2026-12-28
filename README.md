@@ -1,5 +1,30 @@
 # KubeBerth
 
+> ## 独立预览版：`v0.1.2-beta.1`（稳定版 `latest` 仍为 [`v0.1.1`](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1)）
+>
+> **仅限全新 Ubuntu Linux / systemd 测试机试用，不覆盖旧平台。** 下方主文档仍对应稳定版 `v0.1.1`，本段仅适用于预览版 `v0.1.2-beta.1`（尚未完成 Ubuntu 完整安装实测，不承诺安装时长）。支持在确认后接入已有集群；云主机处于 NAT 环境时可能仅识别到内网地址，可在安装时通过 `--public-host HOST` 指定可达地址。
+>
+> **安全警告**：预览安装器创建的 `kubeberth.service` 默认以 **HTTP `0.0.0.0:8080`** 监听，**仅限受控网络下测试**；**无默认密码、无注册口令**，任何能访问该端口的人都可抢先注册首位管理员。**运行前务必自行将访问来源限制为本人或可信内网，禁止公网无保护暴露**（安装器不会修改云安全组，也不会安装网关）。
+>
+> ### 目标 Linux 服务器下载并校验后运行
+>
+> - **国内（CNB，`--cn`）**：
+>   ```sh
+>   (umask 077; f=$(mktemp /tmp/kb-install.XXXXXX.sh) && trap 'rm -f "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://cnb.cool/kubeberth/releases/-/releases/download/v0.1.2-beta.1/install.sh -o "$f" && printf '%s  %s\n' 'c80e7f3c0c088e3dbfeb48a27eb8afc6ea18ffb221fc340b980474ba9fbe0b97' "$f" | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -) && sudo bash "$f" --cn)
+>   ```
+> - **国际（GitHub，不传 `--cn`）**：
+>   ```sh
+>   (umask 077; f=$(mktemp /tmp/kb-install.XXXXXX.sh) && trap 'rm -f "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/kubeberth/kubeberth/releases/download/v0.1.2-beta.1/install.sh -o "$f" && printf '%s  %s\n' 'c80e7f3c0c088e3dbfeb48a27eb8afc6ea18ffb221fc340b980474ba9fbe0b97' "$f" | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -) && sudo bash "$f")
+>   ```
+>
+> ### 交互流程与显式参数
+>
+> - 无显式模式参数时通过 `/dev/tty` 交互（非交互终端直接拒绝）：先探测现有 RKE2 / K3s / kubeadm / 受信任静态 `kubeconfig` 并请确认；未检测到集群时选择 `1` 新建轻量单机 K3s 或 `2` 仅安装平台控制面（独立部署后可在控制台接入多集群）。
+> - **三选一互斥参数**：`--only-control-plane`（仅控制面）、`--with-cluster`（全新单机 K3s，不装网关）、`--kubeconfig PATH`（仅接受 `root` 拥有、非组/其他可写、无 `exec`/`auth-provider` 插件的静态绝对路径配置）。可另传 `--public-host HOST` 覆盖通告地址。
+> - 若已存在 `/usr/local/bin/kubeberth`、`/var/lib/kubeberth` 或 `kubeberth.service`（`--with-cluster` 另检查 K3s/RKE2/kubeadm 残留与 `8080`/`6443`/`10250` 端口），安装器直接退出并拒绝覆盖。
+>
+> ---
+
 当前稳定版：[v0.1.1](https://github.com/kubeberth/kubeberth/releases/tag/v0.1.1)（安装反馈补丁版，保留显式 `KUBEBERTH_VERSION=v0.1.0` 兼容）。
 
 **面向 AI Agent 的 Kubernetes 管控与应用交付平台**

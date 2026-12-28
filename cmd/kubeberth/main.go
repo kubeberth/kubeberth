@@ -42,7 +42,7 @@ func main() {
 		Use:   "kubeberth",
 		Short: "Kubernetes Governance for Coding Agents",
 	}
-	rootCmd.AddCommand(newServeCmd(), newLoginCmd(), newSyncCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
+	rootCmd.AddCommand(newServeCmd(), newInstallHostCmd(), newLoginCmd(), newSyncCmd(), newInitClusterCmd(), newDoctorCmd(), newBackupCmd(), newResetPasswordCmd(), newDeliverCmd(), newVersionCmd())
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -54,6 +54,7 @@ func newServeCmd() *cobra.Command {
 		addr             string
 		publicURL        string
 		kubeconfigPath   string
+		onlyControlPlane bool
 		dbDriver         string
 		dbDSN            string
 		memoryMode       bool
@@ -70,6 +71,9 @@ func newServeCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Start KubeBerth Control Console (Pure-Go SQLite default, optional PostgreSQL/MySQL, Gateway API & AI OpenAPI)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateServeModeFlags(onlyControlPlane, cmd.Flags().Changed("kubeconfig"), kubeconfigPath); err != nil {
+				return err
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			k8sMgr := k8s.NewManager()
@@ -103,12 +107,8 @@ func newServeCmd() *cobra.Command {
 			}
 			defer repo.Close()
 
-			// Auto-register host K8s cluster if kubeconfig is available
-			if hostCfg, rawKC, _, err := loadHostRestConfig(kubeconfigPath); err == nil {
-				if err := ensureHostClusterRegistered(ctx, repo, k8sMgr, hostCfg, rawKC); err != nil {
-					log.Printf("warning: auto-register host cluster failed: %v", err)
-				}
-			}
+			// Auto-register host K8s cluster if kubeconfig is available (skipped in standalone control-plane mode).
+			maybeAutoRegisterHostCluster(ctx, repo, k8sMgr, kubeconfigPath, onlyControlPlane)
 
 			authProvider := ext.NewLocalAuthProvider(repo)
 			user, _, created, err := authProvider.EnsureDefaults(ctx, adminUser, adminPass)
@@ -190,6 +190,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "addr", ":8080", "HTTP listen address")
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "Public base URL embedded into kubeconfigs, SKILL.md & notifications")
 	cmd.Flags().StringVar(&kubeconfigPath, "kubeconfig", "", "Optional host Kubernetes kubeconfig path (defaults to in-cluster or ~/.kube/config)")
+	cmd.Flags().BoolVar(&onlyControlPlane, "only-control-plane", false, "Run control plane standalone without reading any kubeconfig, probing clusters, or auto-registering a host cluster (mutually exclusive with --kubeconfig)")
 	cmd.Flags().StringVar(&dbDriver, "db-driver", "sqlite", "Metadata database driver: sqlite (default pure-Go) | postgres | mysql")
 	cmd.Flags().StringVar(&dbDSN, "db-dsn", "./data/kubeberth.db", "Database file path (SQLite) or DSN connection string (PostgreSQL/MySQL)")
 	cmd.Flags().BoolVar(&memoryMode, "memory", false, "Use ephemeral in-memory store for testing")
@@ -909,6 +910,27 @@ func runHTTPServer(addr string, handler http.Handler, tlsCert, tlsKey string) er
 		return err
 	}
 	return nil
+}
+
+func validateServeModeFlags(onlyControlPlane, kubeconfigChanged bool, kubeconfigPath string) error {
+	if onlyControlPlane && (kubeconfigChanged || strings.TrimSpace(kubeconfigPath) != "") {
+		return fmt.Errorf("--only-control-plane cannot be used together with --kubeconfig")
+	}
+	return nil
+}
+
+func maybeAutoRegisterHostCluster(ctx context.Context, repo store.Repository, k8sMgr *k8s.Manager, kubeconfigPath string, onlyControlPlane bool) bool {
+	if onlyControlPlane {
+		fmt.Println("Standalone control-plane mode (--only-control-plane): skipping host kubeconfig discovery and automatic cluster registration; add existing clusters explicitly in the Console.")
+		return false
+	}
+	if hostCfg, rawKC, _, err := loadHostRestConfig(kubeconfigPath); err == nil {
+		if err := ensureHostClusterRegistered(ctx, repo, k8sMgr, hostCfg, rawKC); err != nil {
+			log.Printf("warning: auto-register host cluster failed: %v", err)
+		}
+		return true
+	}
+	return false
 }
 
 func loadHostRestConfig(explicitPath string) (*rest.Config, string, string, error) {

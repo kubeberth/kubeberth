@@ -125,13 +125,14 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(list(child.iterdir()), [])
 
     def test_default_uses_the_published_stable_tag(self):
-        tag = 'v0.1.1'
+        tag = 'v0.1.2-beta.1'
         self.env.pop('KUBEBERTH_VERSION', None)
         for script in INSTALLERS:
             for scenario, settings, expected in (
                 ('direct', {}, f'github.com/kubeberth/kubeberth/releases/download/{tag}/'),
                 ('api_forced', {'KUBEBERTH_DOWNLOAD_MODE':'api'}, f'/releases/tags/{tag}'),
                 ('direct', {'KUBEBERTH_RELEASE_BASE':'https://mirror.example/releases'}, f'mirror.example/releases/{tag}/'),
+                ('direct', {'KUBEBERTH_VERSION':'v0.1.1'}, 'github.com/kubeberth/kubeberth/releases/download/v0.1.1/'),
                 ('direct', {'KUBEBERTH_VERSION':'v0.1.0'}, 'github.com/kubeberth/kubeberth/releases/download/v0.1.0/'),
             ):
                 with self.subTest(script=script, scenario=scenario, expected=expected):
@@ -295,5 +296,225 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn('export PATH=', res2.stdout)
         self.assertIn(f"'{in_path_dir.resolve()}/kubeberth' serve --addr 127.0.0.1:8080", res2.stdout)
         self.assertIn(f"'{in_path_dir.resolve()}/kubeberth' init-cluster --dry-run", res2.stdout)
+
+    def _server_env(self, uid='0', os_name='Linux', curl_script=None):
+        s_bin = self.base / f'srv-bin-{uid}-{os_name}'
+        s_bin.mkdir(exist_ok=True)
+        (s_bin / 'id').write_text(f'#!/bin/sh\necho {uid}\n')
+        (s_bin / 'id').chmod(0o755)
+        (s_bin / 'uname').write_text(f'#!/bin/sh\ncase "$1" in -s) echo {os_name};; -m) echo x86_64;; esac\n')
+        (s_bin / 'uname').chmod(0o755)
+        (s_bin / 'curl').write_text(curl_script if curl_script is not None else CURL)
+        (s_bin / 'curl').chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('KUBEBERTH_') and k not in ('GH_PROXY', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy')}
+        env.update(
+            PATH=str(s_bin) + os.pathsep + os.environ['PATH'],
+            SCENARIO='direct',
+            REQUEST_LOG=str(self.log),
+            ARG_LOG=str(self.base / 'args'),
+            TMPDIR=str(self.base),
+        )
+        return env
+
+    def test_server_mode_conflicts_and_single_language_errors(self):
+        env_root = self._server_env(uid='0', os_name='Linux')
+        # Unknown/conflicting flags (EN default)
+        for bad_args in (
+            ['--unknown-flag'],
+            ['unexpected-pos'],
+            ['--server', '--binary-only'],
+            ['--only-control-plane', '--with-cluster'],
+            ['--with-cluster', '--kubeconfig', '/etc/rancher/k3s/k3s.yaml'],
+            ['--only-control-plane', '--kubeconfig', '/etc/rancher/k3s/k3s.yaml'],
+            ['--kubeconfig'],
+            ['--kubeconfig='],
+            ['--kubeconfig', '--dry-run'],
+            ['--kubeconfig=--dry-run'],
+            ['--public-host'],
+            ['--public-host='],
+            ['--public-host', '--dry-run'],
+            ['--public-host=--with-cluster'],
+            ['--kubeconfig', '/a', '--kubeconfig=/b'],
+            ['--public-host', 'a.example', '--public-host=b.example'],
+            ['--binary-only', '--dry-run'],
+            ['--binary-only', '--with-cluster'],
+        ):
+            with self.subTest(lang='en', args=bad_args):
+                res = subprocess.run(['sh', str(ROOT / 'install.sh'), *bad_args], env=env_root, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertFalse(any('\u4e00' <= ch <= '\u9fff' for ch in res.stderr), f'Chinese leaked into EN error: {res.stderr}')
+
+        # Same error paths with --cn must be Chinese only (no English sentences)
+        for bad_args in (
+            ['--unknown-flag', '--cn'],
+            ['--cn', '--server', '--binary-only'],
+            ['--cn', '--only-control-plane', '--with-cluster'],
+            ['--cn', '--kubeconfig'],
+            ['--cn', '--kubeconfig', '--dry-run'],
+            ['--public-host', '--cn'],
+        ):
+            with self.subTest(lang='zh', args=bad_args):
+                res = subprocess.run(['sh', str(ROOT / 'install.sh'), *bad_args], env=env_root, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertTrue(any('\u4e00' <= ch <= '\u9fff' for ch in res.stderr), f'Expected Chinese error: {res.stderr}')
+                self.assertNotIn('Unknown option', res.stderr)
+                self.assertNotIn('Conflicting', res.stderr)
+                self.assertNotIn('Invalid argument', res.stderr)
+
+        # Incompatible legacy env vars with explicit --server or --cn must fail (never silently ignore or downgrade)
+        for flag_set, expect_zh in ((['--server'], False), (['--cn'], True)):
+            for env_key, env_val in (
+                ('KUBEBERTH_INSTALL_DIR', str(self.install)),
+                ('KUBEBERTH_DOWNLOAD_DIR', str(self.base / 'dl')),
+                ('KUBEBERTH_OFFLINE_DIR', str(self.base / 'off')),
+                ('KUBEBERTH_RELEASE_BASE', 'https://mirror.example/releases'),
+                ('GH_PROXY', 'https://trusted.example'),
+                ('KUBEBERTH_VERSION', 'v0.1.1'),
+                ('KUBEBERTH_VERSION', 'latest'),
+                ('KUBEBERTH_REPO', 'other/kubeberth'),
+            ):
+                with self.subTest(flags=flag_set, conflict_env=env_key, env_val=env_val):
+                    e = dict(env_root)
+                    e[env_key] = env_val
+                    res = subprocess.run(['sh', str(ROOT / 'install.sh'), *flag_set], env=e, capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(res.returncode, 0)
+                    has_zh = any('\u4e00' <= ch <= '\u9fff' for ch in res.stderr)
+                    self.assertEqual(has_zh, expect_zh, f'wrong language stderr for {flag_set}/{env_key}: {res.stderr}')
+
+        # --cn server mode rejects custom KUBEBERTH_DOWNLOAD_MODE=api
+        e_mode = dict(env_root, KUBEBERTH_DOWNLOAD_MODE='api')
+        res_mode = subprocess.run(['sh', str(ROOT / 'install.sh'), '--cn'], env=e_mode, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(res_mode.returncode, 0)
+        self.assertTrue(any('\u4e00' <= ch <= '\u9fff' for ch in res_mode.stderr))
+
+        # Non-server mode fail() must stay English even when passed two-language args
+        res_ns = self.run_script(ROOT / 'install.sh', success=False, KUBEBERTH_VERSION='not-a-version')
+        self.assertFalse(any('\u4e00' <= ch <= '\u9fff' for ch in res_ns.stderr), f'Chinese leaked into non-server fail(): {res_ns.stderr}')
+        self.assertIn('Invalid release version', res_ns.stderr)
+
+        # Non-Linux & non-root explicit --server must be rejected
+        res_mac = subprocess.run(['sh', str(ROOT / 'install.sh'), '--server'], env=self._server_env(uid='0', os_name='Darwin'), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(res_mac.returncode, 0)
+        res_user = subprocess.run(['sh', str(ROOT / 'install.sh'), '--server'], env=self._server_env(uid='1000', os_name='Linux'), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(res_user.returncode, 0)
+
+    def test_server_mode_checksum_failure_never_executes(self):
+        env_root = self._server_env(uid='0', os_name='Linux')
+        for scenario, args, expect_zh in (
+            ('bad_hash', ['--cn', '--dry-run'], True),
+            ('missing_sum', ['--cn', '--dry-run'], True),
+            ('html', ['--dry-run'], False),
+            ('blocked', ['--cn', '--dry-run'], True),
+        ):
+            with self.subTest(scenario=scenario, args=args):
+                if self.log.exists():
+                    self.log.unlink()
+                e = dict(env_root, SCENARIO=scenario)
+                res = subprocess.run(['sh', str(ROOT / 'install.sh'), *args], env=e, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(res.returncode, 0)
+                if expect_zh:
+                    self.assertIn('cnb.cool/kubeberth/releases/-/releases/download/v0.1.2-beta.1/', self.log.read_text())
+                    self.assertTrue(any('\u4e00' <= ch <= '\u9fff' for ch in res.stderr), res.stderr)
+                    self.assertNotIn('original installation preserved', res.stderr)
+                else:
+                    self.assertIn('github.com/kubeberth/kubeberth/releases/download/v0.1.2-beta.1/', self.log.read_text())
+                    self.assertFalse(any('\u4e00' <= ch <= '\u9fff' for ch in res.stderr), res.stderr)
+
+    def test_server_mode_handoff_argv_and_temp_cleanup(self):
+        # Create a mock executable script that records argv and exit code.
+        # On macOS we cannot exec ELF binaries directly, so copy install.sh inside tmp
+        # and adjust only the Linux magic pattern for this argv-handoff verification.
+        handoff_log = self.base / 'handoff-argv.json'
+        mock_bin = (
+            '#!/usr/bin/env python3\n'
+            'import json, os, sys\n'
+            'from pathlib import Path\n'
+            'stdin_data = sys.stdin.read()\n'
+            'Path(os.environ["HANDOFF_LOG"]).write_text(json.dumps({"argv": sys.argv[1:], "exe": sys.argv[0], "stdin": stdin_data}))\n'
+            'rc = int(os.environ.get("MOCK_HOST_RC", "0"))\n'
+            'sys.exit(rc)\n'
+        ).encode('utf-8')
+        mock_curl = f'''#!/usr/bin/env python3
+import hashlib, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+u = next(x for x in a if x.startswith('https://'))
+out = Path(a[a.index('-o') + 1])
+with open(os.environ['REQUEST_LOG'], 'a') as f:
+    f.write(u + '\\n')
+data = {mock_bin!r}
+if u.endswith('sha256sums.txt'):
+    d = hashlib.sha256(data).hexdigest()
+    out.write_text(f"{{d}}  kubeberth-linux-amd64\\n{{d}}  kubeberth-linux-arm64\\n")
+else:
+    out.write_bytes(data)
+'''
+        patched_script = self.base / 'install-handoff-check.sh'
+        src = (ROOT / 'install.sh').read_text()
+        self.assertIn('linux:7f454c46', src)
+        patched_script.write_text(src.replace('linux:7f454c46', 'linux:23212f75', 1))
+        patched_script.chmod(0o755)
+
+        env_root = self._server_env(uid='0', os_name='Linux', curl_script=mock_curl)
+        env_root['HANDOFF_LOG'] = str(handoff_log)
+
+        cases = [
+            (['--cn'], 'cnb.cool/kubeberth/releases/-/releases/download/v0.1.2-beta.1/', ['install-host', '--cn']),
+            (['--cn', '--with-cluster', '--public-host', '203.0.113.10', '--dry-run'],
+             'cnb.cool/kubeberth/releases/-/releases/download/v0.1.2-beta.1/',
+             ['install-host', '--cn', '--with-cluster', '--public-host', '203.0.113.10', '--dry-run']),
+            (['--only-control-plane', '--dry-run'],
+             'github.com/kubeberth/kubeberth/releases/download/v0.1.2-beta.1/',
+             ['install-host', '--only-control-plane', '--dry-run']),
+            (['--kubeconfig', '/etc/rancher/k3s/k3s.yaml'],
+             'github.com/kubeberth/kubeberth/releases/download/v0.1.2-beta.1/',
+             ['install-host', '--kubeconfig', '/etc/rancher/k3s/k3s.yaml']),
+            ([], 'github.com/kubeberth/kubeberth/releases/download/v0.1.2-beta.1/', ['install-host']),
+        ]
+        for args, expected_url, expected_argv in cases:
+            with self.subTest(args=args):
+                for p in (self.log, handoff_log):
+                    if p.exists():
+                        p.unlink()
+                res = subprocess.run(['sh', str(patched_script), *args], env=env_root, capture_output=True, text=True, timeout=30)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn(expected_url, self.log.read_text())
+                rec = json.loads(handoff_log.read_text())
+                self.assertEqual(rec['argv'], expected_argv)
+                self.assertEqual(rec['stdin'], '')
+                # Root server mode must NOT use user-controlled TMPDIR
+                self.assertTrue(rec['exe'].startswith('/var/tmp/kubeberth-install.') or rec['exe'].startswith('/tmp/kubeberth-install.'), rec['exe'])
+                self.assertFalse(rec['exe'].startswith(str(self.base)), f"used untrusted TMPDIR: {rec['exe']}")
+                # Verified temp binary must have been cleaned up by trap after exit
+                self.assertFalse(Path(rec['exe']).exists(), f"temp binary leaked: {rec['exe']}")
+
+        # Verify piped `bash -s -- --cn` works and propagates non-zero exit code from install-host
+        if handoff_log.exists():
+            handoff_log.unlink()
+        env_rc = dict(env_root, MOCK_HOST_RC='42')
+        res_pipe = subprocess.run(
+            ['bash', '-s', '--', '--cn'],
+            input=patched_script.read_text(),
+            env=env_rc,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res_pipe.returncode, 42, res_pipe.stdout + res_pipe.stderr)
+        rec_pipe = json.loads(handoff_log.read_text())
+        self.assertEqual(rec_pipe['argv'], ['install-host', '--cn'])
+        self.assertEqual(rec_pipe['stdin'], '')
+        self.assertFalse(Path(rec_pipe['exe']).exists())
+
+        # Verify --binary-only as Linux root stays in legacy binary-only mode
+        if self.log.exists():
+            self.log.unlink()
+        if handoff_log.exists():
+            handoff_log.unlink()
+        env_bin_only = dict(env_root, KUBEBERTH_INSTALL_DIR=str(self.install))
+        res_bo = subprocess.run(['sh', str(patched_script), '--binary-only'], env=env_bin_only, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res_bo.returncode, 0, res_bo.stdout + res_bo.stderr)
+        self.assertFalse(handoff_log.exists())
+        self.assertEqual((self.install / 'kubeberth').read_bytes(), mock_bin)
 
 if __name__=='__main__': unittest.main(argv=[sys.argv[0]],verbosity=2)
